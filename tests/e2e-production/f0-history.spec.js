@@ -2,6 +2,8 @@
 import { expect, test } from '@playwright/test';
 import { loadEnv } from 'vite';
 import process from 'node:process';
+import { existsSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { f0HistoryEvents } from '../../src/test-utils/fixtures/f0-history.js';
 import { minimalProfileUser } from '../../src/test-utils/fixtures/users/minimal-profile.js';
 
@@ -10,17 +12,19 @@ test.use({ serviceWorkers: 'block' });
 
 /** 沿用生产构建的公开客户端 ID。测试生成自有会话，所有 Cognito 和私有 REST 请求仅返回 fixture。 */
 async function prepareHistory(page, baseURL) {
-  const env = loadEnv('production', process.cwd(), 'VITE_');
-  const clientId = env.VITE_COGNITO_USER_POOL_WEB_CLIENT_ID;
+  // npm run build 先加载 .env.local/.env.contract，再交给 Vite 解析 production 环境。
+  const key = 'VITE_COGNITO_USER_POOL_WEB_CLIENT_ID';
+  const readClient = file => existsSync(file) ? parseEnv(readFileSync(file, 'utf8'))[key] : undefined;
+  const clientId = process.env[key] || readClient('.env.local') || readClient('.env.contract') || loadEnv('production', process.cwd(), key)[key];
   if (!clientId) throw new Error('缺少生产测试构建使用的 Cognito 客户端 ID');
   const { userId, email } = minimalProfileUser;
   const origin = new URL(baseURL).origin;
-  await page.clock.setFixedTime(new Date('2026-11-20T12:00:00Z'));
-  await page.addInitScript(({ clientId, userId, origin }) => {
+  const testDate = new Date('2026-11-20T12:00:00Z');
+  await page.clock.setFixedTime(testDate);
+  await page.addInitScript(({ clientId, userId, origin, now }) => {
     if (location.origin !== origin) return;
     const username = 'synthetic-history-user';
     const encode = object => btoa(JSON.stringify(object)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
-    const now = Math.floor(Date.now() / 1000);
     const jwt = claims => [
       encode({ alg: 'RS256', kid: 'e2e' }),
       encode({ sub: userId, 'cognito:username': username, iat: now, exp: now + 3600, ...claims }),
@@ -33,7 +37,7 @@ async function prepareHistory(page, baseURL) {
     localStorage.setItem(`${key}.accessToken`, jwt({ token_use: 'access', client_id: clientId, username }));
     localStorage.setItem(`${key}.refreshToken`, 'synthetic-refresh-token');
     localStorage.setItem(`${key}.clockDrift`, '0');
-  }, { clientId, userId, origin });
+  }, { clientId, userId, origin, now: Math.floor(testDate.getTime() / 1000) });
 
   await page.route('**/*', async route => {
     const request = route.request();

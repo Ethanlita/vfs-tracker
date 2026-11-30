@@ -140,7 +140,8 @@ describe('API Schemas 单元测试', () => {
         details: { ...minimalSelfTest.details, f0Measurement: {
           task: 'quick', material: 'unspecified', algorithmVersion: 'pitchy-4.1.0-v2',
           statistic: 'mean', elapsedSeconds: 4, activeSeconds: 3, voicedSeconds: 2,
-          unobservedSeconds: 0, coverageBasis: 'signal-active', coverage: 2 / 3, reliable: true,
+          unobservedSeconds: 0, speechSeconds: 2.6, speechAnalyzedSeconds: 4,
+          speechDetector: 'webrtc-libfvad-mode2-10ms-v1', coverageBasis: 'signal-active', coverage: 2 / 3, reliable: true,
         } },
       };
       const request = { type: event.type, date: event.date, details: event.details };
@@ -152,23 +153,55 @@ describe('API Schemas 单元测试', () => {
       expect(schemas.addEventRequest.validate(bad).error).toBeDefined();
     });
 
-    it('新版私有报告允许缺失声学量为 null，区分无数据与零覆盖', () => {
+    it.each([false, true])('整份 2.1 事件和会话保留不可测值、参考状态、报告附件（有背景=%s）', hasBackground => {
+      // 保持与 Python handle_analysis_job、GET /results 及其 DynamoDB 映射相同的嵌套层次。
+      const owner = '84ff17fc-1bb5-48e7-b696-fda472fc8ca6';
+      const sessionId = '123e4567-e89b-12d3-a456-426614174000';
+      const uri = `s3://example/voice-tests/${sessionId}/artifacts/`;
+      const pitchSummary = { f0_mean: null, f0_sd: null,
+        f0_stats: { p05: null, p10: null, median: null, p90: null, p95: null },
+        eligible_frame_count: 10, voiced_frame_count: 0, voiced_ratio: 0 };
+      const anchor = { F1: null, F2: null, F3: null, B1: null, B2: null, B3: null,
+        f0_mean: null, f0_median: null, spl_dbA_est: null, source_file: null,
+        coverage: { F1: 0, F2: 0, F3: 0 }, valid_frames: { F1: 0, F2: 0, F3: 0 }, reason: 'FORMANT_NAN' };
+      const legacyAnchor = { ...anchor, best_segment_time: null, is_high_pitch: false, error_details: 'F1/F2 NaN' };
       const metrics = {
-        measurement_version: '2.1', spl_reference: 'uncalibrated',
-        reading: { f0_mean: null, f0_sd: null, f0_stats: { p05: null, p95: null },
-          eligible_frame_count: 10, voiced_frame_count: 0, voiced_ratio: 0 },
-        sustained: { jitter_local_percent: null, hnr_db: null, mpt_s: null, total_voiced_s: null,
-          quality: { start_s: null, end_s: null, period_count: 0, missing_reasons: { hnr_db: 'no_voiced_take' } } },
-        formants_low: { F1: null, B1: null, f0_mean: null, source_file: null,
-          coverage: { F1: 0 }, valid_frames: { F1: 0 } },
-        vrp: { spl_min: null, spl_max: null, bins: [] },
+        measurement_version: '2.1', spl_reference: hasBackground ? 'recorded_background' : 'uncalibrated',
+        reading: { error: 'no_reading_audio' },
+        spontaneous: { ...pitchSummary, duration_s: 0.1, pause_count: 0 },
+        sustained: { ...pitchSummary, voiced_ratio: null, eligible_frame_count: 0,
+          source_file: null, spl_db: null, spl_dbA_est: null, jitter_local_percent: null, shimmer_local_percent: null,
+          hnr_db: null, mpt_s: null, total_voiced_s: null, quality: { start_s: null, end_s: null, period_count: 0,
+            missing_reasons: { jitter_local_percent: 'no_voiced_take', shimmer_local_percent: 'no_voiced_take', hnr_db: 'no_voiced_take' } },
+          formants_high: legacyAnchor, formants_low: legacyAnchor, formants_sustained: legacyAnchor,
+          formant_analysis_failed: true, formant_analysis_reason_low: 'FORMANT_NAN', formant_analysis_reason_high: 'FORMANT_NAN',
+          formant_analysis_reason_sustained: 'FORMANT_NAN' },
+        formants_soft: anchor, formants_loud: anchor, formants_high: legacyAnchor, formants_low: legacyAnchor,
+        vrp: { f0_min: 142, f0_max: 181, spl_min: hasBackground ? 14 : null, spl_max: hasBackground ? 22 : null,
+          bins: hasBackground ? [{ f0_center_hz: 160, semi: 51, spl_min: 15, spl_max: 22, spl_mean: 18, count: 8 }] : [],
+          envelope_kind: 'q05_q95', interpretation: 'observed_task_induced_range_not_physiological_max' },
+        reproducibility: { all_frames_csv: uri + 'ALL.frames.csv', run_config_json: uri + 'run_config.json',
+          csv_fields: ['file', 'task', 'time_s', 'f0_hz', 'f0_accepted'] },
+        questionnaires: { RBH: { R: 0, B: 0, H: 0 } },
       };
-      const result = schemas.selfTestDetails.validate({ full_metrics: metrics });
-      expect(result.error).toBeUndefined();
-      expect(result.value.full_metrics).toEqual(metrics);
-      const session = { sessionId: '123e4567-e89b-12d3-a456-426614174000',
-        userId: minimalSelfTest.userId, createdAt: Date.now(), status: 'done', metrics };
-      expect(schemas.testSession.validate(session).error).toBeUndefined();
+      const event = { ...minimalSelfTest, userId: owner, details: {
+        notes: 'VFS Tracker Voice Analysis Tools 自动生成报告', appUsed: 'VFS Tracker Online Analysis',
+        fundamentalFrequency: null, jitter: null, shimmer: null, hnr: null, formants: { f1: null, f2: null, f3: null },
+        pitch: { min: 142, max: 181 }, full_metrics: metrics },
+        attachments: [{ fileUrl: `voice-tests/${sessionId}/report.pdf`, fileType: 'application/pdf', fileName: 'voice_test_report.pdf' }] };
+      const privateResponse = { complete: true, events: [event] };
+      const read = schemas.getUserEventsResponse.validate(privateResponse);
+      expect(read.error).toBeUndefined();
+      expect(read.value).toEqual(privateResponse);
+      // 会话接口只向所有者签出本次会话的两个附件；未能签出的地址可以为 null。
+      const session = { sessionId, userId: owner, createdAt: 1740000000, updatedAt: 1740000100, status: 'done',
+        metrics: { ...metrics, reproducibility: { ...metrics.reproducibility,
+          all_frames_csv: 'https://example.test/voice-tests/ALL.frames.csv', run_config_json: null } },
+        charts: { formant: 'https://example.test/formant.png', formant_spl_spectrum: 'https://example.test/spectrum.png' },
+        reportPdf: 'https://example.test/report.pdf' };
+      const sessionRead = schemas.testSession.validate(session);
+      expect(sessionRead.error).toBeUndefined();
+      expect(sessionRead.value).toEqual(session);
     });
 
     it('应该拒绝无效的事件类型', () => {
