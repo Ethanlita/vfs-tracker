@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { addEvent } from '../api';
 import { PitchDetector } from 'pitchy';
+import { createQuickSpeechVad, loadQuickSpeechVad } from '../audio/quickSpeechVad.js';
 import captureModuleUrl from '../audio/quick-f0-worklet.js?url&no-inline';
 import { classifyQuickF0Window, createQuickF0Measurement, quickF0WindowSize } from '../utils/quickF0Measurement.js';
 import { AreaChart, Area, XAxis, YAxis, ResponsiveContainer, Tooltip } from 'recharts';
@@ -69,6 +70,7 @@ const QuickF0Test = () => {
   const [result, setResult] = useState(null);
   const averageF0 = result?.averageF0 ?? null;
   const measurementRef = useRef(null);
+  const speechVadRef = useRef(null);
 
   // 测量、结果确认和保存阶段都依赖当前页面内存中的采样结果。
   usePwaUpdateBlocker(status !== 'idle' || averageF0 !== null || isSaving, '快速基频测试');
@@ -83,6 +85,8 @@ const QuickF0Test = () => {
   /** 使待授权请求失效，并释放当前测量持有的全部音频资源。 */
   const cleanupAudio = useCallback(() => {
     audioGenerationRef.current += 1;
+    speechVadRef.current?.close();
+    speechVadRef.current = null;
     unbindTrackRef.current?.();
     unbindTrackRef.current = null;
     if (captureNodeRef.current) {
@@ -110,11 +114,17 @@ const QuickF0Test = () => {
     if (audioContextRef.current && captureStartRef.current !== null) {
       measurement.finish(audioContextRef.current.currentTime - captureStartRef.current);
     }
+    const speech = speechVadRef.current?.result();
     cleanupAudio();
     setStatus('finished');
     setCurrentF0(0);
     if (!measurement) return;
     const summary = measurement.result();
+    if (speech) {
+      const { intervals, ...speechMetrics } = speech;
+      Object.assign(summary.measurement, speechMetrics);
+      summary.speechIntervals = intervals;
+    }
     if (interruption) {
       summary.averageF0 = null;
       summary.measurement.reliable = false;
@@ -171,7 +181,9 @@ const QuickF0Test = () => {
       audioContextRef.current = context;
       if (context.state === 'suspended') await context.resume();
       if (generation !== audioGenerationRef.current || !mountedRef.current) return;
-      await context.audioWorklet.addModule(captureModuleUrl);
+      const [, speechEngine] = await Promise.all([
+        context.audioWorklet.addModule(captureModuleUrl), loadQuickSpeechVad(),
+      ]);
       if (generation !== audioGenerationRef.current || !mountedRef.current) return;
       const size = quickF0WindowSize(context.sampleRate);
       const detector = PitchDetector.forFloat32Array(size);
@@ -184,9 +196,17 @@ const QuickF0Test = () => {
       const measurement = measurementRef.current;
       const started = context.currentTime;
       captureStartRef.current = started;
+      const speechVad = createQuickSpeechVad(speechEngine, context.sampleRate, Math.round(started * context.sampleRate));
+      speechVadRef.current = speechVad;
       let lastDisplay = -Infinity;
       node.port.onmessage = ({ data: { startFrame, samples } }) => {
         if (generation !== audioGenerationRef.current || !mountedRef.current) return;
+        try {
+          speechVad.addWindow(startFrame, samples);
+        } catch {
+          finishMeasurement('语音活动检测已中断，可查看此前的片段。请重新测试后保存。');
+          return;
+        }
         const [pitch, clarity] = detector.findPitch(samples, context.sampleRate);
         const windowResult = classifyQuickF0Window(samples, pitch, clarity);
         const start = startFrame / context.sampleRate - started;
@@ -363,12 +383,25 @@ const QuickF0Test = () => {
           )}
           <p className="mt-3 text-sm text-slate-700">
             录音 {result.measurement.elapsedSeconds.toFixed(1)} 秒 · 有信号活动 {result.measurement.activeSeconds.toFixed(1)} 秒 ·
+            估计语音 {result.measurement.speechSeconds?.toFixed(1) ?? '—'} 秒 ·
             可信有声 {result.measurement.voicedSeconds.toFixed(1)} 秒 · 采样缺失 {result.measurement.unobservedSeconds.toFixed(1)} 秒
           </p>
           <p className="mt-1 text-sm text-slate-700">
             覆盖率 {(100 * result.measurement.coverage).toFixed(0)}%。按可信有声时长占信号活动及缺失时长的比例计算。
             清音和噪声也可能触发活动检测，背景中的稳定音调也可能被识别为音高。至少需要 1 秒可信有声、75% 覆盖率才可保存。
           </p>
+          {result.speechIntervals && (
+            <details className="mt-3 text-sm">
+              <summary className="cursor-pointer font-medium text-blue-800">查看估计语音时段</summary>
+              <p className="mt-2">WebRTC 以 10 毫秒为窗估计是否有人说话，已分析 {result.measurement.speechAnalyzedSeconds.toFixed(2)} 秒。
+                无基频的清辅音也可能属于语音。背景人声、音乐、降噪或很轻的声音可能造成误判。</p>
+              <ol className="mt-1 max-h-36 overflow-auto">
+                {result.speechIntervals.map(({start, end}) => (
+                  <li key={start}>{start.toFixed(2)}–{end.toFixed(2)} 秒</li>
+                ))}
+              </ol>
+            </details>
+          )}
           {result.intervals.length > 0 && (
             <details className="mt-3 text-sm">
               <summary className="cursor-pointer font-medium text-blue-800">查看整段时间及可测片段</summary>

@@ -8,6 +8,12 @@ vi.mock('../../../src/api.js',()=>({addEvent:mocks.save}));
 vi.mock('../../../src/utils/pendingEvents.js',()=>({enqueuePendingEvent:mocks.enqueue}));
 vi.mock('../../../src/contexts/AuthContext.jsx',()=>({useAuth:()=>({user:mocks.guest?null:minimalProfileUser})}));
 vi.mock('react-router-dom',()=>({useNavigate:()=>mocks.navigate}));
+vi.mock('../../../src/audio/quickSpeechVad.js',()=>({
+ loadQuickSpeechVad:async()=>({}),
+ createQuickSpeechVad:()=>({addWindow:vi.fn(),close:vi.fn(),result:()=>({
+  speechSeconds:.42,speechAnalyzedSeconds:1.10,speechDetector:'webrtc-libfvad-mode2-10ms-v1',intervals:[{start:0,end:.42}],
+ })}),
+}));
 vi.mock('pitchy',()=>({PitchDetector:{forFloat32Array:()=>({inputLength:4,findPitch:mocks.pitch})}}));
 vi.mock('recharts',()=>({ResponsiveContainer:({children})=><div>{children}</div>,AreaChart:()=>null,Area:()=>null,XAxis:()=>null,YAxis:()=>null,Tooltip:()=>null}));
 import QuickF0Test from '../../../src/components/QuickF0Test.jsx';
@@ -157,6 +163,7 @@ describe('QuickF0Test 保存状态',()=>{
   fireEvent.click(saved);fireEvent.click(saved);expect(operation).toHaveBeenCalledTimes(1);
   expect(operation.mock.calls[0][0].details.f0Measurement).toMatchObject({
    task:'quick',material:'unspecified',statistic:'mean',algorithmVersion:'pitchy-4.1.0-v2',reliable:true,coverage:1,
+   speechSeconds:.42,speechAnalyzedSeconds:1.10,speechDetector:'webrtc-libfvad-mode2-10ms-v1',
   });
   await act(async()=>vi.advanceTimersByTime(2000));if(mode==='online') expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/mypage');else expect(mocks.navigate).not.toHaveBeenCalled();
  });
