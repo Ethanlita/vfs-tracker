@@ -2,6 +2,7 @@
  * 自我测试详情组件
  * 展示嗓音自我测试的详细分析结果，包括 full_metrics 中的复杂嵌套数据
  */
+import AcousticMeasurements from '../../voice-test/AcousticMeasurements.jsx';
 import PropTypes from 'prop-types';
 import FieldRow from '../shared/FieldRow';
 import { MetricCardGroup } from '../shared/MetricCard';
@@ -10,7 +11,7 @@ import {
   formatMetricNumber,
   formatHz,
   formatDb,
-  formatDbA,
+  formatWithUnit,
   formatPercent,
   formatSeconds,
   formatCount,
@@ -28,6 +29,8 @@ const SelfTestDetails = ({ event }) => {
   const { date, details = {} } = event;
   const fullMetrics = details.full_metrics || {};
 
+  const measured = fullMetrics.measurement_version === '2.1';
+
   // 构建核心指标卡片数据
   const coreMetrics = [
     {
@@ -38,8 +41,8 @@ const SelfTestDetails = ({ event }) => {
       color: 'purple',
     },
     {
-      label: '音域范围',
-      value: details.pitch ? `${parseFloat(details.pitch.min).toFixed(0)} - ${parseFloat(details.pitch.max).toFixed(0)}` : null,
+      label: measured ? '滑音基频 P10 – P90' : '音域范围',
+      value: details.pitch?.min != null && details.pitch?.max != null ? `${parseFloat(details.pitch.min).toFixed(0)} - ${parseFloat(details.pitch.max).toFixed(0)}` : null,
       unit: 'Hz',
       icon: '📊',
       color: 'blue',
@@ -126,6 +129,8 @@ const SelfTestDetails = ({ event }) => {
         <CollapsibleSection title="完整分析数据" icon="🔬">
           <div className="space-y-4">
             
+            {measured ? <AcousticMeasurements metrics={fullMetrics} /> : <>
+            <p className="text-xs text-gray-500">历史报告按原算法显示。声级参照、持续元音基频的统计口径和零值的有效性需结合原报告确认。</p>
             {/* 持续元音测试 */}
             {fullMetrics.sustained && (
               <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3">
@@ -146,16 +151,16 @@ const SelfTestDetails = ({ event }) => {
                     value={formatDb(fullMetrics.sustained.hnr_db)} 
                   />
                   <FieldRow 
-                    label="声压级" 
-                    value={formatDbA(fullMetrics.sustained.spl_dbA_est)} 
+                    label="旧版声级估计（参照未核实）" 
+                    value={formatDb(fullMetrics.sustained.spl_dbA_est)} 
                   />
                   <FieldRow 
                     label="Jitter" 
-                    value={formatPercent(fullMetrics.sustained.jitter_local_percent)} 
+                    value={formatWithUnit(fullMetrics.sustained.jitter_local_percent, '%', 2)} 
                   />
                   <FieldRow 
                     label="Shimmer" 
-                    value={formatPercent(fullMetrics.sustained.shimmer_local_percent)} 
+                    value={formatWithUnit(fullMetrics.sustained.shimmer_local_percent, '%', 2)} 
                   />
                   <FieldRow 
                     label="最长发声时间" 
@@ -350,6 +355,7 @@ const SelfTestDetails = ({ event }) => {
               </div>
             )}
 
+            </>}
             {/* 问卷结果 */}
             {fullMetrics.questionnaires && (
               <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3">

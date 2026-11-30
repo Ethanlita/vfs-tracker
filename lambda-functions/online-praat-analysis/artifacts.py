@@ -111,14 +111,15 @@ def _bilingual(text: str) -> str:
     the configured CJK font for Chinese. If no separator is found, the
     whole text is treated as English.  The function expects strings
     formatted like "English / 中文"."""
+    english_font = _EN_FONT_NAME if _EN_FONT_REGISTERED else _FALLBACK_FONT_NAME
     parts = text.split('/', 1)
     if len(parts) == 2:
         en, zh = parts[0].strip(), parts[1].strip()
         return (
-            f'<font name="{_EN_FONT_NAME}">{en}</font> / '
+            f'<font name="{english_font}">{en}</font> / '
             f'<font name="{_FONT}">{zh}</font>'
         )
-    return f'<font name="{_EN_FONT_NAME}">{text}</font>'
+    return f'<font name="{english_font}">{text}</font>'
 
 
 def create_placeholder_chart(title: str, message: str):
@@ -155,12 +156,13 @@ def create_placeholder_chart(title: str, message: str):
         return None
 
 
-def create_time_series_chart(file_path, f0min=75, f0max=600):
+def create_time_series_chart(file_path, f0min=75, f0max=600, *, frames=None):
     """
     Creates a time series chart with waveform and F0 contour.
 
     Args:
         file_path (str): The local path to the .wav file.
+        frames: 已筛选的统一声学帧。新版图表直接读取摘要所用的帧与时间。
         f0min (int): Minimum pitch frequency.
         f0max (int): Maximum pitch frequency.
 
@@ -172,16 +174,20 @@ def create_time_series_chart(file_path, f0min=75, f0max=600):
     try:
         # Load audio data
         y, sr = librosa.load(file_path, sr=None)
-        sound = parselmouth.Sound(file_path)
-        pitch = sound.to_pitch(pitch_floor=f0min, pitch_ceiling=f0max)
-        pitch_values = pitch.selected_array['frequency']
-        pitch_values[pitch_values == 0] = np.nan # Replace 0s with NaN for plotting
+        if frames is None:
+            pitch = parselmouth.Sound(file_path).to_pitch(pitch_floor=f0min, pitch_ceiling=f0max)
+            pitch_time = pitch.xs()
+            pitch_values = np.asarray(pitch.selected_array['frequency'], dtype=float).copy()
+        else:
+            pitch_time = np.asarray([r['time_s'] for r in frames], dtype=float)
+            pitch_values = np.asarray([r['f0_hz'] for r in frames], dtype=float)
+        pitch_values[pitch_values <= 0] = np.nan
         
         # Create plot
         fig, ax1 = plt.subplots(figsize=(10, 4))
         
         # Plot waveform
-        time = np.linspace(0, len(y) / sr, num=len(y))
+        time = np.arange(len(y)) / sr
         ax1.plot(time, y, color='#8e44ad', alpha=0.6, label='Waveform')
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Amplitude", color='#8e44ad')
@@ -193,12 +199,12 @@ def create_time_series_chart(file_path, f0min=75, f0max=600):
 
         # Plot F0 on a second y-axis
         ax2 = ax1.twinx()
-        pitch_time = np.linspace(0, sound.get_total_duration(), num=len(pitch_values))
         ax2.plot(pitch_time, pitch_values, color='#e74c3c', linewidth=2, label='Fundamental Frequency (F0)')
         ax2.set_ylabel("Frequency (Hz)", color='#e74c3c')
         ax2.tick_params(axis='y', labelcolor='#e74c3c')
         ax2.yaxis.set_major_formatter(ScalarFormatter()) # Disable scientific notation
-        ax2.set_ylim([f0min, f0max])
+        if frames is None or not np.any(np.isfinite(pitch_values)):
+            ax2.set_ylim([f0min, f0max])
 
         plt.title("Waveform and F0 Time Series")
         fig.tight_layout()
@@ -255,20 +261,21 @@ def create_vrp_chart(data):
         return create_placeholder_chart('Voice Range Profile', 'VRP Data Unavailable')
 
 
-def create_formant_chart(formant_low, formant_high):
-    """Creates an F1-F2 vowel space chart, handling partial data."""
+def create_formant_chart(formant_low, formant_high, *, loudness_anchors=False):
+    """绘制 F1/F2。loudness_anchors 区分轻响元音与旧协议的高低音高。"""
     logger.debug('formant_chart_create_started')
     try:
         fig, ax = plt.subplots(figsize=(8, 6))
 
+        low_label, high_label = ('Soft vowel', 'Loud vowel') if loudness_anchors else ('Lowest Note', 'Highest Note')
         # Plot points only if data is valid
         if formant_low and formant_low.get('F1') and formant_low.get('F2'):
-            ax.plot(formant_low['F2'], formant_low['F1'], 'o', markersize=10, color='blue', label='Lowest Note')
-            ax.text(formant_low['F2'] + 20, formant_low['F1'], 'Low')
+            ax.plot(formant_low['F2'], formant_low['F1'], 'o', markersize=10, color='blue', label=low_label)
+            ax.text(formant_low['F2'] + 20, formant_low['F1'], low_label)
 
         if formant_high and formant_high.get('F1') and formant_high.get('F2'):
-            ax.plot(formant_high['F2'], formant_high['F1'], 'o', markersize=10, color='red', label='Highest Note')
-            ax.text(formant_high['F2'] + 20, formant_high['F1'], 'High')
+            ax.plot(formant_high['F2'], formant_high['F1'], 'o', markersize=10, color='red', label=high_label)
+            ax.text(formant_high['F2'] + 20, formant_high['F1'], high_label)
 
         # Standard F1-F2 chart conventions
         ax.set_xlabel('F2 (Hz)')
@@ -511,16 +518,14 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
         # ---- Metrics Section ----
         story.append(Paragraph(_bilingual("Acoustic Metrics / 声学指标"), h1_style))
 
-        # 工具函数：安全格式化
+        measured = metrics.get('measurement_version') == '2.1'
+        has_background = metrics.get('spl_reference') == 'recorded_background'
+
         def _fmt(v):
-            try:
-                if isinstance(v, float):
-                    if np.isnan(v) or np.isinf(v):
-                        return '0'
-                    return f"{v:.2f}"
-                return str(v)
-            except Exception:
-                return str(v)
+            """缺失或非有限值物理上不可解释，单位表中保留空缺。"""
+            if v is None or isinstance(v, (float, np.floating)) and not np.isfinite(v):
+                return '—'
+            return f'{v:.2f}' if isinstance(v, (float, np.floating)) else str(v)
 
         # 标签的中英映射
         label_map = {
@@ -548,6 +553,23 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
             'B3': 'F3 Bandwidth (Hz) / F3带宽（Hz）',
         }
 
+        if measured:
+            label_map.update({
+                'mpt_s': 'Longest continuous phonation (s) / 最长连续发声（秒）',
+                'total_voiced_s': 'Accumulated voiced time (s) / 累计有声时长（秒）',
+                'spl_db': 'Level relative to recorded background (dB) / 相对录制背景声级（dB）',
+                'spl_min': 'Relative level P10 (dB) / 相对录制背景声级 P10（dB）',
+                'spl_max': 'Relative level P90 (dB) / 相对录制背景声级 P90（dB）',
+                'f0_min': 'Observed glide F0 P10 (Hz) / 滑音基频 P10（Hz）',
+                'f0_max': 'Observed glide F0 P90 (Hz) / 滑音基频 P90（Hz）',
+                'p05': 'P5 (Hz) / 第5百分位（Hz）',
+                'p95': 'P95 (Hz) / 第95百分位（Hz）',
+                'eligible_frame_count': 'Eligible frames / 候选帧数',
+                'voiced_frame_count': 'Voiced frames / 有声帧数',
+            })
+            if not has_background:
+                story.append(Paragraph(_bilingual('Background reference unavailable / 本次缺少可用的背景声参照'), small_style))
+
         # 分类标题映射
         section_title_map = {
             'sustained': _bilingual('Sustained Vowel / 持续元音'),
@@ -556,12 +578,25 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
             'vrp': _bilingual('Voice Range Profile / 声音范围图'),
         }
 
+        quality_reason_labels = {
+            'no_voiced_take': 'No voiced recording / 没有可用的有声录音',
+            'no_stable_window': 'No stable vowel window / 未找到稳定元音片段',
+            'too_few_periods': 'Too few periods / 有效周期不足',
+            'not_measurable': 'Unmeasurable / 无法可靠测量',
+            'analysis_error': 'Calculation failed / 本项计算失败',
+        }
+
         def add_metric_block(name, data):
             if not isinstance(data, dict):
                 story.append(Paragraph(f"{section_title_map.get(name, name.title())}: {_fmt(data)}", text_style))
                 return
             rows = []
+            missing = (data.get('quality') or {}).get('missing_reasons') or {}
             for k, v in data.items():
+                if measured and (k == 'spl_dbA_est' or k not in label_map):
+                    continue
+                if measured and k in ('spl_db', 'spl_min', 'spl_max') and not has_background:
+                    v = None
                 # [CN] 控制报告展示：隐藏内部诊断/解释字段，避免对用户造成不必要干扰。
                 if k in [
                     'formants_low', 'formants_high', 'bins', 'formant_analysis_failed',
@@ -584,7 +619,7 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
                 else:
                     rows.append([
                         Paragraph(_bilingual(label_map.get(k, k.replace('_', ' ').title())), text_style),
-                        Paragraph(_fmt(v), text_style),
+                        Paragraph(_fmt(v) if v is not None or k not in missing else _bilingual(quality_reason_labels.get(missing[k], 'Unavailable / 无可用测量')), text_style),
                     ])
             if not rows:
                 return
@@ -616,6 +651,8 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
             if isinstance(spontaneous_data, dict):
                 keys |= set(spontaneous_data.keys())
             for k in sorted(keys):
+                if measured and k not in label_map:
+                    continue
                 rv = reading_data.get(k) if isinstance(reading_data, dict) else None
                 sv = spontaneous_data.get(k) if isinstance(spontaneous_data, dict) else None
                 if isinstance(rv, dict) or isinstance(sv, dict):
@@ -735,6 +772,11 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
         sustained_data = metrics.get('sustained')
         if sustained_data:
             add_metric_block('sustained', sustained_data)
+            if measured:
+                quality = sustained_data.get('quality') or {}
+                story.append(Paragraph(_bilingual(
+                    'Stable vowel window (s), periods / 稳态分析区间（秒）、有效周期数'
+                ) + f"  {_fmt(quality.get('start_s'))} – {_fmt(quality.get('end_s'))}, {_fmt(quality.get('period_count'))}", small_style))
             story.append(
                 embed_chart(
                     'timeSeries',
@@ -785,25 +827,32 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
 
             headers = [
                 Paragraph("", text_style),
-                Paragraph(_bilingual("Lowest Note / 最低音"), text_style),
-                Paragraph(_bilingual("Highest Note / 最高音"), text_style),
+                Paragraph(_bilingual("Soft vowel / 低音量元音" if measured else "Lowest Note / 最低音"), text_style),
+                Paragraph(_bilingual("Loud vowel / 高音量元音" if measured else "Highest Note / 最高音"), text_style),
                 Paragraph(_bilingual("Sustained Vowel / 持续元音"), text_style),
             ]
             rows = [headers]
             formant_labels = [
-                ('f0_mean', 'Mean F0 (Hz) / 平均基频（Hz）'),
+                ('f0_mean', 'Anchor median F0 (Hz) / 锚点基频中位数（Hz）' if measured else 'Mean F0 (Hz) / 平均基频（Hz）'),
                 ('F1', 'F1 (Hz) / F1（Hz）'), ('B1', 'B1 (Hz) / B1 带宽（Hz）'),
                 ('F2', 'F2 (Hz) / F2（Hz）'), ('B2', 'B2 (Hz) / B2 带宽（Hz）'),
                 ('F3', 'F3 (Hz) / F3（Hz）'), ('B3', 'B3 (Hz) / B3 带宽（Hz）'),
-                ('spl_dbA_est', 'SPL dB(A) / 声压级 dB(A)'),
+                ('spl_dbA_est', label_map['spl_db'] if measured else 'SPL dB(A) / 声压级 dB(A)'),
             ]
             for key, label in formant_labels:
                 rows.append([
                     Paragraph(_bilingual(label), text_style),
-                    Paragraph(_fmt((formant_low or {}).get(key, 0)), text_style),
-                    Paragraph(_fmt((formant_high or {}).get(key, 0)), text_style),
-                    Paragraph(_fmt((formant_sustained or {}).get(key, 0)), text_style),
+                    *[Paragraph(_fmt(None if measured and key == 'spl_dbA_est' and not has_background else block.get(key)), text_style)
+                      for block in (formant_low, formant_high, formant_sustained)],
                 ])
+            if measured:
+                for peak in ('F1', 'F2', 'F3'):
+                    cells = [Paragraph(_bilingual(f'{peak} coverage / {peak} 有效帧覆盖率'), text_style)]
+                    for block in (formant_low, formant_high, formant_sustained):
+                        fraction = (block.get('coverage') or {}).get(peak)
+                        count = (block.get('valid_frames') or {}).get(peak)
+                        cells.append(Paragraph('—' if fraction is None else f'{fraction * 100:.0f}% ({_fmt(count)})', text_style))
+                    rows.append(cells)
             ft = Table(rows, colWidths=[2.2*inch, 1.2*inch, 1.2*inch, 1.2*inch])
             ft.setStyle(TableStyle([
                 ('FONT', (0,0), (-1,-1), _FONT, 10),
@@ -820,7 +869,7 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
                     embed_chart(
                         'formant',
                         'F1-F2 Vowel Space / F1-F2 元音空间',
-                        'Based on lowest & highest note / 基于最低与最高音',
+                        'Soft and loud vowel anchors / 轻声、响声元音锚点' if measured else 'Based on lowest & highest note / 基于最低与最高音',
                         max_height=3.0*inch,
                     )
                 )
@@ -829,7 +878,7 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
             formant_section.append(
                 embed_chart(
                     'formant_spl_spectrum',
-                    'Formant-SPL Spectrum / 共振峰-声压谱',
+                    'Formants and relative level / 共振峰与相对背景声级' if measured else 'Formant-SPL Spectrum / 共振峰-声压谱',
                     'Primary: soft/loud sustained anchors; Exploratory: read/free frame cloud (non-causal) / 主分析：轻声/响声稳态锚点；探索补充：朗读/自由发音帧云图（非因果）',
                     max_height=3.0*inch,
                 )

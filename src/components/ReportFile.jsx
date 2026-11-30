@@ -35,7 +35,7 @@ export default function ReportFile({ fileKey, label, image = false }) {
     {state.error && <p role="alert">无法打开此文件，请重试获取访问地址。</p>}
     {!state.loading && !state.error && state.url && (image
       ? <img src={state.url} alt={label} className="w-full h-auto rounded" onError={() => setState({ loading: false, url: '', error: true })} />
-      : <a href={state.url} target="_blank" rel="noopener noreferrer" className="inline-block px-4 py-2 bg-green-600 text-white rounded-lg">下载完整PDF报告</a>)}
+      : <a href={state.url} target="_blank" rel="noopener noreferrer" className="inline-block px-4 py-2 bg-green-600 text-white rounded-lg">{'下载' + label}</a>)}
     <button type="button" disabled={state.loading} onClick={refresh} className="text-sm text-purple-700 underline disabled:opacity-50">
       {state.error ? '重试文件链接' : '刷新文件链接'}
     </button>

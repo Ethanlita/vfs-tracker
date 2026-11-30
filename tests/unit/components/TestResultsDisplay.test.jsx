@@ -22,6 +22,43 @@ describe('TestResultsDisplay 组件测试', () => {
     vi.clearAllMocks();
   });
 
+  it('新版按任务报告分布、连续时长、有效覆盖率和缺失原因', () => {
+    render(<TestResultsDisplay results={{ metrics: {
+      measurement_version: '2.1', spl_reference: 'uncalibrated',
+      reading: { f0_mean: 185, f0_stats: { p05: 140, median: 180, p95: 221 } },
+      sustained: {
+        mpt_s: 3.45, total_voiced_s: 7.56, jitter_local_percent: 0.4, shimmer_local_percent: null,
+        quality: { missing_reasons: { shimmer_local_percent: 'too_few_periods' } },
+        formants_sustained: { F2: 1550, coverage: { F2: 0.75 }, valid_frames: { F2: 30 } },
+      },
+      reproducibility: { all_frames_csv: 's3://unresolved/session/ALL.frames.csv' },
+    } }} />);
+    expect(screen.getByRole('columnheader', { name: 'P95' })).toBeInTheDocument();
+    expect(screen.getByText('朗读', { selector: 'th' }).parentElement).toHaveTextContent('221.0');
+    expect(screen.getByText('最长连续发声（秒）').parentElement).toHaveTextContent('3.45');
+    expect(screen.getByText('累计有声时长（秒）').parentElement).toHaveTextContent('7.56');
+    expect(screen.getByText('Jitter（局部，%）').parentElement).toHaveTextContent('0.40');
+    expect(screen.getByText('Shimmer（局部，%）').parentElement).toHaveTextContent('无数据 · 有效周期不足');
+    expect(screen.getByText('相对录制背景的声级（dB）').parentElement).toHaveTextContent('缺少背景参照');
+    expect(screen.getByText('覆盖 75% · 30 帧')).toBeInTheDocument();
+    expect(screen.queryByText('逐帧数据 CSV')).not.toBeInTheDocument();
+  });
+
+  it('新版独立下载已签名的帧数据和配置；旧报告保留原有文件', async () => {
+    const results = { metrics: {
+      measurement_version: '2.1', spl_reference: 'recorded_background', sustained: { spl_db: 0 },
+      reproducibility: { all_frames_csv: 'https://example.org/frames.csv', run_config_json: 'https://example.org/run.json' },
+    } };
+    const { rerender } = render(<TestResultsDisplay results={results}/>);
+    expect(screen.getByText('相对录制背景的声级（dB）').parentElement).toHaveTextContent('0.0');
+    expect(await screen.findByRole('link', { name: '下载逐帧数据 CSV' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '下载分析配置 JSON' })).toBeInTheDocument();
+    rerender(<TestResultsDisplay results={{ metrics: { sustained: { mpt_s: 8 }, reproducibility: results.metrics.reproducibility } }}/>);
+    expect(screen.getByText(/历史报告按原算法显示/)).toBeInTheDocument();
+    expect(screen.queryByText('最长连续发声（秒）')).not.toBeInTheDocument();
+    expect(screen.queryByText('逐帧数据 CSV')).not.toBeInTheDocument();
+  });
+
   describe('基础渲染', () => {
     it('无结果时显示错误提示', () => {
       render(<TestResultsDisplay results={null} />);

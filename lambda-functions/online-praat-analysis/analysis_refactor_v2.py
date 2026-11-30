@@ -17,11 +17,11 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
+import librosa
 import numpy as np
 import parselmouth  # type: ignore
 from parselmouth.praat import call  # type: ignore
 
-from analysis import analyze_speech_flow
 from artifacts import create_pdf_report, create_formant_chart, create_placeholder_chart, create_time_series_chart
 from artifacts_refactor_v2 import create_formant_spl_expanded_chart_v2, create_vrp_chart_v2
 from structured_logging import create_structured_logger, describe_error
@@ -69,6 +69,10 @@ class Params:
     # QC
     qc_voicing_prob_min: float = 0.60
     qc_f0_high_risk_hz: float = 200.0
+    formant_reacquire_frames: int = 3
+    mpt_bridge_s: float = 0.05
+    quality_min_s: float = 0.30
+    quality_window_s: float = 1.0
 
 
 @dataclass
@@ -77,7 +81,7 @@ class Calibration:
     mode: str = 'relative'  # absolute / relative
     noise_spl_db: Optional[float] = None
     calibration_offset_db: float = 0.0
-    spl_kind: str = 'relative'
+    spl_kind: str = 'uncalibrated'
 
 
 def _safe_float(x) -> float:
@@ -132,6 +136,8 @@ def _compute_calibration_offset(noise_intensity_db: float, calib: Calibration) -
     :param calib: 原始校准配置（不会被修改）。
     :return: 带有计算后 offset 的新 Calibration 实例。
     """
+    if not np.isfinite(noise_intensity_db):
+        return Calibration()
     if calib.mode == 'absolute':
         if calib.noise_spl_db is None:
             raise ValueError('absolute calibration requires noise_spl_db')
@@ -155,6 +161,8 @@ def _estimate_noise_intensity_db(noise_wav: str, p: Params) -> float:
     snd = parselmouth.Sound(noise_wav)
     if snd.n_channels > 1:
         snd = snd.convert_to_mono()
+    if not np.any(snd.values):  # A digitally muted input gives no acoustic reference.
+        return np.nan
     intensity = call(snd, 'To Intensity', p.intensity_pitch_floor, p.time_step, 'yes' if p.subtract_mean else 'no')
     mean_db = _safe_float(call(intensity, 'Get mean', snd.xmin, snd.xmax, 'energy'))
     return float(mean_db)
@@ -284,13 +292,11 @@ def _extract_frames(
     n = int(call(intensity, 'Get number of frames'))
     rows: List[Dict] = []
 
-    prev_f1 = np.nan
-    prev_f2 = np.nan
 
     for i in range(1, n + 1):
         t = _safe_float(call(intensity, 'Get time from frame number', i))
         inten = _safe_float(call(intensity, 'Get value in frame', i))
-        spl = inten + calib.calibration_offset_db
+        spl = inten + calib.calibration_offset_db if calib.spl_kind != 'uncalibrated' else np.nan
 
         pf = _safe_float(call(pitch, 'Get frame number from time', t))
         pf_i = int(round(pf)) if np.isfinite(pf) else -1
@@ -310,6 +316,7 @@ def _extract_frames(
         b2 = _safe_float(call(formant, 'Get bandwidth at time', 2, t, 'Hertz', 'Linear'))
         b3 = _safe_float(call(formant, 'Get bandwidth at time', 3, t, 'Hertz', 'Linear'))
 
+        raw_formants = {'f1_raw_hz': f1, 'f2_raw_hz': f2, 'f3_raw_hz': f3}
         qc_flags = []
         if np.isfinite(vprob) and vprob < p.qc_voicing_prob_min:
             qc_flags.append('low_voicing_prob')
@@ -334,19 +341,13 @@ def _extract_frames(
         if np.isfinite(f0) and f0 > p.qc_f0_high_risk_hz:
             qc_flags.append('high_f0_risk')
 
-        if np.isfinite(prev_f1) and np.isfinite(f1) and abs(f1 - prev_f1) > 300:
-            qc_flags.append('jump_f1')
-            f1 = np.nan
-        if np.isfinite(prev_f2) and np.isfinite(f2) and abs(f2 - prev_f2) > 500:
-            qc_flags.append('jump_f2')
-            f2 = np.nan
-
-        prev_f1 = f1 if np.isfinite(f1) else prev_f1
-        prev_f2 = f2 if np.isfinite(f2) else prev_f2
-
         rows.append(
             {
+                **raw_formants,
                 'file': file_id,
+                'intensity_db_unreferenced': inten,
+                'formant_ceiling_hz': fc,
+                'formant_window_s': wl,
                 'task': task,
                 'time_s': float(t) if np.isfinite(t) else np.nan,
                 'f0_hz': float(f0) if np.isfinite(f0) else np.nan,
@@ -365,6 +366,10 @@ def _extract_frames(
                 'qc_flags': '|'.join(qc_flags) if qc_flags else '',
             }
         )
+
+    for row in rows:
+        row['f0_accepted'] = _is_voiced(row, p)
+    _filter_formant_tracks(rows, p)
 
     # [CN] QC 帧级汇总日志：统计各 flag 触发次数和占比，
     # 帮助调试共振峰参数问题（如 ceiling 过高导致大面积 NaN）
@@ -398,6 +403,112 @@ def _extract_frames(
     return rows
 
 
+def _is_voiced(row, p):
+    """判定统一帧是否为可信有声帧，供摘要、MPT、锚点和 CSV 使用。"""
+    f0 = _safe_float(row.get('f0_hz'))
+    strength = _safe_float(row.get('voicing_prob'))
+    return bool(np.isfinite(f0) and f0 > 0 and np.isfinite(strength) and strength >= p.qc_voicing_prob_min)
+
+
+def _add_flag(row, flag):
+    """在帧级质控字段中追加原因，保留先前的标记。"""
+    row['qc_flags'] = '|'.join(filter(None, (row.get('qc_flags', ''), flag)))
+
+
+def _filter_formant_tracks(rows, p):
+    """剔除孤立跳变，多帧支持新轨迹时重新捕获，遇到无声或缺测则重置。"""
+    for peak, max_jump in (('f1', 300.0), ('f2', 500.0), ('f3', 700.0)):
+        key = peak + '_hz'
+        bandwidth_key = 'b' + peak[1] + '_hz'
+        last = None
+        pending = []
+        for row in rows:
+            value = row[key]
+            if not _is_voiced(row, p) or not np.isfinite(value):
+                row[key] = row[bandwidth_key] = np.nan
+                last = None
+                pending.clear()
+                continue
+            if last is None or abs(value - last) <= max_jump:
+                last = value
+                pending.clear()
+                continue
+            if pending and abs(value - pending[0][1]) > max_jump:
+                pending.clear()
+            pending.append((row, value, row[bandwidth_key]))
+            row[key] = row[bandwidth_key] = np.nan
+            _add_flag(row, 'jump_' + peak)
+            if len(pending) >= p.formant_reacquire_frames:
+                for candidate, freq, bandwidth in pending:
+                    candidate[key], candidate[bandwidth_key] = freq, bandwidth
+                    _add_flag(candidate, 'reacquired_' + peak)
+                last = value
+                pending.clear()
+
+
+def _phonation_runs(rows, p):
+    """返回包含首尾帧的区间，只合并两侧有声且不超过允许时长的检测空洞。"""
+    voiced = [i for i, row in enumerate(rows) if _is_voiced(row, p)]
+    if not voiced:
+        return [], 0
+    runs = []
+    first = previous = voiced[0]
+    for idx in voiced[1:]:
+        if rows[idx]['time_s'] - rows[previous]['time_s'] > p.mpt_bridge_s + p.time_step + 1e-8:
+            runs.append((first, previous))
+            first = idx
+        previous = idx
+    return runs + [(first, previous)], len(voiced)
+
+
+def _run_duration(rows, run, p):
+    """按首尾帧中心和帧步长计算连续发声段的秒数。"""
+    start, end = run
+    return rows[end]['time_s'] - rows[start]['time_s'] + p.time_step
+
+
+def _sustained_take(rows, p):
+    """先比较最长连续发声时长，再比较有声帧总数，所有指标共用获选录音。"""
+    takes = {}
+    for row in rows:
+        if row['task'] == 'vowel_mpt':
+            takes.setdefault(row['file'], []).append(row)
+    best = ([], None, 0)
+    best_score = (0.0, 0)
+    for name in sorted(takes):
+        take = takes[name]
+        runs, count = _phonation_runs(take, p)
+        if runs:
+            run = max(runs, key=lambda r: _run_duration(take, r, p))
+            score = (round(_run_duration(take, run, p), 6), count)
+            if score > best_score:
+                best, best_score = (take, run, count), score
+    return best
+
+
+def _pitch_summary(rows, p):
+    """基于同一批可信帧计算 Hz 算术均值、标准差、分位数与覆盖率。"""
+    values = np.array([r['f0_hz'] for r in rows if _is_voiced(r, p)])
+    keys = ('p05', 'p10', 'median', 'p90', 'p95')
+    quantiles = np.percentile(values, [5, 10, 50, 90, 95]).round(2).tolist() if values.size else [None] * 5
+    return {
+        'f0_mean': round(float(np.mean(values)), 2) if values.size else None,
+        'f0_sd': round(float(np.std(values)), 2) if values.size else None,
+        'f0_stats': dict(zip(keys, quantiles)),
+        'eligible_frame_count': len(rows), 'voiced_frame_count': int(values.size),
+        'voiced_ratio': round(float(values.size / len(rows)), 2) if rows else None,
+    }
+
+
+def _speech_summary(rows, file_path, p):
+    """复用导出的音高轨迹，仅为总时长及能量停顿数读取原始录音。"""
+    result = _pitch_summary(rows, p)
+    y, sr = librosa.load(file_path, sr=None)
+    intervals = librosa.effects.split(y, top_db=40)
+    result.update(duration_s=round(len(y) / sr, 2), pause_count=max(0, len(intervals) - 1))
+    return result
+
+
 def _mad_filtered(values: np.ndarray) -> np.ndarray:
     """[CN] 基于 MAD 的稳健去极值。"""
     if values.size < 5:
@@ -421,17 +532,17 @@ def _compute_vrp(glide_rows: List[Dict]) -> Dict:
     # [CN] voicing_prob 来自 Praat Pitch 对象的 strength 通道。使用 filtered_autocorrelation
     # 时该通道始终存在；voicing_prob 为 NaN 表示该帧未检测到语音（静默段、帧索引越界）。
     # 过滤掉这些帧是正确行为——用户没说话时不应产生分析结果。
-    valid = np.isfinite(f0) & np.isfinite(spl) & np.isfinite(vp) & (vp >= 0.60)
-    f0 = f0[valid]
-    spl = spl[valid]
-    if f0.size == 0:
+    voiced = np.isfinite(f0) & (f0 > 0) & np.isfinite(vp) & (vp >= 0.60)
+    f0, spl = f0[voiced], spl[voiced]
+    if not f0.size:
         return {'error': 'no_valid_voiced_glide_frames'}
-
-    semi = 69.0 + 12.0 * np.log2(f0 / 440.0)
-    semi_i = np.round(semi).astype(int)
+    low_f0, high_f0 = np.percentile(f0, [10, 90])
+    calibrated = np.isfinite(spl)
+    semi_i = np.round(69.0 + 12.0 * np.log2(f0[calibrated] / 440.0)).astype(int)
+    spl = spl[calibrated]
 
     bins: List[Dict] = []
-    for n in range(int(np.nanmin(semi_i)), int(np.nanmax(semi_i)) + 1):
+    for n in np.unique(semi_i):
         m = semi_i == n
         if np.sum(m) < 5:
             continue
@@ -455,82 +566,35 @@ def _compute_vrp(glide_rows: List[Dict]) -> Dict:
         )
 
     return {
-        'f0_min': float(np.nanpercentile(f0, 10)),
-        'f0_max': float(np.nanpercentile(f0, 90)),
-        'spl_min': float(np.nanpercentile(spl, 10)),
-        'spl_max': float(np.nanpercentile(spl, 90)),
+        'f0_min': float(low_f0),
+        'f0_max': float(high_f0),
+        'spl_min': float(np.nanpercentile(spl, 10)) if spl.size else None,
+        'spl_max': float(np.nanpercentile(spl, 90)) if spl.size else None,
         'bins': bins,
         'envelope_kind': 'q05_q95',
         'interpretation': 'observed_task_induced_range_not_physiological_max',
     }
 
 
-def _extract_anchor(rows: List[Dict], task_name: str, file_selection: str = 'first') -> Dict:
-    """[CN] 提取任务稳态锚点（中段稳态窗口）。
-
-    :param rows: 全部帧级行。
-    :param task_name: 任务名，例如 `soft_a` / `loud_a` / `vowel_mpt`。
-    :param file_selection: 文件选择策略：
-      - `first`: 选该任务的首个文件（默认，保持 step4 语义）
-      - `max_voiced`: 选发声帧最多的文件（用于持续元音）
-    """
-    sel = [r for r in rows if r.get('task') == task_name]
-    if not sel:
-        logger.warning('anchor_rows_missing')
+def _extract_anchor(rows: List[Dict], task_name: str, p: Params) -> Dict:
+    """从单次录音的中间半段提取稳态锚点。MPT 传入获选的连续区间。"""
+    selected = [r for r in rows if r['task'] == task_name]
+    if not selected:
         return {'task': task_name, 'error': 'no_rows'}
-
-    file_name = sel[0].get('file', '')
-    if file_selection == 'max_voiced':
-        score_by_file: Dict[str, Tuple[int, int]] = {}
-        for r in sel:
-            fn = str(r.get('file', '') or '')
-            if not fn:
-                continue
-            cur_voiced, cur_total = score_by_file.get(fn, (0, 0))
-            f0 = _safe_float(r.get('f0_hz', np.nan))
-            vp = _safe_float(r.get('voicing_prob', np.nan))
-            is_voiced = int(np.isfinite(f0) and (not np.isfinite(vp) or vp >= 0.60))
-            score_by_file[fn] = (cur_voiced + is_voiced, cur_total + 1)
-
-        if score_by_file:
-            file_name = sorted(score_by_file.items(), key=lambda x: (x[1][0], x[1][1], x[0]), reverse=True)[0][0]
-
-    file_rows = [r for r in sel if r.get('file') == file_name]
-    if not file_rows:
-        logger.warning('anchor_file_rows_missing')
-        return {'task': task_name, 'error': 'no_file_rows'}
-
-    ts = np.asarray([r.get('time_s', np.nan) for r in file_rows], dtype=float)
-    tmin, tmax = np.nanmin(ts), np.nanmax(ts)
-    if not np.isfinite(tmin) or not np.isfinite(tmax) or tmax <= tmin:
-        logger.warning('anchor_time_range_invalid')
-        return {'task': task_name, 'error': 'invalid_time_range'}
-
-    # 稳态窗：中间 50%（避免起止边缘）
-    left = tmin + (tmax - tmin) * 0.25
-    right = tmin + (tmax - tmin) * 0.75
-
-    stable = []
-    for r in file_rows:
-        t = r.get('time_s', np.nan)
-        vp = r.get('voicing_prob', np.nan)
-        if not np.isfinite(t) or t < left or t > right:
-            continue
-        if np.isfinite(vp) and vp < 0.60:
-            continue
-        stable.append(r)
-
+    file_name = selected[0]['file']
+    take = [r for r in selected if r['file'] == file_name]
+    start, end = take[0]['time_s'], take[-1]['time_s']
+    left, right = start + .25 * (end - start), end - .25 * (end - start)
+    stable = [r for r in take if left <= r['time_s'] <= right and _is_voiced(r, p)]
     if len(stable) < 5:
-        logger.warning('anchor_stable_frames_insufficient', {
-            'stableFrameCount': len(stable),
-            'frameCount': len(file_rows),
-        })
-        return {'task': task_name, 'error': 'insufficient_stable_frames'}
+        return {'task': task_name, 'file': file_name, 'error': 'insufficient_stable_frames',
+                'n_frames': len(stable), 'coverage': {}, 'valid_frames': {}}
 
     def med(key):
+        """仅对有效帧取中位数，无有效值时保留空值。"""
         vals = np.asarray([x.get(key, np.nan) for x in stable], dtype=float)
         vals = vals[np.isfinite(vals)]
-        return float(np.nanmedian(vals)) if vals.size else np.nan
+        return float(np.nanmedian(vals)) if vals.size else None
 
     spl_vals = np.asarray([x.get('spl_db', np.nan) for x in stable], dtype=float)
     spl_vals = spl_vals[np.isfinite(spl_vals)]
@@ -547,12 +611,20 @@ def _extract_anchor(rows: List[Dict], task_name: str, file_selection: str = 'fir
         'b2_hz': med('b2_hz'),
         'b3_hz': med('b3_hz'),
         'spl_db': med('spl_db'),
-        'spl_mad_db': spl_mad,
+        'spl_mad_db': spl_mad if np.isfinite(spl_mad) else None,
         'n_frames': len(stable),
     }
 
+    valid = {key.upper(): sum(np.isfinite(_safe_float(row.get(key + '_hz'))) for row in stable)
+             for key in ('f1', 'f2', 'f3')}
+    anchor['valid_frames'] = {key: int(count) for key, count in valid.items()}
+    anchor['coverage'] = {key: round(float(count / len(stable)), 3) for key, count in valid.items()}
+    for key, count in valid.items():
+        if count < 5:
+            anchor[key.lower() + '_hz'] = None
+            anchor['b' + key[1] + '_hz'] = None
     # [CN] 检查锚点关键指标是否为 NaN，记录 WARNING 便于追踪共振峰分析的静默失败
-    nan_keys = [k for k in ('f0_hz', 'f1_hz', 'f2_hz', 'f3_hz', 'spl_db') if not np.isfinite(anchor.get(k, np.nan))]
+    nan_keys = [k for k in ('f0_hz', 'f1_hz', 'f2_hz', 'f3_hz', 'spl_db') if not np.isfinite(_safe_float(anchor.get(k)))]
     if nan_keys:
         logger.warning('anchor_metrics_missing', {
             'missingMetricCount': len(nan_keys),
@@ -562,43 +634,103 @@ def _extract_anchor(rows: List[Dict], task_name: str, file_selection: str = 'fir
     return anchor
 
 
-def _compute_sustained_quality_metrics(local_wav: Optional[str], p: Params) -> Dict:
-    """[CN] 以 v2 路径计算持续元音的抖动/振幅微扰/HNR。"""
-    if not local_wav or (not os.path.exists(local_wav)):
-        return {
-            'jitter_local_percent': 0.0,
-            'shimmer_local_percent': 0.0,
-            'hnr_db': 0.0,
-        }
+QUALITY_FIELDS = ('jitter_local_percent', 'shimmer_local_percent', 'hnr_db')
 
+
+def _quality_window(rows, p):
+    """避开起止端及漏检，选取音高与相对强度足够稳定的时间窗。"""
+    edge = min(5, len(rows) // 10)
+    inner = rows[edge:len(rows) - edge] if edge else rows
+    spans, span = [], []
+    for row in inner:
+        if _is_voiced(row, p) and np.isfinite(_safe_float(row.get('intensity_db_unreferenced'))):
+            span.append(row)
+        elif span:
+            spans.append(span)
+            span = []
+    if span:
+        spans.append(span)
+    minimum = int(math.ceil(p.quality_min_s / p.time_step))
+    maximum = int(round(p.quality_window_s / p.time_step))
+    best_score, best = None, None
+    for span in spans:
+        if len(span) < minimum:
+            continue
+        for length in sorted({min(len(span), maximum), minimum}, reverse=True):
+            last = len(span) - length
+            for i in sorted(set(range(0, last + 1, 5)) | {last}):
+                window = span[i:i + length]
+                low, high = np.percentile([r['f0_hz'] for r in window], [10, 90])
+                low_db, high_db = np.percentile([r['intensity_db_unreferenced'] for r in window], [10, 90])
+                spread_st = 12 * np.log2(high / low)
+                spread_db = high_db - low_db
+                # QA bounds for measuring perturbation, not normative voice targets.
+                if spread_st > 2 or spread_db > 6:
+                    continue
+                score = (-length, spread_st + spread_db / 3)
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best = (window[0]['time_s'] - p.time_step / 2, window[-1]['time_s'] + p.time_step / 2)
+    return best
+
+
+def _compute_sustained_quality_metrics(local_wav, rows, p):
+    """仅在所选连续发声段内的稳态窗口估计周期扰动与谐噪比，同时保留缺值原因。"""
+    quality = {'start_s': None, 'end_s': None, 'period_count': 0, 'missing_reasons': {}}
+    result = dict.fromkeys(QUALITY_FIELDS)
+    result['quality'] = quality
+    window = _quality_window(rows, p)
+    if not local_wav or window is None:
+        reason = 'no_voiced_take' if not local_wav else 'no_stable_window'
+        quality['missing_reasons'] = dict.fromkeys(QUALITY_FIELDS, reason)
+        return result
     try:
-        snd = parselmouth.Sound(local_wav)
-        point_process = call(snd, 'To PointProcess (periodic, cc)', p.pitch_floor, p.pitch_top)
-        jitter_local = _safe_float(call(point_process, 'Get jitter (local)', 0, 0, 0.0001, 0.02, 1.3)) * 100.0
-        shimmer_local = _safe_float(call([snd, point_process], 'Get shimmer (local)', 0, 0, 0.0001, 0.02, 1.3, 1.6)) * 100.0
-        harmonicity = snd.to_harmonicity_cc(0.01, p.pitch_floor, 0.1, 1.0)
-        hnr_db = _safe_float(call(harmonicity, 'Get mean', 0, 0))
-
-        return {
-            'jitter_local_percent': round(float(jitter_local), 2) if np.isfinite(jitter_local) else 0.0,
-            'shimmer_local_percent': round(float(shimmer_local), 2) if np.isfinite(shimmer_local) else 0.0,
-            'hnr_db': round(float(hnr_db), 2) if np.isfinite(hnr_db) else 0.0,
-        }
+        sound = parselmouth.Sound(local_wav)
+        start, end = max(sound.xmin, window[0]), min(sound.xmax, window[1])
+        quality.update(start_s=round(start, 4), end_s=round(end, 4))
+        sound = sound.extract_part(from_time=start, to_time=end, preserve_times=False)
+        if sound.n_channels > 1:
+            sound = sound.convert_to_mono()
     except Exception as error:
-        logger.warning('sustained_quality_metrics_failed', describe_error(error))
-        return {
-            'jitter_local_percent': 0.0,
-            'shimmer_local_percent': 0.0,
-            'hnr_db': 0.0,
-        }
+        logger.warning('sustained_quality_window_failed', describe_error(error))
+        quality['missing_reasons'] = dict.fromkeys(QUALITY_FIELDS, 'analysis_error')
+        return result
+    try:
+        pulse = call(sound, 'To PointProcess (periodic, cc)', p.pitch_floor, p.pitch_top)
+        shortest, longest = 0.8 / p.pitch_top, 1.25 / p.pitch_floor
+        quality['period_count'] = int(call(pulse, 'Get number of periods', 0, 0, shortest, longest, 1.3))
+        if quality['period_count'] >= 6:
+            jitter = call(pulse, 'Get jitter (local)', 0, 0, shortest, longest, 1.3)
+            shimmer = call([sound, pulse], 'Get shimmer (local)', 0, 0, shortest, longest, 1.3, 1.6)
+            for key, value in zip(QUALITY_FIELDS[:2], (jitter, shimmer)):
+                if np.isfinite(_safe_float(value)):
+                    result[key] = round(float(value) * 100, 2)
+        else:
+            quality['missing_reasons'].update(dict.fromkeys(QUALITY_FIELDS[:2], 'too_few_periods'))
+    except Exception as error:
+        logger.warning('pulse_measurement_failed', describe_error(error))
+        quality['missing_reasons'].update(dict.fromkeys(QUALITY_FIELDS[:2], 'analysis_error'))
+    try:
+        harmonicity = sound.to_harmonicity_cc(p.time_step, p.pitch_floor, 0.1, 1.0)
+        value = _safe_float(call(harmonicity, 'Get mean', 0, 0))
+        if np.isfinite(value) and value > -200:
+            result['hnr_db'] = round(value, 2)
+    except Exception as error:
+        logger.warning('harmonicity_measurement_failed', describe_error(error))
+        quality['missing_reasons']['hnr_db'] = 'analysis_error'
+    for key in QUALITY_FIELDS:
+        if result[key] is None:
+            quality['missing_reasons'].setdefault(key, 'not_measurable')
+    return result
 
 
 def _rows_to_csv(path: str, rows: List[Dict], params_json: str):
     """[CN] 输出帧级 CSV。"""
     fields = [
-        'file', 'task', 'time_s', 'f0_hz', 'voicing_prob',
+        'file', 'task', 'time_s', 'f0_hz', 'f0_accepted', 'voicing_prob',
         'f1_hz', 'f2_hz', 'f3_hz', 'b1_hz', 'b2_hz', 'b3_hz',
-        'spl_db', 'calibration_offset_db', 'spl_kind', 'sr_hz', 'params_json', 'qc_flags'
+        'f1_raw_hz', 'f2_raw_hz', 'f3_raw_hz', 'formant_ceiling_hz', 'formant_window_s',
+        'intensity_db_unreferenced', 'spl_db', 'calibration_offset_db', 'spl_kind', 'sr_hz', 'params_json', 'qc_flags'
     ]
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -657,7 +789,10 @@ def _build_legacy_formant_block(anchor: Dict) -> Dict:
         'B2': anchor.get('b2_hz'),
         'F3': anchor.get('f3_hz'),
         'B3': anchor.get('b3_hz'),
-        'f0_mean': anchor.get('f0_hz'),
+        'f0_mean': anchor.get('f0_hz'),  # historical field for the anchor median
+        'f0_median': anchor.get('f0_hz'),
+        'coverage': anchor.get('coverage', {}),
+        'valid_frames': anchor.get('valid_frames', {}),
         'spl_dbA_est': anchor.get('spl_db'),
         'source_file': anchor.get('file'),
         'reason': reason,
@@ -711,6 +846,9 @@ def _ensure_legacy_metrics_structure(metrics: Dict, soft_anchor: Dict, loud_anch
     soft_block = metrics['formants_low']
     loud_block = metrics['formants_high']
     metrics['formants_soft'] = {
+        'f0_median': soft_anchor.get('f0_hz'),
+        'coverage': soft_anchor.get('coverage', {}),
+        'valid_frames': soft_anchor.get('valid_frames', {}),
         'F1': soft_anchor.get('f1_hz'),
         'B1': soft_anchor.get('b1_hz'),
         'F2': soft_anchor.get('f2_hz'),
@@ -723,6 +861,9 @@ def _ensure_legacy_metrics_structure(metrics: Dict, soft_anchor: Dict, loud_anch
         'reason': soft_block.get('reason', 'SUCCESS'),
     }
     metrics['formants_loud'] = {
+        'f0_median': loud_anchor.get('f0_hz'),
+        'coverage': loud_anchor.get('coverage', {}),
+        'valid_frames': loud_anchor.get('valid_frames', {}),
         'F1': loud_anchor.get('f1_hz'),
         'B1': loud_anchor.get('b1_hz'),
         'F2': loud_anchor.get('f2_hz'),
@@ -754,22 +895,10 @@ def perform_full_analysis_v2(
     p = Params()
     calib = Calibration(mode='relative', noise_spl_db=None)
 
-    metrics: Dict = {}
+    metrics: Dict = {'measurement_version': '2.1'}
     charts: Dict = {}
     debug_info_collection: Dict = {}
     local_by_file: Dict[str, str] = {}
-
-    # 1) 兼容指标：阅读 / 自发语音（暂沿用现有逻辑）
-
-    reading_keys = audio_groups.get('5', [])
-    reading_local = [safe_download(k) for k in reading_keys[:10] if k.endswith('.wav')]
-    reading_file = reading_local[0] if reading_local else None
-    metrics['reading'] = analyze_speech_flow(reading_file) if reading_file else {'error': 'no_reading_audio'}
-
-    free_keys = audio_groups.get('6', [])
-    free_local = [safe_download(k) for k in free_keys[:10] if k.endswith('.wav')]
-    free_file = free_local[0] if free_local else None
-    metrics['spontaneous'] = analyze_speech_flow(free_file) if free_file else {'error': 'no_spontaneous_audio'}
 
     # 2) 构建 v2 帧级数据集
     all_rows: List[Dict] = []
@@ -795,6 +924,8 @@ def perform_full_analysis_v2(
         noise_mean_db = _estimate_noise_intensity_db(noise_local, p)
         calib = _compute_calibration_offset(noise_mean_db, calib)
 
+    metrics['spl_reference'] = 'recorded_background' if calib.spl_kind == 'relative' else 'uncalibrated'
+
     for s3_key, local_path in downloaded:
         task = _task_from_s3_key(s3_key)
         snd = parselmouth.Sound(local_path)
@@ -802,44 +933,39 @@ def perform_full_analysis_v2(
         rows = _extract_frames(snd, p, calib, file_id, task)
         all_rows.extend(rows)
 
-    # 3) 持续元音（v2 单路径）：主文件选择 + 稳态锚点 + 质量指标
-    sustained_anchor = _extract_anchor(all_rows, 'vowel_mpt', file_selection='max_voiced')
-    sustained_file_name = sustained_anchor.get('file')
-    sustained_local_path = local_by_file.get(sustained_file_name) if isinstance(sustained_file_name, str) else None
+    for task, name, no_audio in (('read', 'reading', 'no_reading_audio'),
+                                 ('free', 'spontaneous', 'no_spontaneous_audio')):
+        paths = [path for key, path in downloaded if _task_from_s3_key(key) == task]
+        if not paths:
+            metrics[name] = {'error': no_audio}
+            continue
+        take = os.path.basename(paths[0])
+        selected = [row for row in all_rows if row['task'] == task and row['file'] == take]
+        metrics[name] = _speech_summary(selected, paths[0], p)
 
+    sustained_rows, run, voiced_count = _sustained_take(all_rows, p)
+    run_rows = sustained_rows[run[0]:run[1] + 1] if run is not None else []
+    sustained_anchor = _extract_anchor(run_rows, 'vowel_mpt', p)
+    take_name = sustained_rows[0]['file'] if sustained_rows else None
+    sustained_local_path = local_by_file.get(take_name)
     if sustained_local_path:
-        ts_buf = create_time_series_chart(sustained_local_path)
+        plot_frames = [{**r, 'f0_hz': r['f0_hz'] if _is_voiced(r, p) else None} for r in sustained_rows]
+        ts_buf = create_time_series_chart(sustained_local_path, frames=plot_frames)
         if ts_buf:
             key = artifact_prefix + 'timeSeries.png'
             _upload_bytes(s3_client, bucket, key, ts_buf, 'image/png')
             charts['timeSeries'] = f's3://{bucket}/{key}'
 
-    sustained_rows = [
-        r for r in all_rows
-        if r.get('task') == 'vowel_mpt' and (not sustained_file_name or r.get('file') == sustained_file_name)
-    ]
-    f0_vals = np.asarray([_safe_float(r.get('f0_hz', np.nan)) for r in sustained_rows], dtype=float)
-    f0_vals = f0_vals[np.isfinite(f0_vals)]
-    spl_vals = np.asarray([_safe_float(r.get('spl_db', np.nan)) for r in sustained_rows], dtype=float)
-    spl_vals = spl_vals[np.isfinite(spl_vals)]
-
-    voiced_frames = 0
-    for r in sustained_rows:
-        f0 = _safe_float(r.get('f0_hz', np.nan))
-        vp = _safe_float(r.get('voicing_prob', np.nan))
-        if np.isfinite(f0) and (not np.isfinite(vp) or vp >= 0.60):
-            voiced_frames += 1
-
-    sustained_quality = _compute_sustained_quality_metrics(sustained_local_path, p)
+    sustained_quality = _compute_sustained_quality_metrics(sustained_local_path, run_rows, p)
     sustained_formants = _build_legacy_formant_block(sustained_anchor)
-
+    levels = [r['spl_db'] for r in run_rows if _is_voiced(r, p) and np.isfinite(r['spl_db'])]
+    level = round(float(np.median(levels)), 2) if levels else None
     metrics['sustained'] = {
-        'mpt_s': round(float(voiced_frames * p.time_step), 2),
-        'f0_mean': round(float(np.nanmedian(f0_vals)), 2) if f0_vals.size else 0.0,
-        'jitter_local_percent': sustained_quality['jitter_local_percent'],
-        'shimmer_local_percent': sustained_quality['shimmer_local_percent'],
-        'hnr_db': sustained_quality['hnr_db'],
-        'spl_dbA_est': round(float(np.nanmedian(spl_vals)), 2) if spl_vals.size else 0.0,
+        **_pitch_summary(sustained_rows, p), **sustained_quality,
+        'source_file': take_name,
+        'mpt_s': round(_run_duration(sustained_rows, run, p), 2) if run is not None else None,
+        'total_voiced_s': round(voiced_count * p.time_step, 2) if sustained_rows else None,
+        'spl_db': level, 'spl_dbA_est': level,  # legacy alias; see metrics.spl_reference
         'formants_sustained': sustained_formants,
     }
     sustained_reason = sustained_formants.get('reason', '') or ''
@@ -850,8 +976,8 @@ def perform_full_analysis_v2(
     vrp = _compute_vrp(glide_rows)
     metrics['vrp'] = vrp
 
-    soft_anchor = _extract_anchor(all_rows, 'soft_a')
-    loud_anchor = _extract_anchor(all_rows, 'loud_a')
+    soft_anchor = _extract_anchor(all_rows, 'soft_a', p)
+    loud_anchor = _extract_anchor(all_rows, 'loud_a', p)
     anchors = {'soft_a': soft_anchor, 'loud_a': loud_anchor}
 
     # 统一补齐 legacy 结构，确保 DynamoDB / PDF / 前端兼容
@@ -866,17 +992,17 @@ def perform_full_analysis_v2(
             charts['vrp'] = f's3://{bucket}/{key}'
 
     # formant F1/F2 二维图仍输出，兼容 PDF 章节
-    f_chart_buf = create_formant_chart(metrics['formants_low'], metrics['formants_high'])
+    f_chart_buf = create_formant_chart(metrics['formants_low'], metrics['formants_high'], loudness_anchors=True)
     if f_chart_buf:
         key = artifact_prefix + 'formant.png'
         _upload_bytes(s3_client, bucket, key, f_chart_buf, 'image/png')
         charts['formant'] = f's3://{bucket}/{key}'
 
-    exploratory_points = [r for r in all_rows if r.get('task') in ('read', 'free') and np.isfinite(r.get('f0_hz', np.nan))]
-    stable_points = [
-        {'task': 'soft_a', 'f1_hz': soft_anchor.get('f1_hz'), 'f2_hz': soft_anchor.get('f2_hz'), 'f3_hz': soft_anchor.get('f3_hz'), 'spl_db': soft_anchor.get('spl_db')},
-        {'task': 'loud_a', 'f1_hz': loud_anchor.get('f1_hz'), 'f2_hz': loud_anchor.get('f2_hz'), 'f3_hz': loud_anchor.get('f3_hz'), 'spl_db': loud_anchor.get('spl_db')},
-    ]
+    exploratory_points = [r for r in all_rows if r['task'] in ('read', 'free') and _is_voiced(r, p)]
+    stable_points = []
+    for task, anchor in anchors.items():
+        point = {key: _safe_float(anchor.get(key)) for key in ('f1_hz', 'f2_hz', 'f3_hz', 'spl_db')}
+        stable_points.append({'task': task, **point})
     fs_buf = create_formant_spl_expanded_chart_v2(stable_points, exploratory_points)
     if fs_buf:
         key = artifact_prefix + 'formant_spl_spectrum.png'
@@ -892,6 +1018,9 @@ def perform_full_analysis_v2(
     # 6) 可重现输出 CSV / run_config
     run_cfg = {
         'timestamp_utc': datetime.now(timezone.utc).isoformat(),
+        'measurement_version': metrics['measurement_version'],
+        'f0_acceptance_field': 'f0_accepted',
+        'spl_reference': metrics['spl_reference'],
         'params': asdict(p),
         'calibration': asdict(calib),
     }
@@ -913,9 +1042,10 @@ def perform_full_analysis_v2(
         'all_frames_csv': f's3://{bucket}/{all_csv_key}',
         'run_config_json': f's3://{bucket}/{run_cfg_key}',
         'csv_fields': [
-            'file', 'task', 'time_s', 'f0_hz', 'voicing_prob',
+            'file', 'task', 'time_s', 'f0_hz', 'f0_accepted', 'voicing_prob',
             'f1_hz', 'f2_hz', 'f3_hz', 'b1_hz', 'b2_hz', 'b3_hz', 'spl_db',
-            'calibration_offset_db', 'spl_kind', 'sr_hz', 'params_json', 'qc_flags'
+            'f1_raw_hz', 'f2_raw_hz', 'f3_raw_hz', 'formant_ceiling_hz', 'formant_window_s',
+            'intensity_db_unreferenced', 'calibration_offset_db', 'spl_kind', 'sr_hz', 'params_json', 'qc_flags'
         ],
     }
 

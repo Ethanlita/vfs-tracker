@@ -1,4 +1,5 @@
 import React from 'react';
+import AcousticMeasurements from './voice-test/AcousticMeasurements.jsx';
 import ReportFile from './ReportFile.jsx';
 
 const MetricCard = ({ title, value, unit }) => (
@@ -25,6 +26,7 @@ const TestResultsDisplay = ({ results }) => {
   if (!results?.metrics) return <p>无法加载结果。</p>;
   const { metrics } = results;
 
+  const measured = metrics.measurement_version === '2.1';
   const sustained = metrics.sustained || {};
   const spontaneous = metrics.spontaneous || {}; // 新增：获取自发语音数据
   const vrp = metrics.vrp || {};
@@ -35,6 +37,8 @@ const TestResultsDisplay = ({ results }) => {
     <div className="w-full max-w-4xl mx-auto space-y-6">
       <h3 className="text-2xl font-bold mb-6 text-center text-gray-800">您的嗓音分析报告</h3>
 
+      {measured ? <AcousticMeasurements metrics={metrics} /> : <>
+      <p className="text-sm text-gray-600">历史报告按原算法显示。声级参照、持续元音基频的统计口径和零值的有效性需结合原报告确认。</p>
       <Section title="主要声学指标">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {/* 修正：基频数据源来自 spontaneous 对象 */}
@@ -67,6 +71,7 @@ const TestResultsDisplay = ({ results }) => {
         </Section>
       )}
 
+      </>}
       {Object.keys(questionnaires).length > 0 && (
         <Section title="主观评估量表">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -86,6 +91,13 @@ const TestResultsDisplay = ({ results }) => {
           </div>
         </Section>
       )}
+      {measured && [
+        ['all_frames_csv', '逐帧数据 CSV'],
+        ['run_config_json', '分析配置 JSON'],
+      ].map(([key, label]) => {
+        const url = metrics.reproducibility?.[key];
+        return typeof url === 'string' && /^https?:\/\//i.test(url) ? <ReportFile key={url} fileKey={url} label={label} /> : null;
+      })}
       {results.reportPdf ? <ReportFile key={results.reportPdf} fileKey={results.reportPdf} label="完整PDF报告" /> : <p>暂无PDF报告。</p>}
 
     </div>
