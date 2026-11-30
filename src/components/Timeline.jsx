@@ -1,5 +1,7 @@
 import { parseEventDate, isCalendarDate, isInRecentDays } from '../utils/calendarDate.js';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import F0HistoryFilters from './F0HistoryFilters.jsx';
+import { ALL_F0_FILTERS, filterF0Events, hasF0Filters } from '../utils/f0HistoryFilters.js';
 import { Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
@@ -29,12 +31,66 @@ ChartJS.register(
   Legend
 );
 
+/** 首页图沿用历史事件的原有准入规则。 */
+function isTimelineF0Event(event) {
+  return (
+    (event.type === 'self_test' || event.type === 'hospital_test') &&
+    event.details &&
+    event.details.fundamentalFrequency !== undefined
+  );
+}
+
+/** 先按所选来源取事件，再绘制最近十条。 */
+function generateChartDataFromEvents(eventsWithFrequency) {
+
+  if (eventsWithFrequency.length === 0) {
+    // 如果没有基频数据，返回空图表
+    return {
+      labels: [],
+      datasets: [
+        {
+          label: '声音基频 (Hz)',
+          data: [],
+          fill: false,
+          backgroundColor: 'rgb(219, 39, 119)',
+          borderColor: 'rgba(219, 39, 119, 0.5)',
+        },
+      ],
+    };
+  }
+
+  // 按日期排序并提取数据
+  const sortedEvents = [...eventsWithFrequency]
+    .sort((a, b) => parseEventDate(a.date || a.createdAt) - parseEventDate(b.date || b.createdAt))
+    .slice(-10); // 只取最近10条记录
+
+  const labels = sortedEvents.map((event) => {
+    const date = parseEventDate(event.date || event.createdAt);
+    return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+  });
+
+  const data = sortedEvents.map(event => event.details.fundamentalFrequency);
+
+  return {
+    labels,
+    datasets: [
+      {
+        label: '声音基频 (Hz)',
+        data,
+        fill: false,
+        backgroundColor: 'rgb(219, 39, 119)',
+        borderColor: 'rgba(219, 39, 119, 0.5)',
+      },
+    ],
+  };
+}
+
 const Timeline = () => {
   const DEFAULT_MESSAGE = "持续跟踪，持续进步 ✨";
   const { user } = useAuth();
 
   // 状态管理
-  const [chartData, setChartData] = useState(null);
+  const [f0Filters, setF0Filters] = useState(ALL_F0_FILTERS);
   const [timelineEvents, setTimelineEvents] = useState([]);
   const [isLoadingChart, setIsLoadingChart] = useState(true);
   const [isLoadingTimeline, setIsLoadingTimeline] = useState(true);
@@ -57,18 +113,6 @@ const Timeline = () => {
   };
 
   const currentUserId = getUserId();
-
-  // 如果没有用户ID，显示登录提示
-  if (!currentUserId) {
-    return (
-      <div className="text-center py-12">
-        <div className="inline-block p-8 bg-yellow-50 border-2 border-yellow-200 rounded-lg">
-          <p className="text-lg text-yellow-800 font-medium mb-2">📊 时间轴需要登录</p>
-          <p className="text-yellow-700">请登录以查看您的嗓音数据时间轴。</p>
-        </div>
-      </div>
-    );
-  }
 
   // 图表配置选项
   const chartOptions = {
@@ -136,64 +180,19 @@ const Timeline = () => {
     }
   };
 
-  // 从事件数据生成图表数据
-  const generateChartDataFromEvents = (events) => {
-    // 筛选包含基频数据的事件
-    const eventsWithFrequency = events.filter(event =>
-      (event.type === 'self_test' || event.type === 'hospital_test') &&
-      event.details &&
-      event.details.fundamentalFrequency !== undefined
-    );
-
-    if (eventsWithFrequency.length === 0) {
-      // 如果没有基频数据，返回空图表
-      return {
-        labels: [],
-        datasets: [
-          {
-            label: '声音基频 (Hz)',
-            data: [],
-            fill: false,
-            backgroundColor: 'rgb(219, 39, 119)',
-            borderColor: 'rgba(219, 39, 119, 0.5)',
-          },
-        ],
-      };
-    }
-
-    // 按日期排序并提取数据
-    const sortedEvents = eventsWithFrequency
-      .sort((a, b) => parseEventDate(a.date || a.createdAt) - parseEventDate(b.date || b.createdAt))
-      .slice(-10); // 只取最近10条记录
-
-    const labels = sortedEvents.map((event) => {
-      const date = parseEventDate(event.date || event.createdAt);
-      return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
-    });
-
-    const data = sortedEvents.map(event => event.details.fundamentalFrequency);
-
-    return {
-      labels,
-      datasets: [
-        {
-          label: '声音基频 (Hz)',
-          data,
-          fill: false,
-          backgroundColor: 'rgb(219, 39, 119)',
-          borderColor: 'rgba(219, 39, 119, 0.5)',
-        },
-      ],
-    };
-  };
-
   // 使用 useAsync 管理事件数据获取
   const eventsAsync = useAsync(async () => {
 
+    if (!currentUserId) return [];
     const events = await getEventsByUserId(currentUserId);
 
     return events;
   }, [currentUserId]);
+
+  const frequencyEvents = useMemo(() => (eventsAsync.value || []).filter(isTimelineF0Event), [eventsAsync.value]);
+  const chartData = useMemo(() => eventsAsync.value
+    ? generateChartDataFromEvents(filterF0Events(frequencyEvents, f0Filters))
+    : null, [eventsAsync.value, frequencyEvents, f0Filters]);
 
   // AI 消息获取
   const aiAsync = useAsync(async () => {
@@ -222,15 +221,6 @@ const Timeline = () => {
 
     const events = eventsAsync.value;
 
-    // 生成图表数据
-    try {
-      const chartConfig = generateChartDataFromEvents(events);
-      setChartData(chartConfig);
-    } catch {
-      // 错误已由页面状态或恢复路径处理，不向控制台输出用户数据。
-
-    }
-
     // 筛选最近的时间轴事件
     let recentEvents = events.filter(event => isInRecentDays(event.date || event.createdAt, 30));
 
@@ -248,6 +238,7 @@ const Timeline = () => {
   // 仅在用户切换时重置 AI 手动触发状态，避免重试期间被事件刷新打断。
   useEffect(() => {
     setHasRequestedAi(false);
+    setF0Filters(ALL_F0_FILTERS);
   }, [currentUserId]);
 
   // 处理加载状态
@@ -343,6 +334,18 @@ const Timeline = () => {
     aiAsync.execute();
   };
 
+  // 如果没有用户ID，显示登录提示
+  if (!currentUserId) {
+    return (
+      <div className="text-center py-12">
+        <div className="inline-block p-8 bg-yellow-50 border-2 border-yellow-200 rounded-lg">
+          <p className="text-lg text-yellow-800 font-medium mb-2">📊 时间轴需要登录</p>
+          <p className="text-yellow-700">请登录以查看您的嗓音数据时间轴。</p>
+        </div>
+      </div>
+    );
+  }
+
   // 生成时间轴数据
   const actions = generateTimelineActions(timelineEvents);
 
@@ -392,12 +395,15 @@ const Timeline = () => {
           </h2>
           <p className="dashboard-card-description">查看您的声音基频随时间的变化</p>
         </div>
+        {!isLoadingChart && <F0HistoryFilters events={frequencyEvents} filters={f0Filters} onChange={setF0Filters} />}
         <div className="h-96 relative">
           {isLoadingChart ? (
             <div className="flex items-center justify-center h-full">
               <div className="animate-spin rounded-full h-12 w-12 border-b-4 border-pink-500"></div>
               <span className="ml-4 text-xl text-gray-600 font-medium">正在加载图表...</span>
             </div>
+          ) : hasF0Filters(f0Filters) && !chartData?.labels.length ? (
+            <p role="status" className="flex h-full items-center justify-center text-gray-500">没有符合当前筛选的基频记录</p>
           ) : chartData ? (
             <Line data={chartData} options={chartOptions} />
           ) : (

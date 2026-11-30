@@ -2,6 +2,8 @@ import { parseEventDate, isInRecentDays } from '../utils/calendarDate.js';
 import React, { useState, useEffect, useMemo } from 'react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { motion, AnimatePresence } from 'framer-motion';
+import F0HistoryFilters from './F0HistoryFilters.jsx';
+import { ALL_F0_FILTERS, filterF0Events, hasF0Filters } from '../utils/f0HistoryFilters.js';
 
 // Prevent motion from being flagged as unused in some builds
 void motion;
@@ -167,6 +169,7 @@ const ChartCard = ({ title, children }) => (
 
 const VoiceFrequencyChart = ({ events = [], compact = false }) => {
   const [selectedMetric, setSelectedMetric] = useState('f0');
+  const [f0Filters, setF0Filters] = useState(ALL_F0_FILTERS);
   const [activeRange, setActiveRange] = useState('1m');
   const [showInsights, setShowInsights] = useState(false);
   const [filters, setFilters] = useState({
@@ -206,13 +209,15 @@ const VoiceFrequencyChart = ({ events = [], compact = false }) => {
     { key: 'all', label: '全部' }
   ];
 
-  // 从传入的events提取图表数据
+  // 仅基频受来源筛选影响；微扰与谐噪比仍按原有的独立样本计算。
+  const frequencyEvents = useMemo(() => events.filter(event =>
+    (event.type === 'self_test' || event.type === 'hospital_test') &&
+    (event.date || event.createdAt) && Number.isFinite(event.details?.fundamentalFrequency)
+  ), [events]);
   const chartData = useMemo(() => {
-
-    const data = extractVoiceDataFromEvents(events, selectedMetric, filters);
-
-    return data;
-  }, [events, selectedMetric, filters]);
+    const source = selectedMetric === 'f0' ? filterF0Events(frequencyEvents, f0Filters) : events;
+    return extractVoiceDataFromEvents(source, selectedMetric, filters);
+  }, [events, frequencyEvents, selectedMetric, filters, f0Filters]);
 
   const filteredData = useMemo(() => {
     if (!chartData.length) return [];
@@ -274,6 +279,8 @@ const VoiceFrequencyChart = ({ events = [], compact = false }) => {
           </div>
         </div>
 
+        {selectedMetric === 'f0' && <F0HistoryFilters events={frequencyEvents} filters={f0Filters} onChange={setF0Filters} />}
+
         {/* 过滤器状态显示 */}
         {(filters.doctor !== 'all' || filters.surgeryMethod !== 'all') && (
           <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
@@ -313,8 +320,14 @@ const VoiceFrequencyChart = ({ events = [], compact = false }) => {
                 >
                   <div className="text-center">
                     <div className="text-4xl mb-4">📊</div>
-                    <p className="text-lg text-gray-500 mb-2">暂无声音参数数据</p>
-                    <p className="text-sm text-gray-400">请添加包含声音参数的测试事件</p>
+                    {selectedMetric === 'f0' && hasF0Filters(f0Filters) ? (
+                      <p className="text-lg text-gray-500" role="status">当前时间范围内没有符合筛选的基频记录</p>
+                    ) : (
+                      <>
+                        <p className="text-lg text-gray-500 mb-2">暂无声音参数数据</p>
+                        <p className="text-sm text-gray-400">请添加包含声音参数的测试事件</p>
+                      </>
+                    )}
                   </div>
                 </motion.div>
             ) : null}
