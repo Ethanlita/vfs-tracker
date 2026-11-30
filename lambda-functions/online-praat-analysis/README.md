@@ -28,6 +28,12 @@ Branch switch environment variable:
 
 > Note: Step 4 is interpreted as loudness anchors in v2 (`4_1.wav` => `soft_a`, `4_2.wav` => `loud_a`).
 
+### Measurement semantics (v2.1)
+
+New reports carry `measurement_version: "2.1"`. Reading, spontaneous speech and sustained vowels use the accepted F0 frames of their own task. Their summaries expose an arithmetic mean, median and percentiles. The session event's F0 comes from spontaneous speech, with an optional `details.f0Measurement` provenance object. Older recordings stay visible in the default F0 history view.
+
+MPT describes a continuous sustained utterance. Total voiced duration describes the accepted frames of the same take. Perturbation and HNR come from its usable steady interval. Missing values are stored as DynamoDB NULL along with available diagnostic information. Relative level requires a usable recorded background reference. An uncalibrated recording cannot provide absolute SPL or dB(A).
+
 ---
 
 ## 2. API Endpoints

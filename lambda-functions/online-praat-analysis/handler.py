@@ -177,22 +177,16 @@ CORS_HEADERS = {
 def _to_dynamo(v):
     """
     [CN] 递归地将一个 Python 对象转换为 DynamoDB 兼容的格式。
-    它能处理 numpy 的浮点数/整数、标准的浮点数，并将它们转换为 Decimal 类型，同时处理 NaN/inf 值。
+    它能处理 numpy 的浮点数/整数、标准的浮点数，有限浮点数转为 Decimal，非有限测量存为 NULL，保留真实零值。
     :param v: 要转换的值或对象。
     :return: DynamoDB 兼容的对象。
     """
-    if isinstance(v, (np.floating,)):
-        if np.isnan(v) or np.isinf(v):
-            return Decimal('0')
-        return Decimal(str(round(float(v), 6)))
-    if isinstance(v, (np.integer,)):
+    if isinstance(v, (float, np.floating)):
+        return Decimal(str(round(float(v), 6))) if math.isfinite(v) else None
+    if isinstance(v, np.integer):
         return int(v)
-    if isinstance(v, float):
-        if math.isnan(v) or math.isinf(v):
-            return Decimal('0')
-        return Decimal(str(round(v, 6)))
     if isinstance(v, np.ndarray):
-        return [_to_dynamo(x.item() if isinstance(x, (np.floating, np.integer)) else x) for x in v.tolist()]
+        return _to_dynamo(v.tolist())
     if isinstance(v, dict):
         return {k: _to_dynamo(x) for k, x in v.items()}
     if isinstance(v, list):
@@ -698,6 +692,15 @@ def handle_get_results(event):
                 for key, s3_uri in item['charts'].items():
                     item['charts'][key] = generate_presigned_url_from_s3_uri(s3_uri, event) or s3_uri
 
+            # 同一会话的两个已知分析附件使用与报告相同的短时下载链接。
+            exports = (item.get('metrics') or {}).get('reproducibility')
+            if isinstance(exports, dict):
+                prefix = f's3://{BUCKET}/voice-tests/{session_id}/artifacts/'
+                for field, filename in (('all_frames_csv', 'ALL.frames.csv'), ('run_config_json', 'run_config.json')):
+                    if field in exports:
+                        uri = exports[field]
+                        exports[field] = generate_presigned_url_from_s3_uri(uri, event) if uri == prefix + filename else None
+
             if 'reportPdf' in item and isinstance(item['reportPdf'], str):
                 item['reportPdf'] = generate_presigned_url_from_s3_uri(item['reportPdf'], event) or item['reportPdf']
 
@@ -764,6 +767,16 @@ def handle_analyze_task(event):
                     'shimmer': sustained_metrics.get('shimmer_local_percent'),   # 来自持续元音
                     'hnr': sustained_metrics.get('hnr_db'),                      # 来自持续元音
                 }
+
+                # 自发语音的算术均值可追溯至新版帧序列；历史结果不追加推测的版本。
+                f0 = event_details['fundamentalFrequency']
+                if metrics.get('measurement_version') == '2.1' and f0 is not None and math.isfinite(f0) and f0 > 0:
+                    event_details['f0Measurement'] = {
+                        'task': 'spontaneous',
+                        'material': 'free-speech',
+                        'algorithmVersion': 'praat-v2.1-filtered-ac',
+                        'statistic': 'mean',
+                    }
 
                 # 保持顶层 formants 对象的现有结构
                 formants_low = metrics.get('formants_low', {})  # 顶层

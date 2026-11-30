@@ -263,3 +263,49 @@ def test_sort_and_select_notes(tmp_path):
     low_note, high_note = _sort_and_select_notes([])
     assert low_note is None
     assert high_note is None
+
+
+def test_missing_measurements_survive_dynamo_roundtrip():
+    """非有限标量和数组元素写为 NULL；合法的零保留，可与缺测区分。"""
+    import numpy as np
+    values = {'missing': np.float32(np.nan), 'array': np.array([np.inf, -np.inf, 0., 147.25])}
+    decoded = handler._from_dynamo(handler._to_dynamo(values))
+    assert decoded == {'missing': None, 'array': [None, None, 0, 147.25]}
+
+
+@pytest.mark.parametrize('version, f0, tagged', [('2.1', 182.5, True), ('2.1', None, False), (None, 176., False)])
+def test_measurement_provenance_on_persisted_event(mocked_aws_services, monkeypatch, version, f0, tagged):
+    """通过分析任务保存测试事件，仅为具有新版来源的有效基频打标签。"""
+    metrics = {'spontaneous': {'f0_mean': f0}, 'sustained': {'hnr_db': None}}
+    if version:
+        metrics['measurement_version'] = version
+    monkeypatch.setattr(handler, 'perform_full_analysis', lambda *args, **kwargs: (metrics, {}, 'report.pdf'))
+    handler.handle_analyze_task({'sessionId': 'test-origin', 'userInfo': {'userId': 'user-origin'}})
+    items = handler.get_events_table().scan()['Items']
+    assert len(items) == 1
+    details = handler._from_dynamo(items[0]['details'])
+    assert details['fundamentalFrequency'] == f0
+    assert details['hnr'] is None
+    if tagged:
+        assert details['f0Measurement'] == {
+            'task': 'spontaneous', 'material': 'free-speech',
+            'algorithmVersion': 'praat-v2.1-filtered-ac', 'statistic': 'mean'}
+    else:
+        assert 'f0Measurement' not in details
+
+
+def test_frame_export_links_only_for_owned_session(mocked_aws_services, mock_api_gateway_event):
+    """生成本会话 CSV 下载地址；跨会话配置地址不返回，匿名或他人也无法读取。"""
+    session = 'frames-session'
+    key = f's3://{handler.BUCKET}/voice-tests/{session}/artifacts/ALL.frames.csv'
+    table = handler.get_table()
+    table.put_item(Item={'sessionId': session, 'userId': 'mock-user-id-12345', 'status': 'done',
+                         'metrics': {'reproducibility': {'all_frames_csv': key,
+                             'run_config_json': key.replace(session, 'other-session').replace('ALL.frames.csv', 'run_config.json')}}})
+    request = mock_api_gateway_event('GET', '/results', path_params={'sessionId': session})
+    exports = json.loads(handler.handle_get_results(request)['body'])['metrics']['reproducibility']
+    assert exports['all_frames_csv'].startswith('https://')
+    assert 'ALL.frames.csv' in exports['all_frames_csv']
+    assert exports['run_config_json'] is None
+    request['requestContext']['authorizer']['jwt']['claims']['sub'] = 'other-user'
+    assert handler.handle_get_results(request)['statusCode'] == 404
