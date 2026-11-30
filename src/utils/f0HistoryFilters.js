@@ -33,6 +33,12 @@ export function f0MeasurementDimensions(event) {
       algorithmVersion: recorded(measurement.algorithmVersion),
     };
   }
+  // 旧版在线报告把自发语均值复制到顶层。要求来源和原值同时吻合，算法版本仍未知。
+  const f0 = details.fundamentalFrequency;
+  if (event?.type === 'self_test' && details.appUsed === 'VFS Tracker Online Analysis' &&
+      Number.isFinite(f0) && f0 > 0 && details.full_metrics?.spontaneous?.f0_mean === f0) {
+    return { material: 'free-speech', task: 'spontaneous', algorithmVersion: missing };
+  }
   // 旧版快测记录能确定任务，无法恢复实际说话材料和算法版本。
   const quick = event?.type === 'self_test' && details.appUsed === 'VFS Tracker Fast F0 Analysis Tool';
   return { material: missing, task: quick ? 'quick' : missing, algorithmVersion: missing };

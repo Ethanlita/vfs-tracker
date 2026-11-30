@@ -2,6 +2,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { completeSelfTest } from '../../../src/test-utils/fixtures/events/self-test/complete.js';
 import { f0HistoryEvents } from '../../../src/test-utils/fixtures/f0-history';
 import { ALL_F0_FILTERS, f0MeasurementDimensions, filterF0Events } from '../../../src/utils/f0HistoryFilters';
 import { getEventsByUserId } from '../../../src/api';
@@ -31,6 +32,31 @@ it('全部保留原输入；旧日期、备注和应用名称不能推断算法�
   expect(filterF0Events(f0HistoryEvents, ALL_F0_FILTERS)).toBe(f0HistoryEvents);
   expect(f0MeasurementDimensions(f0HistoryEvents[1])).toEqual({ task: 'quick', material: 'unknown', algorithmVersion: 'unknown' });
   expect(f0MeasurementDimensions(f0HistoryEvents[3])).toEqual({ task: 'unknown', material: 'unknown', algorithmVersion: 'unknown' });
+});
+
+it('旧版在线完整报告只有明确来源且原始自发语均值吻合时才可归类，版本保持未知', () => {
+  const f0 = completeSelfTest.details.full_metrics.spontaneous.f0_mean;
+  const legacy = { ...completeSelfTest, details: { ...completeSelfTest.details,
+    appUsed: 'VFS Tracker Online Analysis', fundamentalFrequency: f0,
+  } };
+  const unknown = { material: 'unknown', task: 'unknown', algorithmVersion: 'unknown' };
+  const expected = { material: 'free-speech', task: 'spontaneous', algorithmVersion: 'unknown' };
+  expect(f0MeasurementDimensions(legacy)).toEqual(expected);
+  expect(filterF0Events([legacy, ...f0HistoryEvents], expected)).toEqual([legacy]);
+  for (const details of [
+    { fundamentalFrequency: f0 + 1 },
+    { full_metrics: {} },
+    { full_metrics: { spontaneous: {} } },
+    { fundamentalFrequency: undefined },
+    { fundamentalFrequency: 0, full_metrics: { spontaneous: { f0_mean: 0 } } },
+    { fundamentalFrequency: String(f0), full_metrics: { spontaneous: { f0_mean: String(f0) } } },
+    { appUsed: 'Praat' },
+  ]) {
+    expect(f0MeasurementDimensions({ ...legacy, details: { ...legacy.details, ...details } })).toEqual(unknown);
+  }
+  expect(f0MeasurementDimensions({ ...legacy, type: 'hospital_test' })).toEqual(unknown);
+  expect(f0MeasurementDimensions({ ...legacy, details: { ...legacy.details, f0Measurement: { task: 'quick' } } }))
+    .toEqual({ ...unknown, task: 'quick' });
 });
 
 it('个人看板按日期与来源取交集，只影响 F0，并允许清除和筛选未记录版本', () => {
