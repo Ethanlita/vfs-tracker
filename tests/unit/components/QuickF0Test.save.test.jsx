@@ -12,27 +12,61 @@ vi.mock('pitchy',()=>({PitchDetector:{forFloat32Array:()=>({inputLength:4,findPi
 vi.mock('recharts',()=>({ResponsiveContainer:({children})=><div>{children}</div>,AreaChart:()=>null,Area:()=>null,XAxis:()=>null,YAxis:()=>null,Tooltip:()=>null}));
 import QuickF0Test from '../../../src/components/QuickF0Test.jsx';
 
+let activeCapture;
+let activeContext;
+
 beforeEach(()=>{
  mocks.guest=false;vi.useFakeTimers();vi.clearAllMocks();mocks.save.mockResolvedValue({eventId:'created'});mocks.enqueue.mockResolvedValue({queueId:'queued'});
  mocks.pitch.mockReturnValue([220,1]);
  vi.stubGlobal('navigator',{onLine:true,mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop:vi.fn()}]})}});
- vi.stubGlobal('requestAnimationFrame',()=>1);vi.stubGlobal('cancelAnimationFrame',vi.fn());
+ activeCapture=null;activeContext=null;
  vi.stubGlobal('AudioContext',class{
-  state='running';sampleRate=48000;
+  state='running';sampleRate=48000;currentTime=0;destination={};audioWorklet={addModule:vi.fn().mockResolvedValue()};
+  constructor(){activeContext=this;}
   createMediaStreamSource(){return {connect:vi.fn()};}
-  createAnalyser(){return {fftSize:4,getFloatTimeDomainData:vi.fn()};}
   close(){this.state='closed';return Promise.resolve();}
+ });
+ vi.stubGlobal('AudioWorkletNode',class{
+  port={onmessage:null,close:vi.fn()};connect=vi.fn();disconnect=vi.fn();
+  constructor(){activeCapture=this;}
  });
 });
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
+/** 按样点位置推进测试音频时钟。 */
+function emitWindows(count=26){
+ const size=2048;
+ const samples=new Float32Array(size).fill(0.15);
+ let frame=Math.round(activeContext.currentTime*activeContext.sampleRate);
+ for(let i=0;i<count;i++){
+  activeContext.currentTime=(frame+size)/activeContext.sampleRate;
+  activeCapture.port.onmessage({data:{startFrame:frame,samples}});
+  frame+=size;
+ }
+}
+
 /** 使用合成音高完成一次真实组件测量流程。 */
 async function finishMeasurement(){
  await act(async()=>fireEvent.click(screen.getByRole('button',{name:/开始测试|重新测试/})));
+ act(()=>emitWindows());
  fireEvent.click(screen.getByRole('button',{name:'停止测试'}));
 }
 
 describe('QuickF0Test 保存状态',()=>{
+ it.each([true,false])('覆盖不足保留可信与缺测位置，禁止保存 (%s)',async online=>{
+  navigator.onLine=online;
+  render(<QuickF0Test />);
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'开始测试'})));
+  act(()=>emitWindows(26));mocks.pitch.mockReturnValue([220,.7]);act(()=>emitWindows(26));
+  fireEvent.click(screen.getByRole('button',{name:'停止测试'}));
+  expect(screen.getByText(/覆盖率 50%/)).toBeInTheDocument();
+  expect(screen.getByText(/有信号，音高不可靠/)).toHaveTextContent('1.11–2.22 秒');
+  expect(screen.getByText(/可信有声 · 220.0 Hz/)).toHaveTextContent('0.00–1.11 秒');
+  expect(screen.getByRole('button',{name:'保存结果'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'保存结果'}));
+  expect(mocks.save).not.toHaveBeenCalled();expect(mocks.enqueue).not.toHaveBeenCalled();
+ });
+
  it.each([true,false])('访客在线状态%s可测量，不能保存或创建无归属队列',async online=>{
   mocks.guest=true;navigator.onLine=online;
   render(<QuickF0Test />);await finishMeasurement();
@@ -66,6 +100,7 @@ describe('QuickF0Test 保存状态',()=>{
   expect(newStop).not.toHaveBeenCalled();expect(oldStop).toHaveBeenCalledTimes(outcome==='resolve'?1:0);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('button',{name:'停止测试'})).toBeEnabled();
+  act(()=>emitWindows());
   fireEvent.click(screen.getByRole('button',{name:'停止测试'}));
   expect(newStop).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('button',{name:'保存结果'})).toBeEnabled();
@@ -96,6 +131,9 @@ describe('QuickF0Test 保存状态',()=>{
   await act(async()=>fireEvent.click(screen.getByRole('button',{name:'保存结果'})));
   const saved=screen.getByRole('button',{name:'已保存'});expect(saved).toBeDisabled();
   fireEvent.click(saved);fireEvent.click(saved);expect(operation).toHaveBeenCalledTimes(1);
+  expect(operation.mock.calls[0][0].details.f0Measurement).toMatchObject({
+   task:'quick',material:'unspecified',statistic:'mean',algorithmVersion:'pitchy-4.1.0-v2',reliable:true,coverage:1,
+  });
   await act(async()=>vi.advanceTimersByTime(2000));if(mode==='online') expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/mypage');else expect(mocks.navigate).not.toHaveBeenCalled();
  });
 

@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { addEvent } from '../api';
 import { PitchDetector } from 'pitchy';
+import captureModuleUrl from '../audio/quick-f0-worklet.js?url&no-inline';
+import { classifyQuickF0Window, createQuickF0Measurement, quickF0WindowSize } from '../utils/quickF0Measurement.js';
 import { AreaChart, Area, XAxis, YAxis, ResponsiveContainer, Tooltip } from 'recharts';
 import { ensureAppError, PermissionError, StorageError, ValidationError } from '../utils/apiError.js';
 import { ApiErrorNotice } from './ApiErrorNotice.jsx';
@@ -34,7 +36,7 @@ export const frequencyToNoteName = (frequency) => {
 };
 
 const CustomTooltip = ({ active, payload }) => {
-  if (active && payload && payload.length) {
+  if (active && Number.isFinite(payload?.[0]?.value)) {
     return (
       <div className="bg-gray-800 text-white p-2 rounded-md text-sm">
         {`F0: ${payload[0].value.toFixed(1)} Hz`}
@@ -64,24 +66,30 @@ const QuickF0Test = () => {
   const mountedRef = useRef(true);
   const [currentF0, setCurrentF0] = useState(0);
   const [f0History, setF0History] = useState([]);
-  const [averageF0, setAverageF0] = useState(null);
+  const [result, setResult] = useState(null);
+  const averageF0 = result?.averageF0 ?? null;
+  const measurementRef = useRef(null);
 
   // 测量、结果确认和保存阶段都依赖当前页面内存中的采样结果。
   usePwaUpdateBlocker(status !== 'idle' || averageF0 !== null || isSaving, '快速基频测试');
 
   const audioContextRef = useRef(null);
-  const analyserNodeRef = useRef(null);
+  const captureNodeRef = useRef(null);
+  const captureStartRef = useRef(null);
   const mediaStreamRef = useRef(null);
-  const animationFrameRef = useRef(null);
   const audioGenerationRef = useRef(0);
 
   /** 使待授权请求失效，并释放当前测量持有的全部音频资源。 */
   const cleanupAudio = useCallback(() => {
     audioGenerationRef.current += 1;
-    if (animationFrameRef.current !== null) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
+    if (captureNodeRef.current) {
+      captureNodeRef.current.port.onmessage = null;
+      captureNodeRef.current.onprocessorerror = null;
+      captureNodeRef.current.port.close();
+      captureNodeRef.current.disconnect();
+      captureNodeRef.current = null;
     }
+    captureStartRef.current = null;
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => track.stop());
       mediaStreamRef.current = null;
@@ -90,25 +98,6 @@ const QuickF0Test = () => {
       audioContextRef.current.close().catch(() => undefined);
     }
     audioContextRef.current = null;
-    analyserNodeRef.current = null;
-  }, []);
-
-  const pitchLoop = useCallback((detector, generation) => {
-    // 已取消的一轮不能读取或覆盖新一轮的分析器。
-    if (generation !== audioGenerationRef.current || !mountedRef.current) return;
-    const input = new Float32Array(detector.inputLength);
-    analyserNodeRef.current.getFloatTimeDomainData(input);
-    const [pitch, clarity] = detector.findPitch(input, audioContextRef.current.sampleRate);
-
-    if (clarity > 0.95 && pitch > 50 && pitch < 1000) {
-      const f0Value = parseFloat(pitch.toFixed(1));
-      setCurrentF0(f0Value);
-      setF0History(prev => [...prev, { f0: f0Value }]);
-    } else {
-      setCurrentF0(0);
-    }
-
-    animationFrameRef.current = requestAnimationFrame(() => pitchLoop(detector, generation));
   }, []);
 
   /** 启动独立测量；迟到的授权结果只能释放自身资源，不能接管新测量。 */
@@ -124,7 +113,8 @@ const QuickF0Test = () => {
     setError(null);
     setSuccessMessage('');
     setF0History([]);
-    setAverageF0(null);
+    setResult(null);
+    measurementRef.current = createQuickF0Measurement();
     setCurrentF0(0);
 
     try {
@@ -136,35 +126,74 @@ const QuickF0Test = () => {
       mediaStreamRef.current = stream;
       const context = new (window.AudioContext || window.webkitAudioContext)();
       audioContextRef.current = context;
+      if (context.state === 'suspended') await context.resume();
+      if (generation !== audioGenerationRef.current || !mountedRef.current) return;
+      await context.audioWorklet.addModule(captureModuleUrl);
+      if (generation !== audioGenerationRef.current || !mountedRef.current) return;
+      const size = quickF0WindowSize(context.sampleRate);
+      const detector = PitchDetector.forFloat32Array(size);
+      const node = new AudioWorkletNode(context, 'quick-f0-capture', {
+        channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1,
+        processorOptions: { windowSize: size },
+      });
+      captureNodeRef.current = node;
       const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
-      source.connect(analyser);
-      analyserNodeRef.current = analyser;
-      const detector = PitchDetector.forFloat32Array(analyser.fftSize);
-      pitchLoop(detector, generation);
+      const measurement = measurementRef.current;
+      const started = context.currentTime;
+      captureStartRef.current = started;
+      let lastDisplay = -Infinity;
+      node.port.onmessage = ({ data: { startFrame, samples } }) => {
+        if (generation !== audioGenerationRef.current || !mountedRef.current) return;
+        const [pitch, clarity] = detector.findPitch(samples, context.sampleRate);
+        const windowResult = classifyQuickF0Window(samples, pitch, clarity);
+        const start = startFrame / context.sampleRate - started;
+        const end = (startFrame + samples.length) / context.sampleRate - started;
+        measurement.addWindow(start, end, windowResult);
+        // 音频窗口全部参与计算，限制 React 的绘图刷新频率。
+        if (end - lastDisplay >= 0.1) {
+          lastDisplay = end;
+          setCurrentF0(windowResult.f0 ?? 0);
+          setF0History(measurement.chart());
+        }
+      };
+      node.onprocessorerror = () => {
+        if (generation !== audioGenerationRef.current || !mountedRef.current) return;
+        cleanupAudio();
+        setStatus('finished');
+        setError(new ValidationError('音频采样已中断，请重新测试。'));
+      };
+      source.connect(node);
+      // 处理器只采样，输出保持为零，接入目的节点不会回放麦克风声音。
+      node.connect(context.destination);
     } catch (err) {
       if (generation !== audioGenerationRef.current || !mountedRef.current) return;
 
-      setError(new PermissionError('无法启动测试，请确认已授予麦克风权限。', { cause: err }));
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
+      setError(denied
+        ? new PermissionError('无法启动测试，请确认已授予麦克风权限。', { cause: err })
+        : new ValidationError('无法启动音频采样，请检查麦克风，并使用支持音频采样的浏览器。', { cause: err }));
       setStatus('idle');
       cleanupAudio();
     }
-  }, [cleanupAudio, pitchLoop]);
+  }, [cleanupAudio]);
 
+  /** 按音频时钟收尾，停止前尚未收到的窗口计入未知区间。 */
   const handleStop = useCallback(() => {
+    const measurement = measurementRef.current;
+    if (audioContextRef.current && captureStartRef.current !== null) {
+      measurement.finish(audioContextRef.current.currentTime - captureStartRef.current);
+    }
     cleanupAudio();
     setStatus('finished');
-    const validF0s = f0History.map(h => h.f0).filter(f0 => Number.isFinite(f0) && f0 > 0);
-    if (validF0s.length > 0) {
-      const sum = validF0s.reduce((a, b) => a + b, 0);
-      setAverageF0(sum / validF0s.length);
-    } else {
-      // 静音或低置信度不构成一次有效测量，不能伪造为0Hz事件。
-      setAverageF0(null);
-      setError(new ValidationError('未检测到有效基频，请在安静环境中持续发声后重新测试。'));
+    setCurrentF0(0);
+    if (!measurement) return;
+    const summary = measurement.result();
+    setResult(summary);
+    setF0History(measurement.chart());
+    if (summary.measurement.voicedSeconds === 0) {
+      setError(new ValidationError('未检测到有效基频，请在安静环境中发声后重新测试。'));
     }
-  }, [f0History, cleanupAudio]);
+  }, [cleanupAudio]);
 
   /**
    * 保存当前测量；同步引用阻止重复进入，失败允许重试，成功保持锁定直到重新测试。
@@ -187,6 +216,7 @@ const QuickF0Test = () => {
       details: {
         appUsed: 'VFS Tracker Fast F0 Analysis Tool',
         fundamentalFrequency: averageF0,
+        f0Measurement: result.measurement,
         sound: ['其他'],
         customSoundDetail: '通过快速基频测试自动记录',
         voicing: ['其他'],
@@ -243,7 +273,7 @@ const QuickF0Test = () => {
     };
   }, [cleanupAudio]);
 
-  const chartHistory = f0History.slice(-200);
+  const chartHistory = f0History;
   const hasValidResult = Number.isFinite(averageF0) && averageF0 > 0;
 
   return (
@@ -270,6 +300,7 @@ const QuickF0Test = () => {
           </p>
         </div>
 
+        <p className="w-full text-center text-xs text-slate-500">最近采样的基频曲线 · 时间从本次录音开始计，空白为不可测区间</p>
         <div className="w-full h-48 rounded-lg flex items-center justify-center text-gray-500">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={chartHistory} margin={{ top: 5, right: 20, left: -10, bottom: 5 }}>
@@ -279,23 +310,50 @@ const QuickF0Test = () => {
                   <stop offset="95%" stopColor="#14B8A6" stopOpacity={0}/>
                 </linearGradient>
               </defs>
-              <XAxis hide={true} />
+              <XAxis type="number" dataKey="time" domain={['dataMin', 'dataMax']}
+                tickFormatter={time => `${time.toFixed(1)}s`} tick={{ fontSize: 12 }} />
               <YAxis domain={[60, 350]} tick={{ fontSize: 12 }} />
               <Tooltip content={<CustomTooltip />} />
-              <Area type="monotone" dataKey="f0" stroke="#0D9488" strokeWidth={2} fill="url(#colorF0)" isAnimationActive={false} />
+              <Area type="linear" connectNulls={false} dataKey="f0" stroke="#0D9488" strokeWidth={2} fill="url(#colorF0)" isAnimationActive={false} />
             </AreaChart>
           </ResponsiveContainer>
         </div>
       </div>
 
-      {status === 'finished' && hasValidResult && (
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 mb-8 text-center">
-          <h3 className="text-xl font-semibold text-blue-800">测试完成</h3>
-          <p className="text-4xl font-bold text-blue-600 my-2">
-            {averageF0 !== null ? averageF0.toFixed(2) : 'N/A'} <span className="text-2xl">Hz</span>
+      {status === 'finished' && result && (
+        <section className="bg-blue-50 border border-blue-200 rounded-lg p-6 mb-8">
+          {hasValidResult ? (
+            <div className="text-center">
+              <h2 className="text-xl font-semibold text-blue-800">测试完成</h2>
+              <p className="text-4xl font-bold text-blue-600 my-2">{averageF0.toFixed(2)} <span className="text-2xl">Hz</span></p>
+              <p className="text-lg text-gray-700">平均基频</p>
+            </div>
+          ) : (
+            <p className="font-semibold text-slate-800">可测片段不足，本次不生成整段均值或趋势记录。</p>
+          )}
+          <p className="mt-3 text-sm text-slate-700">
+            录音 {result.measurement.elapsedSeconds.toFixed(1)} 秒 · 有信号活动 {result.measurement.activeSeconds.toFixed(1)} 秒 ·
+            可信有声 {result.measurement.voicedSeconds.toFixed(1)} 秒 · 采样缺失 {result.measurement.unobservedSeconds.toFixed(1)} 秒
           </p>
-          <p className="text-lg text-gray-700">平均基频</p>
-        </div>
+          <p className="mt-1 text-sm text-slate-700">
+            覆盖率 {(100 * result.measurement.coverage).toFixed(0)}%。按可信有声时长占信号活动及缺失时长的比例计算。
+            清音和环境噪声也可能触发活动检测。至少需要 1 秒可信有声、75% 覆盖率才可保存。
+          </p>
+          {result.intervals.length > 0 && (
+            <details className="mt-3 text-sm">
+              <summary className="cursor-pointer font-medium text-blue-800">查看整段时间及可测片段</summary>
+              <ol className="mt-2 max-h-48 space-y-1 overflow-auto">
+                {result.intervals.map(interval => (
+                  <li key={interval.start}>
+                    {interval.start.toFixed(2)}–{interval.end.toFixed(2)} 秒 ·{' '}
+                    {interval.kind === 'voiced' ? `可信有声 · ${interval.f0.toFixed(1)} Hz` :
+                      { quiet: '低于活动门槛', unresolved: '有信号，音高不可靠', missing: '未采样' }[interval.kind]}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </section>
       )}
 
       {(successMessage || error) && (

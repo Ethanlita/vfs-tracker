@@ -36,8 +36,11 @@ export const mockPublicEvents = mockPrivateEvents
   .filter(event => event.status === 'approved')
   .map(event => {
     const { attachments, status, updatedAt, ...publicEvent } = event;
+    // 模拟的公开记录也不能包含私有的测量协议或报告。
+    const { f0Measurement, full_metrics, ...publicDetails } = event.details;
     return {
       ...publicEvent,
+      details: publicDetails,
       userName: event.userId.includes('complete') ? '张三' 
         : event.userId.includes('public') ? '李明'
         : '（非公开）',

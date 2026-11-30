@@ -134,6 +134,43 @@ describe('API Schemas 单元测试', () => {
       expect(result.valid).toBe(true);
     });
 
+    it('私有事件及离线新增协议保留快测参数，拒绝超出范围的覆盖率', () => {
+      const event = {
+        ...minimalSelfTest,
+        details: { ...minimalSelfTest.details, f0Measurement: {
+          task: 'quick', material: 'unspecified', algorithmVersion: 'pitchy-4.1.0-v2',
+          statistic: 'mean', elapsedSeconds: 4, activeSeconds: 3, voicedSeconds: 2,
+          unobservedSeconds: 0, coverageBasis: 'signal-active', coverage: 2 / 3, reliable: true,
+        } },
+      };
+      const request = { type: event.type, date: event.date, details: event.details };
+      const create = schemas.addEventRequest.validate(request);
+      expect(create.error).toBeUndefined();
+      expect(create.value.details.f0Measurement).toEqual(event.details.f0Measurement);
+      expect(schemas.eventPrivate.validate(event).error).toBeUndefined();
+      const bad = { ...request, details: { f0Measurement: { ...event.details.f0Measurement, coverage: 1.5 } } };
+      expect(schemas.addEventRequest.validate(bad).error).toBeDefined();
+    });
+
+    it('新版私有报告允许缺失声学量为 null，区分无数据与零覆盖', () => {
+      const metrics = {
+        measurement_version: '2.1', spl_reference: 'uncalibrated',
+        reading: { f0_mean: null, f0_sd: null, f0_stats: { p05: null, p95: null },
+          eligible_frame_count: 10, voiced_frame_count: 0, voiced_ratio: 0 },
+        sustained: { jitter_local_percent: null, hnr_db: null, mpt_s: null, total_voiced_s: null,
+          quality: { start_s: null, end_s: null, period_count: 0, missing_reasons: { hnr_db: 'no_voiced_take' } } },
+        formants_low: { F1: null, B1: null, f0_mean: null, source_file: null,
+          coverage: { F1: 0 }, valid_frames: { F1: 0 } },
+        vrp: { spl_min: null, spl_max: null, bins: [] },
+      };
+      const result = schemas.selfTestDetails.validate({ full_metrics: metrics });
+      expect(result.error).toBeUndefined();
+      expect(result.value.full_metrics).toEqual(metrics);
+      const session = { sessionId: '123e4567-e89b-12d3-a456-426614174000',
+        userId: minimalSelfTest.userId, createdAt: Date.now(), status: 'done', metrics };
+      expect(schemas.testSession.validate(session).error).toBeUndefined();
+    });
+
     it('应该拒绝无效的事件类型', () => {
       const invalidEvent = {
         ...minimalSelfTest,
@@ -159,14 +196,15 @@ describe('API Schemas 单元测试', () => {
 
   describe('eventSchemaPublic', () => {
     it('应该验证公共事件（必须包含 userName）', () => {
-      const publicEvent = {
-        ...completeSelfTest,
-        userName: '张三',
-      };
-      delete publicEvent.attachments;
+      const publicEvent = mockPublicEvents.find(event => event.type === 'self_test');
       
       const result = validateData(schemas.eventPublic, publicEvent);
       expect(result.valid).toBe(true);
+    });
+
+    it.each(['f0Measurement', 'full_metrics'])('公共事件明确禁止私有字段 %s', key => {
+      const event = mockPublicEvents.find(item => item.type === 'self_test');
+      expect(validateData(schemas.eventPublic, { ...event, details: { ...event.details, [key]: {} } }).valid).toBe(false);
     });
 
     it('应该拒绝包含 attachments 的公共事件', () => {

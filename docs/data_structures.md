@@ -91,13 +91,30 @@ A record of a voice test performed by the user on their own.
 | `customSoundDetail` | `String` | No | Details if "其他" is chosen for `sound`. |
 | `voicing` | `Array<String>` | Yes | Phonation style. Options: "夹了", "没夹", "其他". |
 | `customVoicingDetail`| `String` | No | Details if "其他" is chosen for `voicing`. |
-| `fundamentalFrequency`| `Number` | No | Average pitch in Hz. |
+| `fundamentalFrequency`| `Number` | No | Saved F0 summary in Hz. Its source and statistic are specified by `f0Measurement` when available. |
+| `f0Measurement` | `Object` | No | Private task, material, algorithm version and statistic for the saved F0. Older and manually entered events can omit this object. |
+| `full_metrics` | `Object` | No | Private copy of the online analysis result, including per-task metrics and measurement version. |
 | `formants` | `Object` | No | Vocal tract resonances. `{ "f1": Number, "f2": Number, ... }` |
 | `pitch` | `Object` | No | Pitch range. `{ "max": Number, "min": Number }` |
 | `jitter` | `Number` | No | Frequency variation. |
 | `shimmer` | `Number` | No | Amplitude variation. |
 | `hnr` | `Number` | No | Harmonics-to-Noise Ratio. |
 | `notes` | `String` | No | General notes or observations. |
+
+#### F0 measurement provenance / 基频测量口径
+
+| `f0Measurement` key | Quick measurement | Online assessment |
+| --- | --- | --- |
+| `task` | `quick` | `spontaneous` |
+| `material` | `unspecified` | `free-speech` |
+| `algorithmVersion` | `pitchy-4.1.0-v2` | `praat-v2.1-filtered-ac` |
+| `statistic` | `mean` | `mean` |
+
+快测的 `elapsedSeconds`、`activeSeconds`、`voicedSeconds` 和 `unobservedSeconds` 均以秒计。`coverage` 是估计取得可靠 F0 的时长占可观察到的有信号时长的比例，范围为 0–1，`coverageBasis` 为 `signal-active`。通过保存门槛的新快测带有 `reliable: true`。这些字段只适用于快测。旧记录不回填版本、材料、覆盖率或可靠性。
+
+新在线报告在 `metrics` 中写入 `measurement_version: "2.1"` 和 `spl_reference`（`recorded_background` 或 `uncalibrated`）。前者表示分析口径，后者注明有无背景参考；背景录音本身不构成绝对声压级校准。事件内的副本位于 `details.full_metrics`。持续元音、朗读和自发语音分别记录 `f0_mean`、`f0_sd`、`f0_stats.{p05,p10,median,p90,p95}`、`eligible_frame_count` 和 `voiced_frame_count`。持续元音的 `mpt_s` 表示最长连续发声，`total_voiced_s` 表示合计发声时长。`quality` 附带参与周期测量的起止秒数、周期数及各项缺测原因。共振峰结果的 `coverage` 与 `valid_frames` 分别按 F1、F2、F3 记录比例和帧数。未取得的数值可为 `null`；旧版本允许缺字段，不能把两者当作 0。
+
+`POST /events`、离线同步和所有者的 `GET /events/{userId}` 保留事件的 `details`。当前事件纠错通过删除后重新新增完成。三个公共接口（`/public/dashboard`、`/public/users/{userId}/events`、`/all-events`）均省略 `f0Measurement` 和 `full_metrics`，公开图表只能使用返回的事件类型及简化基频。
 
 ### Hospital Test
 
