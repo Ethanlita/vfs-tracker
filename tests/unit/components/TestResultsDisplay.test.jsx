@@ -51,12 +51,21 @@ describe('TestResultsDisplay 组件测试', () => {
     } };
     const { rerender } = render(<TestResultsDisplay results={results}/>);
     expect(screen.getByText('相对录制背景的声级（dB）').parentElement).toHaveTextContent('0.0');
-    expect(await screen.findByRole('link', { name: '下载逐帧数据 CSV' })).toBeInTheDocument();
-    expect(await screen.findByRole('link', { name: '下载分析配置 JSON' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '下载逐帧数据 CSV' })).toHaveAttribute('href', 'https://example.org/frames.csv');
+    expect(await screen.findByRole('link', { name: '下载分析配置 JSON' })).toHaveAttribute('href', 'https://example.org/run.json');
+    expect(resolveAttachmentUrl).not.toHaveBeenCalled();
     rerender(<TestResultsDisplay results={{ metrics: { sustained: { mpt_s: 8 }, reproducibility: results.metrics.reproducibility } }}/>);
     expect(screen.getByText(/历史报告按原算法显示/)).toBeInTheDocument();
     expect(screen.queryByText('最长连续发声（秒）')).not.toBeInTheDocument();
     expect(screen.queryByText('逐帧数据 CSV')).not.toBeInTheDocument();
+  });
+
+  it('重新获取过期图表时仅发送测试对象键', async () => {
+    const fileKey = 'https://storage.vfs-tracker.app/voice-tests/s1/artifacts/a.png?signature=example';
+    render(<TestResultsDisplay results={{ metrics: {}, charts: { vrp: fileKey } }}/>);
+    expect(await screen.findByRole('img', { name: '图表: vrp' })).toHaveAttribute('src', fileKey);
+    await userEvent.click(screen.getByRole('button', { name: '刷新文件链接' }));
+    await waitFor(() => expect(resolveAttachmentUrl).toHaveBeenCalledWith('voice-tests/s1/artifacts/a.png'));
   });
 
   describe('基础渲染', () => {

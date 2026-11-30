@@ -126,3 +126,24 @@ def test_praat_signal_reaches_single_frame_pipeline_and_pulse_analysis(tmp_path)
     assert result['quality']['end_s'] - result['quality']['start_s'] <= p.quality_window_s + .001
     assert 0 <= result['jitter_local_percent'] < 1
     assert result['shimmer_local_percent'] is not None and result['hnr_db'] is not None
+
+
+def test_anchor_keeps_mean_and_median_separate_in_all_public_views():
+    r = rows([100.] * 30)
+    r[14]['f0_hz'] = 400.
+    anchor = pipeline._extract_anchor(r, 'vowel_mpt', pipeline.Params())
+    metrics = {}
+    pipeline._ensure_legacy_metrics_structure(metrics, anchor, anchor)
+    for key in ('formants_low', 'formants_high', 'formants_soft', 'formants_loud'):
+        assert metrics[key]['f0_mean'] > 100
+        assert metrics[key]['f0_mean'] == pytest.approx(100 + 300 / anchor['n_frames'])
+        assert metrics[key]['f0_median'] == 100
+
+
+def test_digitally_silent_reference_cannot_calibrate_the_microphone(tmp_path):
+    p = pipeline.Params()
+    wav = tmp_path / 'muted.wav'
+    pipeline.parselmouth.Sound(np.zeros(16000), 16000).save(str(wav), 'WAV')
+    background = pipeline._estimate_noise_intensity_db(str(wav), p)
+    assert np.isnan(background)
+    assert pipeline._compute_calibration_offset(background, pipeline.Calibration()).spl_kind == 'uncalibrated'

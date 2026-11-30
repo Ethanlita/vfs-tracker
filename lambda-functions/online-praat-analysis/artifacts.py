@@ -833,7 +833,7 @@ def create_pdf_report(session_id, metrics, chart_urls, debug_info=None, userInfo
             ]
             rows = [headers]
             formant_labels = [
-                ('f0_mean', 'Anchor median F0 (Hz) / 锚点基频中位数（Hz）' if measured else 'Mean F0 (Hz) / 平均基频（Hz）'),
+                ('f0_median' if measured else 'f0_mean', 'Anchor median F0 (Hz) / 锚点基频中位数（Hz）' if measured else 'Mean F0 (Hz) / 平均基频（Hz）'),
                 ('F1', 'F1 (Hz) / F1（Hz）'), ('B1', 'B1 (Hz) / B1 带宽（Hz）'),
                 ('F2', 'F2 (Hz) / F2（Hz）'), ('B2', 'B2 (Hz) / B2 带宽（Hz）'),
                 ('F3', 'F3 (Hz) / F3（Hz）'), ('B3', 'B3 (Hz) / B3 带宽（Hz）'),

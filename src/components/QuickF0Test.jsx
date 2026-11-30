@@ -77,11 +77,14 @@ const QuickF0Test = () => {
   const captureNodeRef = useRef(null);
   const captureStartRef = useRef(null);
   const mediaStreamRef = useRef(null);
+  const unbindTrackRef = useRef(null);
   const audioGenerationRef = useRef(0);
 
   /** 使待授权请求失效，并释放当前测量持有的全部音频资源。 */
   const cleanupAudio = useCallback(() => {
     audioGenerationRef.current += 1;
+    unbindTrackRef.current?.();
+    unbindTrackRef.current = null;
     if (captureNodeRef.current) {
       captureNodeRef.current.port.onmessage = null;
       captureNodeRef.current.onprocessorerror = null;
@@ -90,6 +93,7 @@ const QuickF0Test = () => {
       captureNodeRef.current = null;
     }
     captureStartRef.current = null;
+    if (audioContextRef.current) audioContextRef.current.onstatechange = null;
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => track.stop());
       mediaStreamRef.current = null;
@@ -99,6 +103,29 @@ const QuickF0Test = () => {
     }
     audioContextRef.current = null;
   }, []);
+
+  /** 音轨中断时浏览器可能继续输出零样点，保留此前片段并取消整段汇总。 */
+  const finishMeasurement = useCallback((interruption = null) => {
+    const measurement = measurementRef.current;
+    if (audioContextRef.current && captureStartRef.current !== null) {
+      measurement.finish(audioContextRef.current.currentTime - captureStartRef.current);
+    }
+    cleanupAudio();
+    setStatus('finished');
+    setCurrentF0(0);
+    if (!measurement) return;
+    const summary = measurement.result();
+    if (interruption) {
+      summary.averageF0 = null;
+      summary.measurement.reliable = false;
+      summary.interruption = interruption;
+      setError(new ValidationError(interruption));
+    } else if (summary.measurement.voicedSeconds === 0) {
+      setError(new ValidationError('未检测到有效基频，请在安静环境中发声后重新测试。'));
+    }
+    setResult(summary);
+    setF0History(measurement.chart());
+  }, [cleanupAudio]);
 
   /** 启动独立测量；迟到的授权结果只能释放自身资源，不能接管新测量。 */
   const handleStart = useCallback(async () => {
@@ -124,6 +151,22 @@ const QuickF0Test = () => {
         return;
       }
       mediaStreamRef.current = stream;
+      const track = stream.getTracks()[0];
+      const onTrackInterrupted = () => {
+        if (generation === audioGenerationRef.current && mountedRef.current) {
+          finishMeasurement('麦克风输入已中断，可查看中断前的测量片段。请重新测试后保存。');
+        }
+      };
+      if (!track || track.muted || track.readyState === 'ended' || track.enabled === false) {
+        onTrackInterrupted();
+        return;
+      }
+      track.addEventListener?.('mute', onTrackInterrupted);
+      track.addEventListener?.('ended', onTrackInterrupted);
+      unbindTrackRef.current = () => {
+        track.removeEventListener?.('mute', onTrackInterrupted);
+        track.removeEventListener?.('ended', onTrackInterrupted);
+      };
       const context = new (window.AudioContext || window.webkitAudioContext)();
       audioContextRef.current = context;
       if (context.state === 'suspended') await context.resume();
@@ -158,9 +201,12 @@ const QuickF0Test = () => {
       };
       node.onprocessorerror = () => {
         if (generation !== audioGenerationRef.current || !mountedRef.current) return;
-        cleanupAudio();
-        setStatus('finished');
-        setError(new ValidationError('音频采样已中断，请重新测试。'));
+        finishMeasurement('音频采样已中断，可查看中断前的测量片段。请重新测试后保存。');
+      };
+      context.onstatechange = () => {
+        if (generation === audioGenerationRef.current && mountedRef.current && context.state !== 'running') {
+          finishMeasurement('浏览器已暂停音频采样，可查看暂停前的测量片段。请重新测试后保存。');
+        }
       };
       source.connect(node);
       // 处理器只采样，输出保持为零，接入目的节点不会回放麦克风声音。
@@ -175,25 +221,7 @@ const QuickF0Test = () => {
       setStatus('idle');
       cleanupAudio();
     }
-  }, [cleanupAudio]);
-
-  /** 按音频时钟收尾，停止前尚未收到的窗口计入未知区间。 */
-  const handleStop = useCallback(() => {
-    const measurement = measurementRef.current;
-    if (audioContextRef.current && captureStartRef.current !== null) {
-      measurement.finish(audioContextRef.current.currentTime - captureStartRef.current);
-    }
-    cleanupAudio();
-    setStatus('finished');
-    setCurrentF0(0);
-    if (!measurement) return;
-    const summary = measurement.result();
-    setResult(summary);
-    setF0History(measurement.chart());
-    if (summary.measurement.voicedSeconds === 0) {
-      setError(new ValidationError('未检测到有效基频，请在安静环境中发声后重新测试。'));
-    }
-  }, [cleanupAudio]);
+  }, [cleanupAudio, finishMeasurement]);
 
   /**
    * 保存当前测量；同步引用阻止重复进入，失败允许重试，成功保持锁定直到重新测试。
@@ -221,7 +249,7 @@ const QuickF0Test = () => {
         customSoundDetail: '通过快速基频测试自动记录',
         voicing: ['其他'],
         customVoicingDetail: '通过快速基频测试自动记录',
-        notes: `快速基频测试，平均F0: ${averageF0.toFixed(2)} Hz`,
+        notes: `快速基频测试，可信有声片段平均F0: ${averageF0.toFixed(2)} Hz`,
       },
     };
 
@@ -326,10 +354,12 @@ const QuickF0Test = () => {
             <div className="text-center">
               <h2 className="text-xl font-semibold text-blue-800">测试完成</h2>
               <p className="text-4xl font-bold text-blue-600 my-2">{averageF0.toFixed(2)} <span className="text-2xl">Hz</span></p>
-              <p className="text-lg text-gray-700">平均基频</p>
+              <p className="text-lg text-gray-700">可信有声片段平均基频</p>
             </div>
           ) : (
-            <p className="font-semibold text-slate-800">可测片段不足，本次不生成整段均值或趋势记录。</p>
+            <p className="font-semibold text-slate-800">
+              {result.interruption ? '录音中断，本次不生成整段均值或趋势记录。' : '可测片段不足，本次不生成整段均值或趋势记录。'}
+            </p>
           )}
           <p className="mt-3 text-sm text-slate-700">
             录音 {result.measurement.elapsedSeconds.toFixed(1)} 秒 · 有信号活动 {result.measurement.activeSeconds.toFixed(1)} 秒 ·
@@ -337,7 +367,7 @@ const QuickF0Test = () => {
           </p>
           <p className="mt-1 text-sm text-slate-700">
             覆盖率 {(100 * result.measurement.coverage).toFixed(0)}%。按可信有声时长占信号活动及缺失时长的比例计算。
-            清音和环境噪声也可能触发活动检测。至少需要 1 秒可信有声、75% 覆盖率才可保存。
+            清音和噪声也可能触发活动检测，背景中的稳定音调也可能被识别为音高。至少需要 1 秒可信有声、75% 覆盖率才可保存。
           </p>
           {result.intervals.length > 0 && (
             <details className="mt-3 text-sm">
@@ -382,7 +412,7 @@ const QuickF0Test = () => {
           {status === 'finished' ? '重新测试' : '开始测试'}
         </button>
         <button
-          onClick={handleStop}
+          onClick={() => finishMeasurement()}
           disabled={status !== 'recording' || isSaving}
           className="w-40 bg-gradient-to-r from-red-500 to-orange-600 text-white px-6 py-3 rounded-lg font-semibold shadow-lg hover:from-red-600 hover:to-orange-700 transition-all duration-300 transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
         >

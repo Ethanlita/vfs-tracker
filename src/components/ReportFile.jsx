@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { resolveAttachmentUrl } from '../utils/attachments.js';
 
+/** 从签名后的 CDN 地址提取可重新授权的会话对象键。 */
+function getReportLocation(value) {
+  if (!/^(https?:\/\/|s3:\/\/)/i.test(value)) return { key: value };
+  const url = new URL(value);
+  const parts = url.pathname.split('/').filter(Boolean);
+  // CDN 地址以 voice-tests 开头；path-style S3 地址可能先带一个桶名。
+  const index = parts[0] === 'voice-tests' ? 0 : (parts[1] === 'voice-tests' ? 1 : -1);
+  const key = index < 0 ? null : parts.slice(index).map(decodeURIComponent).join('/');
+  return { key, url: url.protocol === 's3:' ? null : url.href };
+}
+
 /**
  * 独立加载报告文件，失败可仅刷新本文件；已取得指标不依赖文件状态。
  * @param {{fileKey:string,label:string,image?:boolean}} props - 文件标识、名称及预览方式。
@@ -14,7 +25,13 @@ export default function ReportFile({ fileKey, label, image = false }) {
     let active = true;
     pending.current = true;
     setState({ loading: true, url: '', error: false });
-    resolveAttachmentUrl(fileKey).then(url => {
+    async function loadFile() {
+      const location = getReportLocation(fileKey);
+      if (location.url && (revision === 0 || !location.key)) return location.url;
+      if (!location.key) throw new Error('缺少报告文件路径');
+      return resolveAttachmentUrl(location.key);
+    }
+    loadFile().then(url => {
       if (active) setState({ loading: false, url, error: !url });
     }).catch(() => {
       if (active) setState({ loading: false, url: '', error: true });

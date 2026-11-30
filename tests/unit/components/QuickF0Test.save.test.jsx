@@ -53,6 +53,30 @@ async function finishMeasurement(){
 }
 
 describe('QuickF0Test 保存状态',()=>{
+ it.each(['mute','ended'])('设备 %s 时保留可信片段并禁止写入趋势',async type=>{
+  const track=Object.assign(new EventTarget(),{stop:vi.fn()});
+  navigator.mediaDevices.getUserMedia=async()=>({getTracks:()=>[track]});
+  const page=render(<QuickF0Test />);
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'开始测试'})));
+  act(()=>emitWindows());
+  act(()=>track.dispatchEvent(new Event(type)));
+  expect(screen.getByRole('alert')).toHaveTextContent('麦克风输入已中断');
+  expect(screen.getByText(/可信有声 · 220.0 Hz/)).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'保存结果'})).toBeDisabled();
+  expect(track.stop).toHaveBeenCalledTimes(1);
+  expect(mocks.save).not.toHaveBeenCalled();
+  page.unmount();expect(track.stop).toHaveBeenCalledTimes(1);
+ });
+
+ it('浏览器暂停音频时本次有效时长不能独立触发保存',async()=>{
+  render(<QuickF0Test />);
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'开始测试'})));
+  act(()=>emitWindows());
+  act(()=>{activeContext.state='suspended';activeContext.onstatechange();});
+  expect(screen.getByRole('alert')).toHaveTextContent('浏览器已暂停音频采样');
+  expect(screen.getByRole('button',{name:'保存结果'})).toBeDisabled();
+ });
+
  it.each([true,false])('覆盖不足保留可信与缺测位置，禁止保存 (%s)',async online=>{
   navigator.onLine=online;
   render(<QuickF0Test />);

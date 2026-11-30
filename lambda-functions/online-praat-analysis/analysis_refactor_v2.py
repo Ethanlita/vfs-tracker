@@ -520,19 +520,19 @@ def _mad_filtered(values: np.ndarray) -> np.ndarray:
     return values[np.abs(values - med) <= 3.0 * mad]
 
 
-def _compute_vrp(glide_rows: List[Dict]) -> Dict:
+def _compute_vrp(glide_rows: List[Dict], p: Optional[Params] = None) -> Dict:
     """[CN] 计算 VRP 包络与摘要指标。"""
     if not glide_rows:
         return {'error': 'no_glide_rows'}
 
     f0 = np.asarray([r.get('f0_hz', np.nan) for r in glide_rows], dtype=float)
     spl = np.asarray([r.get('spl_db', np.nan) for r in glide_rows], dtype=float)
-    vp = np.asarray([r.get('voicing_prob', np.nan) for r in glide_rows], dtype=float)
+    p = p or Params()
 
     # [CN] voicing_prob 来自 Praat Pitch 对象的 strength 通道。使用 filtered_autocorrelation
     # 时该通道始终存在；voicing_prob 为 NaN 表示该帧未检测到语音（静默段、帧索引越界）。
     # 过滤掉这些帧是正确行为——用户没说话时不应产生分析结果。
-    voiced = np.isfinite(f0) & (f0 > 0) & np.isfinite(vp) & (vp >= 0.60)
+    voiced = np.asarray([_is_voiced(r, p) for r in glide_rows], dtype=bool)
     f0, spl = f0[voiced], spl[voiced]
     if not f0.size:
         return {'error': 'no_valid_voiced_glide_frames'}
@@ -604,6 +604,7 @@ def _extract_anchor(rows: List[Dict], task_name: str, p: Params) -> Dict:
         'task': task_name,
         'file': file_name,
         'f0_hz': med('f0_hz'),
+        'f0_mean': float(np.mean([r['f0_hz'] for r in stable])),
         'f1_hz': med('f1_hz'),
         'f2_hz': med('f2_hz'),
         'f3_hz': med('f3_hz'),
@@ -789,7 +790,7 @@ def _build_legacy_formant_block(anchor: Dict) -> Dict:
         'B2': anchor.get('b2_hz'),
         'F3': anchor.get('f3_hz'),
         'B3': anchor.get('b3_hz'),
-        'f0_mean': anchor.get('f0_hz'),  # historical field for the anchor median
+        'f0_mean': anchor.get('f0_mean'),
         'f0_median': anchor.get('f0_hz'),
         'coverage': anchor.get('coverage', {}),
         'valid_frames': anchor.get('valid_frames', {}),
@@ -855,7 +856,7 @@ def _ensure_legacy_metrics_structure(metrics: Dict, soft_anchor: Dict, loud_anch
         'B2': soft_anchor.get('b2_hz'),
         'F3': soft_anchor.get('f3_hz'),
         'B3': soft_anchor.get('b3_hz'),
-        'f0_mean': soft_anchor.get('f0_hz'),
+        'f0_mean': soft_anchor.get('f0_mean'),
         'spl_dbA_est': soft_anchor.get('spl_db'),
         'source_file': soft_anchor.get('file'),
         'reason': soft_block.get('reason', 'SUCCESS'),
@@ -870,7 +871,7 @@ def _ensure_legacy_metrics_structure(metrics: Dict, soft_anchor: Dict, loud_anch
         'B2': loud_anchor.get('b2_hz'),
         'F3': loud_anchor.get('f3_hz'),
         'B3': loud_anchor.get('b3_hz'),
-        'f0_mean': loud_anchor.get('f0_hz'),
+        'f0_mean': loud_anchor.get('f0_mean'),
         'spl_dbA_est': loud_anchor.get('spl_db'),
         'source_file': loud_anchor.get('file'),
         'reason': loud_block.get('reason', 'SUCCESS'),
@@ -973,7 +974,7 @@ def perform_full_analysis_v2(
 
     # 4) VRP + soft/loud anchors + formant-spl
     glide_rows = [r for r in all_rows if r.get('task') in ('glide_up', 'glide_down')]
-    vrp = _compute_vrp(glide_rows)
+    vrp = _compute_vrp(glide_rows, p)
     metrics['vrp'] = vrp
 
     soft_anchor = _extract_anchor(all_rows, 'soft_a', p)
@@ -985,7 +986,11 @@ def perform_full_analysis_v2(
 
     # 5) 图表
     if isinstance(vrp, dict) and 'error' not in vrp:
-        vrp_buf = create_vrp_chart_v2(glide_rows, vrp.get('bins', []), anchors)
+        if metrics['spl_reference'] == 'uncalibrated':
+            vrp_buf = create_placeholder_chart('Observed voice range', 'No usable background level. F0 percentiles remain available.')
+        else:
+            accepted_glides = [r for r in glide_rows if _is_voiced(r, p)]
+            vrp_buf = create_vrp_chart_v2(accepted_glides, vrp.get('bins', []), anchors)
         if vrp_buf:
             key = artifact_prefix + 'vrp.png'
             _upload_bytes(s3_client, bucket, key, vrp_buf, 'image/png')

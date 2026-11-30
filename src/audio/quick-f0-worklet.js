@@ -1,4 +1,3 @@
-/* global AudioWorkletProcessor, currentFrame, registerProcessor */
 /** 在音频线程按样点编号采集不重叠的窗口，不把麦克风声音送往扬声器。 */
 class QuickF0Capture extends AudioWorkletProcessor {
   constructor(options) {
