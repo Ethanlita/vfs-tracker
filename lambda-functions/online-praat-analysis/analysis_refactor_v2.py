@@ -429,7 +429,7 @@ def _filter_formant_tracks(rows, p):
                 last = None
                 pending.clear()
                 continue
-            if last is None or abs(value - last) <= max_jump:
+            if last is not None and abs(value - last) <= max_jump:
                 last = value
                 pending.clear()
                 continue
@@ -437,7 +437,7 @@ def _filter_formant_tracks(rows, p):
                 pending.clear()
             pending.append((row, value, row[bandwidth_key]))
             row[key] = row[bandwidth_key] = np.nan
-            _add_flag(row, 'jump_' + peak)
+            _add_flag(row, ('pending_' if last is None else 'jump_') + peak)
             if len(pending) >= p.formant_reacquire_frames:
                 for candidate, freq, bandwidth in pending:
                     candidate[key], candidate[bandwidth_key] = freq, bandwidth
@@ -701,11 +701,18 @@ def _compute_sustained_quality_metrics(local_wav, rows, p):
         shortest, longest = 0.8 / p.pitch_top, 1.25 / p.pitch_floor
         quality['period_count'] = int(call(pulse, 'Get number of periods', 0, 0, shortest, longest, 1.3))
         if quality['period_count'] >= 6:
-            jitter = call(pulse, 'Get jitter (local)', 0, 0, shortest, longest, 1.3)
-            shimmer = call([sound, pulse], 'Get shimmer (local)', 0, 0, shortest, longest, 1.3, 1.6)
-            for key, value in zip(QUALITY_FIELDS[:2], (jitter, shimmer)):
-                if np.isfinite(_safe_float(value)):
-                    result[key] = round(float(value) * 100, 2)
+            commands = (
+                ('jitter_local_percent', pulse, 'Get jitter (local)', (1.3,)),
+                ('shimmer_local_percent', [sound, pulse], 'Get shimmer (local)', (1.3, 1.6)),
+            )
+            for key, objects, command, factors in commands:
+                try:
+                    value = _safe_float(call(objects, command, 0, 0, shortest, longest, *factors))
+                    if np.isfinite(value):
+                        result[key] = round(value * 100, 2)
+                except Exception as error:
+                    quality['missing_reasons'][key] = 'analysis_error'
+                    logger.warning('period_metric_failed', describe_error(error))
         else:
             quality['missing_reasons'].update(dict.fromkeys(QUALITY_FIELDS[:2], 'too_few_periods'))
     except Exception as error:

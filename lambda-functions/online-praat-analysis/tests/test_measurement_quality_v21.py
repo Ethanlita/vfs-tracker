@@ -36,18 +36,21 @@ def test_f0_statistics_use_the_exported_track_and_gate(monkeypatch):
 
 
 def test_formant_outlier_isolation_reacquisition_after_shift_and_gap():
-    track = rows([180.] * 11)
+    track = rows([180.] * 13)
     track[1]['f1_hz'] = 1000.  # isolated +450 Hz
     for i in (4, 5, 6, 7):
         track[i].update(f1_hz=920., f2_hz=2150.)
     track[8]['f0_hz'] = np.nan
-    for i in (9, 10):
+    # First sample after the gap is an isolated, unsupported peak.
+    track[9].update(f1_hz=920., f2_hz=2150.)
+    for i in (10, 11, 12):
         track[i].update(f1_hz=400., f2_hz=1100.)
     pipeline._filter_formant_tracks(track, pipeline.Params())
     assert np.isnan(track[1]['f1_hz']) and np.isnan(track[1]['b1_hz'])
     assert track[1]['f2_hz'] == 1500
     assert all(track[i]['f1_hz'] == 920 and track[i]['f2_hz'] == 2150 for i in (4, 5, 6, 7))
-    assert np.isnan(track[8]['f1_hz']) and track[9]['f1_hz'] == 400
+    assert np.isnan(track[8]['f1_hz']) and np.isnan(track[9]['f1_hz'])
+    assert track[10]['f1_hz'] == 400 and track[12]['f2_hz'] == 1100
 
 
 def test_missing_strength_and_a_single_false_positive_do_not_support_pulse_quality():
