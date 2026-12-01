@@ -44,7 +44,7 @@ export function practiceCoachPayload(input) {
 
 const coachErrors = new Set([
   'provider_unconfigured', 'provider_authentication_failed', 'provider_access_denied',
-  'provider_rate_limited', 'provider_unavailable', 'invalid_coach_decision',
+  'provider_rate_limited', 'provider_request_rejected', 'provider_timeout', 'provider_model_mismatch', 'provider_unavailable', 'invalid_coach_decision',
   'rate_limited', 'coach_quota_reached', 'local_guidance_required', 'coach_price_changed',
   'coach_request_in_progress', 'coach_request_completed', 'coach_request_conflict', 'model_unavailable',
   'model_disabled', 'insufficient_points', 'coach_quota_exceeded', 'coach_request_unknown',

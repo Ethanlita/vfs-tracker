@@ -14,7 +14,8 @@ function positiveInteger(value, max) {
 
 function configuredLimit(override) {
     const value = override ?? process.env.PRACTICE_COACH_DAILY_POINTS ?? 24;
-    if ((typeof value !== 'string' && typeof value !== 'number') || !positiveInteger(Number(value), MAX_LIMIT)) {
+    if ((typeof value !== 'string' && typeof value !== 'number') || (typeof value === 'string' && !/^\d+$/.test(value))
+        || !Number.isSafeInteger(Number(value)) || Number(value) < 0 || Number(value) > MAX_LIMIT) {
         throw new RangeError('invalid_practice_quota_limit');
     }
     return Number(value);
@@ -24,26 +25,26 @@ function configuredLimit(override) {
 export function createPracticeQuotaStore({ client, GetItemCommand, UpdateItemCommand, marshall, unmarshall }, tableName) {
     const names = {
         '#user': 'userId', '#revision': 'practiceCoachPointsRevision', '#entries': 'practiceCoachPoints',
-        '#count': 'practiceCoachQuotaCount', '#end': 'practiceCoachQuotaUntil',
+        '#count': 'practiceCoachQuotaCount', '#end': 'practiceCoachQuotaUntil', '#accountLimit': 'practiceCoachDailyPoints',
     };
     return {
         async read(userId) {
             const result = await client.send(new GetItemCommand({
                 TableName: tableName, Key: marshall({ userId }), ConsistentRead: true,
-                ProjectionExpression: '#user, #revision, #entries, #count, #end', ExpressionAttributeNames: names,
+                ProjectionExpression: '#user, #revision, #entries, #count, #end, #accountLimit', ExpressionAttributeNames: names,
             }));
             if (!result.Item) return null;
             const row = unmarshall(result.Item);
             return {
                 revision: row.practiceCoachPointsRevision, entries: row.practiceCoachPoints,
-                count: row.practiceCoachQuotaCount, end: row.practiceCoachQuotaUntil,
+                count: row.practiceCoachQuotaCount, end: row.practiceCoachQuotaUntil, accountLimit: row.practiceCoachDailyPoints,
             };
         },
         async replace(userId, before, entries) {
             // Check legacy fields too, so old and new Lambda versions may overlap during rollout.
             const conditions = ['attribute_exists(#user)'];
             const values = { ':next': (before.revision ?? 0) + 1, ':entries': entries };
-            for (const field of ['revision', 'count', 'end']) {
+            for (const field of ['revision', 'count', 'end', 'accountLimit']) {
                 if (before[field] === undefined) {
                     conditions.push('attribute_not_exists(#' + field + ')');
                 } else {
@@ -152,13 +153,15 @@ async function operate(action, input, options = {}) {
         && (typeof input.reservationToken !== 'string' || !idPattern.test(input.reservationToken))) {
         return fail(400, 'invalid_coach_reservation');
     }
-    const limit = configuredLimit(options.limit);
+    const globalLimit = configuredLimit(options.limit);
     const store = options.store ?? await (defaultStore ??= loadStore());
     const clock = options.now ?? Date.now;
     const token = action === 'reserve' ? randomUUID() : null;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         const row = await store.read(input.userId);
         if (!row) return fail(403, 'coach_account_unavailable');
+        const limit = row.accountLimit === undefined ? globalLimit : row.accountLimit;
+        if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_LIMIT) throw new Error('invalid_account_practice_quota');
         const now = clock();
         const entries = activeEntries(row, now);
         const quota = balance(row, entries, now, limit);

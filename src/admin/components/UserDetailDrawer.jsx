@@ -7,6 +7,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useAWSClients } from '../contexts/AWSClientContext';
 import { queryByUserId, TABLES, EVENT_TYPES, updateUserAdminStatus } from '../services/dynamodb';
 import { getPresignedUrl } from '../services/s3';
+import UserPracticeQuota from './UserPracticeQuota';
 
 /**
  * 格式化日期时间
@@ -241,7 +242,7 @@ export default function UserDetailDrawer({ user, open, onClose, onUserUpdate }) 
                     <div>
                       <div className="text-white font-medium">管理员权限</div>
                       <div className="text-sm text-gray-500">
-                        管理员不受 AI 请求频率限制
+                        管理员可豁免常规 AI 建议的请求频率限制
                       </div>
                     </div>
                     <button
@@ -269,6 +270,9 @@ export default function UserDetailDrawer({ user, open, onClose, onUserUpdate }) 
                 <p>{adminError}</p>
                 <button onClick={handleAdminToggle} disabled={updatingAdmin} className="mt-2 underline">重试保存权限</button>
               </div>}
+
+              <UserPracticeQuota key={userId} user={user} client={clients?.dynamoDB}
+                onSaved={patch => { if (mounted.current) onUserUpdate?.(patch); }} />
 
               {/* 个人资料 */}
               <section>

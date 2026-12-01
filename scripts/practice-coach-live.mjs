@@ -18,7 +18,7 @@ async function makeGenerator() {
             apiKey: process.env.OPENAI_API_KEY, model: selected.modelId, prompt,
         }), provider });
     }
-    const { generateGemini } = await import('../lambda-functions/gemini-proxy/practiceCoachService.mjs');
+    const { generateGemini } = await import('../lambda-functions/gemini-proxy/geminiCoach.mjs');
     const config = { apiKey: process.env.GEMINI_API_KEY, model: selected.modelId };
     if (!config.apiKey) throw new Error('provider_unconfigured');
     return prompt => generateGemini(config, prompt);

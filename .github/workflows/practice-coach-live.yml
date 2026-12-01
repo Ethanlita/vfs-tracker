@@ -33,13 +33,10 @@ jobs:
             exit 1
           fi
           node scripts/practice-coach-live.mjs openai
-      - name: Install the server dependencies for the Google adapter
-        if: ${{ !cancelled() }}
-        run: npm ci --prefix lambda-functions/gemini-proxy --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Check a synthetic round with Gemini 4 Hydrogen
         if: ${{ !cancelled() }}
         env:
-          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY || secrets.GOOGLE_GEMINI_API }}
         run: |
           if [[ -z "$GEMINI_API_KEY" ]]; then
             echo 'Google credential is unavailable to this run.'

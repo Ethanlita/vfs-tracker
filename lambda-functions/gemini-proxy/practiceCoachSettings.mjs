@@ -15,8 +15,8 @@ export function validatePracticeCoachSettings(value) {
       Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) {
     throw new RangeError('练习教练配置格式无效。');
   }
-  if (!Number.isInteger(value.dailyPoints) || value.dailyPoints < 0 || value.dailyPoints > 10000) {
-    throw new RangeError('默认额度必须是 0 到 10000 之间的整数。');
+  if (!Number.isInteger(value.dailyPoints) || value.dailyPoints < 0 || value.dailyPoints > 1000) {
+    throw new RangeError('默认额度必须是 0 到 1000 之间的整数。');
   }
   try {
     validatePracticeModelMultipliers(value.modelMultipliers);

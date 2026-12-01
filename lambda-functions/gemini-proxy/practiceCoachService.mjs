@@ -1,8 +1,9 @@
 /** @file 为已认证的练习请求读取所选模型、按滚动点数预留与结算，并只调用该供应商。 */
 import { randomUUID } from 'node:crypto';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import { CoachProviderError, generateAnthropicCoach, providerHttpError, resolveProviderConfig } from './anthropicCoach.mjs';
+import { generateGemini } from './geminiCoach.mjs';
+export { generateGemini } from './geminiCoach.mjs';
+import { CoachProviderError, generateAnthropicCoach, resolveProviderConfig } from './anthropicCoach.mjs';
 import { generateOpenAICoach } from './openAICoach.mjs';
 import { runCoach } from './practiceCoach.mjs';
 import { resolvePracticeModel } from './practiceModels.mjs';
@@ -39,30 +40,6 @@ export async function getPracticeProviderAvailability() {
     const keys = Object.keys(PROVIDERS);
     const states = await Promise.allSettled(keys.map(key => providerConfig(resolvePracticeModel(PROVIDERS[key].entry))));
     return Object.fromEntries(keys.map((key, index) => [key, states[index].status === 'fulfilled']));
-}
-
-/**
- * 保留既有的 Gemini 评测及教练接口，使用调用方指定的服务器模型。
- * @param {object} config 服务端模型和凭证。@param {string} prompt 由策略生成的文本。
- * @returns {Promise<object>} 完整动作文本及供应商确认的实际模型版本。
- */
-export async function generateGemini(config, prompt) {
-    const client = new GoogleGenerativeAI(config.apiKey);
-    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 512 };
-    if (config.model === 'gemini-4-neon' || config.model === 'gemini-4-hydrogen') {
-        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-    }
-    const model = client.getGenerativeModel({ model: config.model, generationConfig });
-    try {
-        const { response } = await model.generateContent(prompt, { timeout: 10000 });
-        if (!response.modelVersion || response.candidates?.[0]?.finishReason !== 'STOP') {
-            throw new CoachProviderError('invalid_coach_decision');
-        }
-        return { text: response.text(), provider: 'gemini', model: response.modelVersion };
-    } catch (error) {
-        if (error instanceof CoachProviderError) throw error;
-        throw providerHttpError(error.status);
-    }
 }
 
 /** @param {object} selected 已确定的产品。@param {object} config 密钥与模型。@param {string} prompt 有限摘要。 */

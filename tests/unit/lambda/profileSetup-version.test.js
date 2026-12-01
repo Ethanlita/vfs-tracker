@@ -66,15 +66,27 @@ describe('资料设置版本保护', () => {
     expect((await handler(event({ profile: complete, baseVersion: { exists: true, updatedAt: current.updatedAt } }))).statusCode).toBe(409);
   });
 
-  it('已有记录缺少profile时保留顶层字段并受版本保护', async () => {
-    const current = { userId: 'user-a', email: 'old@example.test', isAdmin: true, updatedAt: null, createdAt: 'old' };
-    aws.send.mockResolvedValueOnce({ Item: current }).mockResolvedValueOnce({});
+  it.each([true, false])('旧记录无资料时原子修复，避免覆盖额度，并隐藏预留标识（已有邮箱 %s）', async hasEmail => {
+    const current = { userId: 'user-a', updatedAt: null, isAdmin: true };
+    if (hasEmail) current.email = 'old@example.test';
+    const quota = { pending: { 'private-reservation': 2 } };
+    aws.send.mockResolvedValueOnce({ Item: current }).mockResolvedValueOnce({
+      Attributes: { ...current, profile: complete, practiceCoachPoints: quota, practiceCoachPointsRevision: 3 },
+    });
     const response = await handler(event({ profile: complete, baseVersion: { exists: true, updatedAt: null } }));
-    const put = aws.send.mock.calls[1][0].input;
+    const command = aws.send.mock.calls[1][0];
+    const names = Object.values(command.input.ExpressionAttributeNames);
     expect(response.statusCode).toBe(200);
-    expect(put.Item).toMatchObject({ isAdmin: true, email: 'old@example.test', createdAt: 'old' });
-    expect(put.ConditionExpression).toContain('attribute_type(#updatedAt, :nullType)');
-    expect(put.ExpressionAttributeValues[':nullType']).toBe('NULL');
+    expect(command.kind).toBe('update');
+    expect(command.input.Key).toEqual({ userId: 'user-a' });
+    expect(command.input.ConditionExpression).toContain('attribute_type(#updatedAt, :nullType)');
+    expect(command.input.ExpressionAttributeValues[':nullType']).toBe('NULL');
+    expect(names.sort()).toEqual((hasEmail ? ['profile', 'updatedAt', 'userId'] : ['email', 'profile', 'updatedAt', 'userId']).sort());
+    expect(command.input.ReturnValues).toBe('ALL_NEW');
+    const { user } = JSON.parse(response.body);
+    expect(user.isAdmin).toBe(true);
+    expect(user).not.toHaveProperty('practiceCoachPoints');
+    expect(user).not.toHaveProperty('practiceCoachPointsRevision');
   });
 
   it.each([
