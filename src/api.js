@@ -1,3 +1,4 @@
+import { practiceCoachFailure, practiceCoachPayload } from './utils/practiceCoachBridge.js';
 import { parseEventDate } from './utils/calendarDate.js';
 /**
  * @file [CN] api.js 提供了与后端服务进行通信的所有函数。它封装了 AWS Amplify 的 API 调用，处理真实的 API 请求。
@@ -149,6 +150,11 @@ async function authenticatedPost(path, bodyData, expectedUserId) {
     // 使用自动超时配置
     return await withAutoTimeout(op, { method: 'POST', path });
   } catch (error) {
+    if (path === '/gemini-proxy' && bodyData?.mode === 'practice_feedback') {
+      // Keep audio, prompts, provider diagnostics and request objects out of retained errors.
+      const responseBody = isTimeoutError(error) ? { error: 'provider_timeout' } : practiceCoachFailure(error);
+      throw new ApiError('练习点评请求未完成。', { requestMethod: 'POST', requestPath: path, responseBody });
+    }
 
     // 如果是超时错误,直接抛出
     if (isTimeoutError(error)) {
@@ -333,8 +339,18 @@ export const deleteEvent = async (eventId) => {
   return authenticatedDelete(`/event/${eventId}`);
 };
 
-/** 用当前账号发送本轮已筛选的练习摘要；原始音频保留在设备上。 */
+/** 以已核对的当前账号发送练习请求；听评仅使用本轮明确授权的短片段。 */
 export function requestPracticeCoach(summaryRequest, expectedUserId) {
+  if (summaryRequest?.mode === 'practice_feedback') {
+    const body = practiceCoachPayload(summaryRequest);
+    if (!body || !expectedUserId) {
+      return Promise.reject(new ApiError('练习点评请求无效。', { responseBody: { error: 'invalid_feedback_request' } }));
+    }
+    if (['pain', 'high'].includes(body.effort)) {
+      return Promise.reject(new ApiError('请先休息。', { responseBody: { error: 'local_guidance_required' } }));
+    }
+    return authenticatedPost('/gemini-proxy', body, expectedUserId);
+  }
   return authenticatedPost('/gemini-proxy', summaryRequest, expectedUserId);
 }
 

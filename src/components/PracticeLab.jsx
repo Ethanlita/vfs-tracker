@@ -50,6 +50,12 @@ export default function PracticeLab() {
       }
       if (type !== 'vfs:coach:request') return;
       const safe = practiceCoachPayload(payload);
+      if (payload?.mode === 'practice_feedback') {
+        if (!safe || safe.effort === 'high' || safe.effort === 'pain') {
+          reply({ type: 'vfs:coach:response', error: safe ? 'local_guidance_required' : 'invalid_feedback_request' });
+          return;
+        }
+      }
       if (!active || pending || !owner || !navigator.onLine || !safe) {
         reply({ type: 'vfs:coach:response', error: !owner ? 'sign-in-required' : 'unavailable' });
         return;

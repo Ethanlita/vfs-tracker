@@ -30,6 +30,22 @@
   let trigger = 'round-complete';
   let decisionVersion = 0;
   const takeVersion = { A: 0, B: 0 };
+  const feedbackPanel = window.VFSFeedback?.createPanel({
+    element, button, render, audio, play, refresh: checkConnection, selectModel: chooseModel,
+    isCoachBusy: () => Boolean(activeModelRequest || pendingMicrophone || recording),
+    balance: quota => { connectionVersion++; connection.quota = quota; },
+    snapshot: () => {
+      const compared = pitch.compareTokens(measure('A'), measure('B'));
+      return {
+        pair: !usesDemo() && material(card) && takes.A?.targetMaterial === material(card) && takes.B?.targetMaterial === material(card) ? takes : null,
+        target: card === 'transfer-read' ? 'address-di4' : material(card) ? 'di4' : null,
+        word: card === 'transfer-read' ? '地' : '递', preference, effort,
+        row: connection.models.find(row => row.id === selectedModel), connection,
+        pitchDeltaSt: compared?.ok ? -compared.deltaSemitones : null
+      };
+    },
+  });
+
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -64,6 +80,7 @@
   }
 
   function invalidateDecision() {
+    feedbackPanel?.invalidate();
     if (activeModelRequest) {
       connectionVersion++;
       connection.quota = null;
@@ -132,16 +149,17 @@
   function measure(key) {
     const take = takes[key];
     const id = material(card);
-    return take && id ? pitch.measureToken(take.analysis, {
+    return take && id && take.targetMaterial === id ? pitch.measureToken(take.analysis, {
       id, start: take.start, end: take.end, confirmed: take.confirmed
     }) : null;
   }
 
   function setTake(key, buffer, interval) {
     if (buffer.duration > 35 || buffer.duration < 0.18) throw Error('请使用 0.18 至 35 秒的短录音。');
+    feedbackPanel?.ownPair();
     const demo = Boolean(interval);
     takes[key] = {
-      buffer, analysis: pitch.analyzePitch(buffer.getChannelData(0), buffer.sampleRate),
+      buffer, targetMaterial: material(card), analysis: pitch.analyzePitch(buffer.getChannelData(0), buffer.sampleRate),
       start: demo ? interval[0] : 0, end: demo ? interval[1] : buffer.duration,
       demo, marked: demo, reviewed: false, confirmed: false
     };
@@ -229,6 +247,7 @@
   }
 
   function clearPair() {
+    feedbackPanel?.ownPair();
     submissions.clear();
     takeVersion.A++;
     takeVersion.B++;
@@ -328,24 +347,13 @@
   // A new model, quote or assessment requires a new consent. Retrying the same submission uses the original UUID.
   async function askSelected() {
     const row = connection.models.find(item => item.id === selectedModel);
-    if (!decisionState || activeModelRequest || mode !== 'adaptive' || usesDemo() || !row) return;
+    if (!decisionState || activeModelRequest || feedbackPanel?.busy || mode !== 'adaptive' || usesDemo() || !row) return;
     const key = submissionKey(row);
     let submission = submissions.get(key);
     if (submission?.settled || (!canSpend(row) && !submission?.uncertain) || !row.available) return;
     if (!submission) {
-      const crypto = window.crypto;
-      if (!crypto?.getRandomValues) {
-        notice('当前浏览器无法建立可靠的提交编号，可以继续使用本地规则。'); return;
-      }
-      let id;
-      if (crypto.randomUUID) id = crypto.randomUUID();
-      else {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        bytes[6] = (bytes[6] & 15) | 64;
-        bytes[8] = (bytes[8] & 63) | 128;
-        const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-        id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-      }
+      const id = coach.newRequestId();
+      if (!id) { notice('当前浏览器无法建立可靠的提交编号，可以继续使用本地规则。'); return; }
       submission = { id, uncertain: false, settled: false };
       submissions.set(key, submission);
     }
@@ -418,6 +426,16 @@
     return '未启用';
   }
 
+  function chooseModel(id) {
+    if (selectedModel !== id) feedbackPanel?.invalidate();
+    selectedModel = id;
+    const chosen = connection.models.find(row => row.id === selectedModel);
+    if (decisionState && chosen) {
+      result = submissions.get(submissionKey(chosen))?.result || coach.decide(decisionState, { trigger, mode });
+    }
+    render();
+  }
+
   function drawModelChoice() {
     const group = element('section', '');
     group.append(connectionMessage());
@@ -427,7 +445,7 @@
     }
     const label = element('label', 'field', '在线教练模型');
     const select = element('select');
-    select.disabled = Boolean(activeModelRequest);
+    select.disabled = Boolean(activeModelRequest || feedbackPanel?.busy);
     for (const row of connection.models) {
       const price = row.multiplier === null ? '点数未知' : row.multiplier + ' 点';
       const option = element('option', '', row.label + ' · ' + price + (row.available ? '' : ' · ' + unavailableReason(row)));
@@ -436,14 +454,7 @@
       select.append(option);
     }
     select.value = selectedModel || '';
-    select.onchange = () => {
-      selectedModel = select.value;
-      const chosen = connection.models.find(row => row.id === selectedModel);
-      if (decisionState && chosen) {
-        result = submissions.get(submissionKey(chosen))?.result || coach.decide(decisionState, { trigger, mode });
-      }
-      render();
-    };
+    select.onchange = () => chooseModel(select.value);
     label.append(select);
     group.append(label);
     if (connection.verifiedAt) group.append(element('p', 'muted', '目录核对日期 ' + connection.verifiedAt + '。模型访问权限由实际请求确认。'));
@@ -623,7 +634,7 @@
           const text = asking ? '正在等待模型…' : previous?.settled ? '本次模型请求已结算'
             : row.multiplier === null ? '点数未知' : '同意发送本轮摘要（' + row.multiplier + ' 点）';
           const ask = button(text, askSelected, 'primary');
-          ask.disabled = asking || !row.available || Boolean(previous?.settled) || (!canSpend(row) && !previous?.uncertain);
+          ask.disabled = asking || Boolean(feedbackPanel?.busy) || !row.available || Boolean(previous?.settled) || (!canSpend(row) && !previous?.uncertain);
           panel.append(element('p', 'muted', '仅发送本轮练习卡、自评、回合数和已确认的基频差。录音留在设备上。'), ask);
         }
         const details = element('details');
@@ -746,6 +757,7 @@
       button('完成本轮，给我反馈', () => evaluate('round-complete'), 'primary'),
       button('没找到感觉', () => evaluate('stuck')));
     host.append(observations);
+    if (feedbackPanel) host.append(feedbackPanel.draw());
     drawResult();
   }
 

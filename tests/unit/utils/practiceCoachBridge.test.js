@@ -78,3 +78,62 @@ describe('practice recorder and signed API boundary', () => {
     expect(practiceCoachCatalog({ success: false })).toBeNull();
   });
 });
+
+describe('one-round practice feedback boundary', () => {
+  const request = { mode: 'practice_feedback', provider: 'gemini', modelId: 'gemini-4-hydrogen',
+    requestId: 'c523540e-7b30-4633-b33b-a5678586ecb2', expectedPoints: 4, source: 'measured',
+    goal: 'clarity', target: 'di4', preference: 'unsure', effort: 'easy',
+    metrics: { pitchDeltaSt: null, levelDeltaDb: -18 }, audioConsent: false };
+
+  function wav({ samples = 1280, rate = 16000, channels = 1, chunk = 'data' } = {}) {
+    const bytes = new Uint8Array(44 + samples * 2);
+    const view = new DataView(bytes.buffer);
+    const text = (offset, s) => bytes.set([...s].map(ch => ch.charCodeAt(0)), offset);
+    text(0, 'RIFF'); text(8, 'WAVEfmt '); text(36, chunk);
+    view.setUint32(4, bytes.length - 8, true); view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); view.setUint16(22, channels, true); view.setUint32(24, rate, true);
+    view.setUint32(28, rate * channels * 2, true); view.setUint16(32, channels * 2, true);
+    view.setUint16(34, 16, true); view.setUint32(40, samples * 2, true);
+    return btoa(Array.from(bytes, n => String.fromCharCode(n)).join(''));
+  }
+
+  it('projects same-word numeric evidence and never attaches audio to measurements', () => {
+    expect(practiceCoachPayload({ ...request, rawAudio: 'not allowed', metrics: { ...request.metrics, private: 42 } }))
+      .toEqual(request);
+    for (const change of [{ clips: { A: wav(), B: wav() } }, { audioConsent: true }, { target: 'arbitrary-word' },
+      { requestId: 'missing' }, { expectedPoints: 0 }, { metrics: { pitchDeltaSt: null, levelDeltaDb: null } },
+      { metrics: { pitchDeltaSt: Infinity, levelDeltaDb: 2 } }]) {
+      expect(practiceCoachPayload({ ...request, ...change })).toBeNull();
+    }
+  });
+
+  it.each(['di4', 'ni3', 'address-di4'])('retains target %s without collapsing a transfer sentence into the anchor', target => {
+    expect(practiceCoachPayload({ ...request, target })?.target).toBe(target);
+  });
+
+  it('accepts only two consented short mono PCM16 WAVs for a Gemini model', () => {
+    const audio = { ...request, source: 'listening', audioConsent: true, clips: { A: wav(), B: wav({ samples: 48000 }) } };
+    expect(practiceCoachPayload(audio)).toEqual(audio);
+    for (const change of [{ provider: 'openai' }, { modelId: 'claude-haiku' }, { audioConsent: false }]) {
+      expect(practiceCoachPayload({ ...audio, ...change })).toBeNull();
+    }
+    for (const A of [wav({ samples: 1279 }), wav({ samples: 48001 }), wav({ channels: 2 }),
+      wav({ rate: 8000 }), wav({ chunk: 'JUNK' }), audio.clips.A.slice(0, -4), audio.clips.A.replace('A', '/') + '!']) {
+      expect(practiceCoachPayload({ ...audio, clips: { ...audio.clips, A } })).toBeNull();
+    }
+    expect(practiceCoachPayload({ ...audio, clips: { A: audio.clips.A } })).toBeNull();
+  });
+
+  it('requires the requested technique and supplier before forwarding plain feedback and the verified balance', () => {
+    const feedback = { observation: 'A 的目标字较轻。', tryNext: '再轻松读一次。', check: '回听你更喜欢哪遍。' };
+    const result = { success: true, provider: 'gemini', modelId: request.modelId, model: request.modelId,
+      source: 'measured', feedback: { ...feedback, private: 'drop' }, raw: 'drop' };
+    expect(practiceCoachReply(result, request)).toEqual({ provider: 'gemini', model: request.modelId,
+      modelId: request.modelId, source: 'measured', feedback });
+    expect(practiceCoachReply({ ...result, source: 'listening' }, request)).toEqual({ error: 'invalid_feedback_result' });
+    expect(practiceCoachReply({ ...result, modelId: 'other-model' }, request)).toEqual({ error: 'provider_mismatch' });
+    for (const tryNext of [null, ' ', '<b>raw</b>', 'x'.repeat(241)]) {
+      expect(practiceCoachReply({ ...result, feedback: { ...feedback, tryNext } }, request)).toEqual({ error: 'invalid_feedback_result' });
+    }
+  });
+});

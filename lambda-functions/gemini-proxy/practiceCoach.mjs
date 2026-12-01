@@ -141,13 +141,19 @@ function providerFailure(error) {
  * @param {object} services 模型配置、额度预留/确认/释放、生成器和无内容的日志回调。
  * @returns {Promise<object>} HTTP 状态、真实模型、动作和可公开的额度。
  */
-export async function runCoach(body, userId, { prepare, reserve, commit, release, generate, onFailure = () => {} }) {
+export async function runCoach(body, userId, services) {
     if (!userId) return failure(401, 'authentication_required');
     if (!validRequest(body)) return failure(400, 'invalid_coach_request');
     const { summary, eligibleChoices } = body;
     if (summary.effort === 'pain' || summary.effort === 'high' || summary.intent === 'pause'
         || summary.quality === 'insufficient' || eligibleChoices.length === 1) return failure(422, 'local_guidance_required');
     const selected = resolvePracticeModel(body.modelId ?? DEFAULT_MODEL[body.provider]);
+    return runBilledPractice(userId, selected, services, async generate =>
+        validateGenerated(await generate(coachPrompt(body), selected), body, selected));
+}
+
+/** Reserve once, charge a validated result, and release a hold when generation fails. */
+export async function runBilledPractice(userId, selected, { prepare, reserve, commit, release, generate, onFailure = () => {} }, assess) {
     if (prepare) {
         try { await prepare(selected); } catch (error) {
             onFailure('configuration');
@@ -165,7 +171,7 @@ export async function runCoach(body, userId, { prepare, reserve, commit, release
     }
     let result;
     try {
-        result = validateGenerated(await generate(coachPrompt(body), selected), body, selected);
+        result = await assess(generate);
     } catch (error) {
         result = providerFailure(error);
     }

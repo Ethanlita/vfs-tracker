@@ -160,7 +160,7 @@ export const handler = async (event, context = {}) => {
         return createResponse(400, { success: false, error: 'Invalid JSON in request body.' });
     }
 
-    const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog';
+    const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog' || body?.mode === 'practice_feedback';
     if (body?.mode !== undefined && !isPractice) {
         return createResponse(400, { success: false, error: 'Unsupported mode.' });
     }

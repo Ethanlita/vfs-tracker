@@ -6,6 +6,7 @@ export { generateGemini } from './geminiCoach.mjs';
 import { CoachProviderError, generateAnthropicCoach, resolveProviderConfig } from './anthropicCoach.mjs';
 import { generateOpenAICoach } from './openAICoach.mjs';
 import { runCoach } from './practiceCoach.mjs';
+import { generatePracticeFeedback, runPracticeFeedback } from './practiceFeedback.mjs';
 import { resolvePracticeModel } from './practiceModels.mjs';
 import { reservePracticeCoachPoints, commitPracticeCoachPoints, releasePracticeCoachPoints } from './practiceCoachQuota.mjs';
 import { readPracticeCoachSettings } from './practiceCoachSettings.mjs';
@@ -59,7 +60,9 @@ export async function practiceCoachResponse(body, userId, logger, gatewayRequest
     const requestId = body.requestId ?? gatewayRequestId ?? randomUUID();
     let config, quoted, options;
     const settle = (receipt, change) => change({ userId, requestId, reservationToken: receipt.reservationToken }, options);
-    return runCoach(body, userId, {
+    const feedback = body.mode === 'practice_feedback';
+    const run = feedback ? runPracticeFeedback : runCoach;
+    return run(body, userId, {
         prepare: async selected => {
             const settings = await readPracticeCoachSettings();
             if (settings.disabledModels.includes(selected.id)) throw new CoachProviderError('model_disabled');
@@ -73,7 +76,9 @@ export async function practiceCoachResponse(body, userId, logger, gatewayRequest
         reserve: () => reservePracticeCoachPoints({ userId, requestId, modelId: quoted.id, cost: quoted.multiplier }, options),
         commit: receipt => settle(receipt, commitPracticeCoachPoints),
         release: receipt => settle(receipt, releasePracticeCoachPoints),
-        generate: (prompt, selected) => generate(selected, config, prompt),
+        generate: (prompt, selected, clips) => feedback
+            ? generatePracticeFeedback({ ...config, provider: selected.provider, prompt, clips })
+            : generate(selected, config, prompt),
         onFailure: stage => logger.warn('practice_coach_unavailable', { stage }),
     });
 }

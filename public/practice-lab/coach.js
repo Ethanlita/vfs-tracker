@@ -1,4 +1,4 @@
-/* Private practice coach. No recordings or free text are included in model requests. */
+/* Card selection sends structured practice fields; clip feedback requires explicit audio consent. */
 (function (win) {
   'use strict';
 
@@ -400,7 +400,41 @@
     }
   }
 
+
+  function newRequestId() {
+    if (!win.crypto?.getRandomValues) return null;
+    if (win.crypto.randomUUID) return win.crypto.randomUUID();
+    const bytes = win.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  }
+
+  async function requestFeedback(payload, signal) {
+    if (payload.mode !== 'practice_feedback' ||
+      (payload.source === 'listening' ? payload.audioConsent !== true || payload.provider !== 'gemini' || !payload.clips
+        : payload.source !== 'measured' || payload.audioConsent !== false || Object.hasOwn(payload, 'clips'))) {
+      return { error: 'invalid_feedback' };
+    }
+    try {
+      const reply = await hostMessage('request', 'response', payload, signal, 35000);
+      const quota = readQuota(reply?.quota);
+      if (reply?.error) return { error: reply.error, quota };
+      if (!reply || reply.provider !== payload.provider || reply.modelId !== payload.modelId || !validApiModel(reply.model)
+          || reply.source !== payload.source || !reply.feedback ||
+          !['observation', 'tryNext', 'check'].every(key => typeof reply.feedback[key] === 'string' &&
+            reply.feedback[key].trim() && reply.feedback[key].length <= 800)) {
+        return { error: 'invalid_feedback', quota };
+      }
+      return { model: reply.model, provider: reply.provider, source: reply.source, feedback: reply.feedback, quota };
+    } catch (error) {
+      return { error: error?.message === 'timeout' ? 'timeout' : 'unavailable' };
+    }
+  }
+
   win.VFSCoach = Object.freeze({
+    newRequestId, requestFeedback,
     initialCardId: 'anchor-ab', getCards, getAvailableActions, decide, decideWithAI,
     getAIConnection, isAIAvailable, makeManualPrompt, applyManualDecision
   });

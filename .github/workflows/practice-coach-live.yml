@@ -2,7 +2,7 @@ name: Live practice coach
 on:
   push:
     branches: [prototype/mandarin-practice-coach]
-    paths: ['.github/workflows/practice-coach-live.yml', 'scripts/practice-coach-live.mjs']
+    paths: ['.github/workflows/practice-coach-live.yml', 'scripts/practice-coach-live.mjs', 'scripts/practice-feedback-browser.mjs', 'scripts/package-practice-preview.mjs', 'public/practice-lab/feedback.js', 'lambda-functions/gemini-proxy/practiceFeedback.mjs']
   workflow_dispatch:
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
       - name: Check a synthetic round with Gemini 4 Hydrogen
         if: ${{ !cancelled() }}
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY || secrets.GOOGLE_GEMINI_API }}
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
         run: |
           if [[ -z "$GEMINI_API_KEY" ]]; then
             echo 'Google credential is unavailable to this run.'
@@ -46,27 +46,32 @@ jobs:
 
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check the local preview
-        run: node --test scripts/practice-claude.test.mjs
-      - name: Package the local practice studio
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@v6
         with:
-          name: VFS-Claude-Practice
+          node-version: '24'
+      - name: Check and package the local practice studio
+        run: |
+          node --test scripts/practice-claude.test.mjs
+          node scripts/package-practice-preview.mjs "$RUNNER_TEMP/practice-preview"
+          node --input-type=module -e "await import('file://' + process.env.RUNNER_TEMP + '/practice-preview/scripts/practice-claude.mjs')"
+      - name: Install the test browser
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Open the offline page without a key
+        run: node scripts/practice-feedback-browser.mjs "$RUNNER_TEMP/practice-preview/practice.html"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VFS-Practice-Feedback
           if-no-files-found: error
-          path: |
-            docs/practice-claude.md
-            scripts/start-practice-claude.cmd
-            scripts/practice-claude.mjs
-            lambda-functions/gemini-proxy/anthropicCoach.mjs
-            lambda-functions/gemini-proxy/practiceCoach.mjs
-            lambda-functions/gemini-proxy/practiceModels.mjs
-            public/practice-lab/index.html
-            public/practice-lab/style.css
-            public/practice-lab/pitch.js
-            public/practice-lab/coach.js
-            public/practice-lab/app.js
+          path: ${{ runner.temp }}/practice-preview
+      - name: Test both feedback modes through the loopback page with a synthetic Mandarin example
+        if: github.repository == 'Ethanlita/vfs-tracker' && (github.ref == 'refs/heads/prototype/mandarin-practice-coach' || github.ref == 'refs/heads/master')
+        env:
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API }}
+        run: node scripts/practice-feedback-browser.mjs

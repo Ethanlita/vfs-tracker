@@ -63,20 +63,26 @@ function readDecision(reply, requested) {
  * @param {object} config 模型、服务器密钥，以及可选 fetchImpl 和取消信号。
  * @param {string} prompt 策略模块构造的有限摘要。@returns {Promise<object>} 清理后的动作文本及真实供应商模型。
  */
-export async function generateGemini({ apiKey, model, fetchImpl = globalThis.fetch, signal }, prompt) {
+export async function generateGemini({ apiKey, model, fetchImpl = globalThis.fetch, signal, clips, feedback = false }, prompt) {
     if (typeof apiKey !== 'string' || !apiKey.trim() || !validModelId(model) || !model.startsWith('gemini-')) {
         throw new CoachProviderError('provider_unconfigured');
     }
-    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 512 };
+    const parts = [{ text: prompt }];
+    if (clips) {
+        for (const name of ['A', 'B']) {
+            parts.push({ text: '片段 ' + name }, { inlineData: { mimeType: 'audio/wav', data: clips[name] } });
+        }
+    }
+    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: feedback ? 1024 : 512 };
     // generateContent 的 REST enum 为 LOW；其他历史版本不一定支持 thinkingLevel。
     if (gemini4.has(model)) generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-    const deadline = AbortSignal.timeout(10000);
+    const deadline = AbortSignal.timeout(feedback ? 18000 : 10000);
     try {
         const response = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
             method: 'POST', redirect: 'error',
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey.trim() },
-            body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig }),
+            body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
         });
         if (!response.ok) {
             let error;

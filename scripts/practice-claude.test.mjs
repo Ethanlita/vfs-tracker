@@ -20,12 +20,19 @@ function summary() {
   };
 }
 
-async function preview(t, apiKey = fakeKey, selectedModel = model) {
+async function preview(t, apiKey = fakeKey, selectedModel = model, googleKey = '') {
   const calls = [];
   const service = await startPracticePreview({
-    apiKey, model: selectedModel,
+    apiKey, model: selectedModel, geminiKey: googleKey, geminiModel: 'gemini-4-hydrogen',
     fetchImpl: async (url, options) => {
       calls.push({ url: String(url), options });
+      if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+        return Response.json({
+          modelVersion: 'gemini-4-hydrogen', candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [
+            { text: JSON.stringify({ observation: 'A 的尾字听起来较轻。', tryNext: '试试把尾字说清楚。', check: '回听两遍尾字。' }) },
+          ] } }],
+        });
+      }
       return Response.json({
         type: 'message', role: 'assistant', model: selectedModel, stop_reason: 'end_turn',
         content: [{ type: 'text', text: JSON.stringify(selected) }],
@@ -37,8 +44,8 @@ async function preview(t, apiKey = fakeKey, selectedModel = model) {
   const html = await response.text();
   const session = /data-session="([0-9a-f]{64})"/.exec(html)?.[1];
   assert.ok(session);
-  function post(body, headers = {}) {
-    return fetch(service.origin + '/coach', {
+  function post(body, headers = {}, route = '/coach') {
+    return fetch(service.origin + route, {
       method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body),
       headers: { Origin: service.origin, 'Content-Type': 'application/json', 'X-VFS-Session': session, ...headers },
     });
@@ -51,7 +58,7 @@ test('loopback serves the checked-in studio, and no secrets, directory, or cross
   assert.match(p.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.ok(!p.html.includes(fakeKey));
   assert.match(p.html, /data-configured="yes"/);
-  for (const asset of ['index.html', 'style.css', 'app.js', 'coach.js', 'pitch.js']) {
+  for (const asset of ['index.html', 'style.css', 'app.js', 'coach.js', 'pitch.js', 'feedback.js', 'listening-demo.js']) {
     const src = await readFile(new URL('../public/practice-lab/' + asset, import.meta.url), 'utf8');
     const response = await fetch(p.origin + '/practice-lab/' + asset);
     assert.equal(response.status, 200);
@@ -183,4 +190,73 @@ test('an unlisted model configured on the host cannot silently switch to a liste
   assert.match(p.html, /data-configured="no"/);
   assert.equal((await p.post({ ...summary(), modelId: 'claude-haiku' })).status, 503);
   assert.equal(p.calls.length, 0);
+});
+
+function assessment(source = 'measured') {
+  return {
+    mode: 'practice_feedback', provider: 'gemini', modelId: 'gemini-4-hydrogen',
+    requestId: '12f59fe3-770e-44a8-884d-f45a29d0fb25', expectedPoints: 4,
+    source, goal: 'clarity', target: 'di4', preference: 'unsure', effort: 'easy',
+    metrics: { pitchDeltaSt: null, levelDeltaDb: -18 }, audioConsent: source === 'listening',
+  };
+}
+
+function wavClip() {
+  const frames = 16000;
+  const wav = Buffer.alloc(44 + 2 * frames);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(2 * frames, 40);
+  for (let i = 0; i < frames; i++) wav.writeInt16LE(Math.round(2000 * Math.sin(i / 13)), 44 + 2 * i);
+  return wav.toString('base64');
+}
+
+test('Gemini measurement feedback uses only text, reports provenance, and replays without another call', async t => {
+  const p = await preview(t, '', model, fakeKey);
+  assert.match(p.html, /Gemini 4 Hydrogen/);
+  assert.ok(!p.html.includes(fakeKey));
+  const request = assessment();
+  const post = (body, headers = {}) => p.post(body, headers, '/feedback');
+  assert.equal((await p.post(request)).status, 400);
+  assert.equal((await post(request, { Origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await post({ ...request, modelId: 'gemini-4-neon' })).status, 409);
+  assert.equal((await post({ ...request, expectedPoints: 99 })).status, 409);
+  assert.equal(p.calls.length, 0);
+  const first = await post(request);
+  assert.equal(first.status, 200);
+  const body = await first.json();
+  assert.equal(body.modelId, 'gemini-4-hydrogen');
+  assert.equal(body.provider, 'gemini');
+  assert.equal(body.source, 'measured');
+  assert.equal(body.quotaScope, 'local');
+  assert.equal(body.feedback.tryNext, '试试把尾字说清楚。');
+  assert.equal(body.quota, null);
+  const call = p.calls[0];
+  assert.equal(call.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent');
+  assert.equal(new Headers(call.options.headers).get('x-goog-api-key'), fakeKey);
+  assert.ok(!call.options.body.includes('inlineData') && !call.options.body.includes('inline_data'));
+  assert.deepEqual(await (await post(request)).json(), body);
+  assert.equal((await post({ ...request, preference: 'B' })).status, 409);
+  assert.equal(p.calls.length, 1);
+});
+
+test('direct listening requires explicit consent and two short PCM clips', async t => {
+  const p = await preview(t, fakeKey, model, fakeKey);
+  const clip = wavClip();
+  const request = { ...assessment('listening'), clips: { A: clip, B: clip } };
+  const post = (body, headers = {}) => p.post(body, headers, '/feedback');
+  for (const bad of [
+    { ...request, audioConsent: false }, { ...request, source: 'measured' },
+    { ...request, provider: 'anthropic', modelId: 'claude-haiku', expectedPoints: 1 },
+    { ...request, clips: { A: clip, B: 'invalid' } },
+  ]) assert.ok((await post(bad)).status >= 400);
+  assert.equal((await post('x'.repeat(280 * 1024))).status, 413);
+  assert.equal(p.calls.length, 0);
+  const accepted = await post(request);
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).source, 'listening');
+  assert.equal(p.calls.length, 1);
+  const parts = JSON.parse(p.calls[0].options.body).contents[0].parts;
+  assert.equal(parts.filter(part => part.inlineData || part.inline_data).length, 2);
 });

@@ -1,14 +1,16 @@
 /**
  * Run the checked-in practice studio privately on the loopback interface.
- * Node 20+. No installation is required. Only the reviewed coach adapter may
- * call the Anthropic API, using the key inherited by this server process.
+ * Node 20+. No installation is required. Credentials are used only by the
+ * loopback process. Audio is opt-in and supported by the Gemini feedback adapter.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateAnthropicCoach, resolveAnthropicConfig } from '../lambda-functions/gemini-proxy/anthropicCoach.mjs';
+import { generateGemini } from '../lambda-functions/gemini-proxy/geminiCoach.mjs';
+import { generatePracticeFeedback, runPracticeFeedback } from '../lambda-functions/gemini-proxy/practiceFeedback.mjs';
 import { runCoach } from '../lambda-functions/gemini-proxy/practiceCoach.mjs';
 import { DEFAULT_PRACTICE_MODEL_ID, getPracticeModelCatalog, resolvePracticeModel } from '../lambda-functions/gemini-proxy/practiceModels.mjs';
 
@@ -17,11 +19,15 @@ const ASSETS = new Map([
   ['/practice-lab/style.css', 'text/css; charset=utf-8'],
   ['/practice-lab/pitch.js', 'text/javascript; charset=utf-8'],
   ['/practice-lab/coach.js', 'text/javascript; charset=utf-8'],
+  ['/practice-lab/feedback.js', 'text/javascript; charset=utf-8'],
+  ['/practice-lab/listening-demo.js', 'text/javascript; charset=utf-8'],
   ['/practice-lab/app.js', 'text/javascript; charset=utf-8'],
 ]);
 const BODY_LIMIT = 4096;
+const FEEDBACK_BODY_LIMIT = 264 * 1024; // Two three-second mono PCM16 16 kHz WAV clips, base64, and JSON.
 const HOURLY_LIMIT = 12;
 const API = '/coach';
+const FEEDBACK_API = '/feedback';
 const JSON_TYPE = 'application/json; charset=utf-8';
 
 // This function is served as an external browser script. Its only capability
@@ -32,6 +38,7 @@ function connectFrame(catalog) {
   const available = config.dataset.configured === 'yes';
   const origin = window.location.origin;
   const requested = new Set();
+  const providers = [...new Set(catalog.models.filter(model => model.available).map(model => model.provider))];
 
   window.addEventListener('message', async (event) => {
     const child = iframe.contentWindow;
@@ -44,20 +51,21 @@ function connectFrame(catalog) {
     if (message.type === 'vfs:coach:hello') {
       reply('ready', {
         available, status: available ? 'local-api' : 'unconfigured',
-        providers: available ? ['anthropic'] : [],
+        providers,
         ...catalog, quota: null, quotaScope: 'local',
       });
       return;
     }
     if (message.type !== 'vfs:coach:request' || requested.has(message.requestId)) return;
-    if (!available || message.payload?.provider !== 'anthropic') {
+    const feedback = message.payload?.mode === 'practice_feedback';
+    if (!available || !providers.includes(message.payload?.provider)) {
       reply('response', { error: 'provider_unconfigured' });
       return;
     }
     requested.add(message.requestId);
     if (requested.size > 128) requested.delete(requested.values().next().value);
     try {
-      const response = await fetch('/coach', {
+      const response = await fetch(feedback ? '/feedback' : '/coach', {
         method: 'POST', credentials: 'omit', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-VFS-Session': config.dataset.session },
         body: JSON.stringify(message.payload),
@@ -69,7 +77,8 @@ function connectFrame(catalog) {
       }
       reply('response', {
         provider: result.provider, model: result.model, modelId: result.modelId,
-        decision: result.decision, quota: null, quotaScope: 'local',
+        ...(feedback ? { source: result.source, feedback: result.feedback } : { decision: result.decision }),
+        quota: null, quotaScope: 'local',
       });
     } catch {
       reply('response', { error: 'provider_unavailable' });
@@ -77,10 +86,10 @@ function connectFrame(catalog) {
   });
 }
 
-function page(session, configuredModel) {
-  const available = Boolean(configuredModel);
-  const status = available ? configuredModel.label + ' · 使用本机 API 凭证，每小时最多 12 次。VFS 账户点数不扣除。'
-    : '当前使用设备内指导。要连接 Claude，请核对 ANTHROPIC_API_KEY 和可选的 ANTHROPIC_MODEL 后重启预览。';
+function page(session, configuredModels) {
+  const available = configuredModels.length > 0;
+  const status = available ? configuredModels.map(item => item.label).join('、') + ' · 使用本机 API 凭证，每小时最多 12 次。VFS 账户点数不扣除。'
+    : '当前可试玩已录制的点评示例。连接实时模型时，请在本机设置 GEMINI_API_KEY 或 ANTHROPIC_API_KEY 后重启预览。';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>本机练声室 · VFS Tracker</title><style>' +
@@ -99,12 +108,12 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-async function readBody(req) {
+async function readBody(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > BODY_LIMIT) {
+    if (size > limit) {
       req.resume();
       return { status: 413 };
     }
@@ -120,7 +129,8 @@ async function readBody(req) {
 /** Start on a random IPv4 loopback port. Tests can substitute a mock API fetch. */
 export async function startPracticePreview({
   apiKey = process.env.ANTHROPIC_API_KEY, model = process.env.ANTHROPIC_MODEL,
-  fetchImpl = globalThis.fetch,
+  geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GEMINI_API,
+  geminiModel = process.env.GEMINI_MODEL || 'gemini-4-hydrogen', fetchImpl = globalThis.fetch,
 } = {}) {
   const session = randomBytes(32).toString('hex');
   let config;
@@ -129,11 +139,11 @@ export async function startPracticePreview({
   } catch (error) {
     if (error.code !== 'provider_unconfigured') throw error;
   }
-  // Restrict the loopback host to the exact API model selected at launch.
-  const catalog = getPracticeModelCatalog(config
-    ? item => item.provider === 'anthropic' && item.modelId === config.model
-    : {});
-  const configuredModel = catalog.models.find(item => item.available);
+  // Match the exact API model configured at launch separately for each provider.
+  const catalog = getPracticeModelCatalog(item => (item.provider === 'anthropic' && item.modelId === config?.model)
+    || (item.provider === 'gemini' && Boolean(geminiKey?.trim()) && item.modelId === geminiModel));
+  const configuredModels = catalog.models.filter(item => item.available);
+  const completedFeedback = new Map();
   let origin;
   let authority;
   let count = 0;
@@ -163,41 +173,64 @@ export async function startPracticePreview({
         "frame-ancestors 'self'; connect-src 'none'"));
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     if (req.headers.host !== authority) return json(res, 403, { error: 'forbidden' });
-    if (req.url === API && req.method === 'POST') {
+    if ((req.url === API || req.url === FEEDBACK_API) && req.method === 'POST') {
+      const feedback = req.url === FEEDBACK_API;
+      const limit = feedback ? FEEDBACK_BODY_LIMIT : BODY_LIMIT;
       if (req.headers.origin !== origin || req.headers['x-vfs-session'] !== session) {
         return json(res, 403, { error: 'forbidden' });
       }
       if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || '')) {
         return json(res, 415, { error: 'json_required' });
       }
-      if (Number(req.headers['content-length']) > BODY_LIMIT) {
+      if (Number(req.headers['content-length']) > limit) {
         req.resume();
         return json(res, 413, { error: 'request_too_large' });
       }
-      const { value, status } = await readBody(req);
+      const { value, status } = await readBody(req, limit);
       if (status) return json(res, status, { error: status === 413 ? 'request_too_large' : 'invalid_coach_request' });
-      if (value?.provider !== 'anthropic') return json(res, 400, { error: 'invalid_coach_request' });
-      if (!configuredModel) return json(res, 503, { error: 'provider_unconfigured' });
-      // Legacy provider-only requests may use the entry model. Explicit selection
-      // is required before the server can call a different model on this API key.
-      const selected = resolvePracticeModel(Object.hasOwn(value, 'modelId') ? value.modelId : DEFAULT_PRACTICE_MODEL_ID);
-      if (!selected || selected.provider !== 'anthropic') return json(res, 400, { error: 'invalid_coach_request' });
-      if (selected.id !== configuredModel.id) return json(res, 409, { error: 'model_unavailable' });
+      const invalid = () => json(res, 400, { error: 'invalid_coach_request' });
+      if (!value || value.mode !== (feedback ? 'practice_feedback' : 'practice_coach')
+          || !['gemini', 'anthropic'].includes(value.provider)) return invalid();
+      // The historical Claude client had no modelId; a different price/model needs explicit selection.
+      const chosenId = value.modelId ?? (!feedback && value.provider === 'anthropic' ? DEFAULT_PRACTICE_MODEL_ID : null);
+      const selected = resolvePracticeModel(chosenId);
+      if (!selected || selected.provider !== value.provider) return invalid();
+      if (!configuredModels.some(row => row.provider === selected.provider)) return json(res, 503, { error: 'provider_unconfigured' });
+      if (!configuredModels.some(row => row.id === selected.id)) return json(res, 409, { error: 'model_unavailable' });
+      if (value.expectedPoints !== undefined && value.expectedPoints !== selected.multiplier) {
+        return json(res, 409, { error: 'coach_price_changed' });
+      }
+      const signature = feedback ? createHash('sha256').update(JSON.stringify(value)).digest('hex') : null;
+      const previous = feedback && completedFeedback.get(value.requestId);
+      if (previous) {
+        if (previous.signature !== signature) return json(res, 409, { error: 'coach_request_completed' });
+        return json(res, 200, previous.body);
+      }
       if (busy) return json(res, 429, { error: 'provider_rate_limited' });
       busy = true;
       try {
-        const result = await runCoach(value, 'local-preview', {
-          reserve,
-          generate: async prompt => ({
-            ...await generateAnthropicCoach({ ...config, prompt, fetchImpl }),
-            provider: 'anthropic',
-          }),
-        });
-        return json(res, result.status, {
-          ...result.body,
-          ...(result.body.success ? { modelId: selected.id } : {}),
-          quota: null, quotaScope: 'local',
-        });
+        const settings = { apiKey: selected.provider === 'gemini' ? geminiKey : config.apiKey, model: selected.modelId, fetchImpl };
+        const result = feedback
+          ? await runPracticeFeedback(value, 'local-preview', {
+            reserve,
+            generate: (prompt, choice, clips) => generatePracticeFeedback({
+              ...settings, model: choice.modelId, provider: choice.provider, prompt, clips,
+            }),
+          })
+          : await runCoach(value, 'local-preview', {
+            reserve,
+            generate: async prompt => selected.provider === 'gemini'
+              ? generateGemini(settings, prompt)
+              : { ...await generateAnthropicCoach({ ...settings, prompt }), provider: 'anthropic' },
+          });
+        const body = { ...result.body, ...(result.body.success ? { modelId: selected.id } : {}),
+          quota: null, quotaScope: 'local' };
+        if (feedback && result.body.success) {
+          // Save a fingerprint and the short reply, never a copy of the recording.
+          completedFeedback.set(value.requestId, { signature, body });
+          if (completedFeedback.size > 32) completedFeedback.delete(completedFeedback.keys().next().value);
+        }
+        return json(res, result.status, body);
       } finally {
         busy = false;
       }
@@ -207,7 +240,7 @@ export async function startPracticePreview({
     let data;
     if (isShell) {
       contentType = 'text/html; charset=utf-8';
-      data = page(session, configuredModel);
+      data = page(session, configuredModels);
     } else if (req.url === '/bridge.js') {
       contentType = 'text/javascript; charset=utf-8';
       data = '(' + connectFrame.toString() + ')(' + JSON.stringify(catalog) + ');';

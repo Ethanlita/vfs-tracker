@@ -9,6 +9,7 @@ const FAILURE_STATUS = Object.freeze({
     provider_model_mismatch: 502,
     provider_timeout: 504,
     invalid_coach_decision: 422,
+    invalid_feedback_result: 422,
     coach_price_changed: 409,
     model_disabled: 409,
 });
@@ -79,7 +80,7 @@ export async function resolveAnthropicConfig(env, readSecret, model = env.ANTHRO
  * @param {object} options 包含 apiKey、model、已由策略模块构造的 prompt，以及可选 fetchImpl 和 signal。
  * @returns {Promise<{text:string,model:string}>} 供应商实际返回的文本及模型 ID。
  */
-export async function generateAnthropicCoach({ apiKey, model, prompt, fetchImpl = globalThis.fetch, signal }) {
+export async function generateAnthropicCoach({ apiKey, model, prompt, fetchImpl = globalThis.fetch, signal, feedback = false }) {
     if (typeof apiKey !== 'string' || !apiKey.trim() || !validModelId(model)) {
         throw new CoachProviderError('provider_unconfigured');
     }
@@ -95,7 +96,7 @@ export async function generateAnthropicCoach({ apiKey, model, prompt, fetchImpl 
                 'anthropic-version': '2026-10-21',
                 authorization: 'Bearer ' + apiKey.trim(),
             },
-            body: JSON.stringify({ model, max_tokens: 256, messages: [{ role: 'user', content: prompt }] }),
+            body: JSON.stringify({ model, max_tokens: feedback ? 1024 : 256, messages: [{ role: 'user', content: prompt }] }),
         });
         if (!response.ok) throw providerHttpError(response.status);
         reply = await response.json();

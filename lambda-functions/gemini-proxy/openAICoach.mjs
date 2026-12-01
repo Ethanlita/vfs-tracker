@@ -6,8 +6,9 @@ import { CoachProviderError, providerHttpError, validModelId } from './anthropic
  * @param {object} options 含服务端 apiKey、model、策略生成的 prompt、可选 fetchImpl 和取消信号。
  * @returns {Promise<{text:string, model:string}>} OpenAI 返回的真实模型和动作文本。
  */
-export async function generateOpenAICoach({ apiKey, model, prompt, fetchImpl = globalThis.fetch, signal }) {
+export async function generateOpenAICoach({ apiKey, model, prompt, fetchImpl = globalThis.fetch, signal, feedback = false }) {
     if (!apiKey?.trim() || !validModelId(model)) throw new CoachProviderError('provider_unconfigured');
+    const fields = feedback ? ['observation', 'tryNext', 'check'] : ['action', 'cardId'];
     let reply;
     try {
         const deadline = AbortSignal.timeout(10000);
@@ -17,10 +18,10 @@ export async function generateOpenAICoach({ apiKey, model, prompt, fetchImpl = g
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
             headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey.trim() },
             body: JSON.stringify({
-                model, input: prompt, store: false, max_output_tokens: 512, reasoning: { effort: 'low' },
-                text: { format: { type: 'json_schema', name: 'practice_choice', strict: true, schema: {
-                    type: 'object', additionalProperties: false, required: ['action', 'cardId'],
-                    properties: { action: { type: 'string' }, cardId: { type: 'string' } },
+                model, input: prompt, store: false, max_output_tokens: feedback ? 1024 : 512, reasoning: { effort: 'low' },
+                text: { format: { type: 'json_schema', name: feedback ? 'practice_feedback' : 'practice_choice', strict: true, schema: {
+                    type: 'object', additionalProperties: false, required: fields,
+                    properties: Object.fromEntries(fields.map(field => [field, { type: 'string' }])),
                 } } },
             }),
         });
