@@ -1,0 +1,315 @@
+/* Private practice coach. No recordings or free text are included in model requests. */
+(function (win) {
+  'use strict';
+
+  const CARDS = [
+    { id: 'anchor-ab', stage: 'anchor', title: '同一句，选你愿意保留的听感',
+      instruction: '先像平时聊天那样说「我把地图递给你」。听 A 和 B 的「递给你」，选更接近自己目标的一次；分不出也可以。',
+      sample: '我把地图递给你' },
+    { id: 'word-contrast', stage: 'anchor', title: '从轻哼接到「递给你」',
+      instruction: '舒服地轻哼一下 mmm，接一个短短的「咪」，再自然地说「递给你」。只试一遍，然后回到原句。让「递」的四声自然往下。',
+      sample: '我把地图递给你' },
+    { id: 'phrase-focus', stage: 'anchor', title: '用日常的「衣」接回聊天',
+      instruction: '像说「衣服」那样说一个「衣」，嘴角可以轻轻舒展。接着像把东西递给朋友一样说原句；听「递给你」是否仍然自然、舒服。',
+      sample: '我把地图递给你' },
+    { id: 'transfer-read', stage: 'transfer', title: '换一句，试试能否带过去',
+      instruction: '先不看曲线，自然说「把地址发给我吧」。这次回听的是「地址」的「地 dì」；与这句话自己的前一次录音比较。',
+      sample: '把地址发给我吧' },
+    { id: 'transfer-free', stage: 'free', title: '不看稿，自己说一句',
+      instruction: '想象正给朋友发语音，用自己的话说一句日常请求。回放整句，听听是否像你想要的说话方式、说起来是否轻松。',
+      sample: '' },
+    { id: 'rest', stage: 'rest', title: '先休息',
+      instruction: '结束这轮，放下麦克风。想继续时再从舒服的日常声音开始。', sample: '' }
+  ];
+
+  const ACTIVE = ['anchor-ab', 'word-contrast', 'phrase-focus', 'transfer-read', 'transfer-free'];
+  const OPTIONS = {
+    quality: ['ok', 'insufficient', 'unknown'],
+    effort: ['easy', 'some', 'high', 'pain', 'unknown'],
+    preference: ['A', 'B', 'same', 'unsure'],
+    goalFit: ['closer', 'same', 'farther', 'unsure'],
+    intent: ['continue', 'switch', 'repeat', 'advance', 'pause']
+  };
+  const ACTIONS = {
+    choose: '选这种练法', switch: '换一种练法', redo: '再录一次',
+    advance: '进入下一步', transfer: '试试迁移', pause: '暂停'
+  };
+  const SOURCES = {
+    rules: '本地规则', fixed: '固定顺序', ai: '在线 AI 选卡', manual: '手动导入选卡'
+  };
+  function getCards() { return CARDS.map(function (card) { return { ...card }; }); }
+  function normalize(state) {
+    state = state && typeof state === 'object' ? state : {};
+    const out = {
+      currentCardId: ACTIVE.includes(state.cardId) ? state.cardId : 'anchor-ab',
+      completedRounds: Number.isInteger(state.completedRounds)
+        ? Math.min(99, Math.max(0, state.completedRounds)) : 0
+    };
+    for (const key of Object.keys(OPTIONS)) {
+      const defaultValue = key === 'intent' ? 'continue' :
+        key === 'preference' || key === 'goalFit' ? 'unsure' : 'unknown';
+      out[key] = OPTIONS[key].includes(state[key]) ? state[key] : defaultValue;
+    }
+    const e = state.evidence;
+    if (e && out.quality === 'ok' && out.currentCardId !== 'transfer-free' &&
+        e.targetId === 'di4' && Array.isArray(e.clips) && e.clips.length === 2 &&
+        e.clips[0] === 'A' && e.clips[1] === 'B' &&
+        ['higher', 'lower', 'similar', 'uncalibrated', 'unknown'].includes(e.pitchDirection) &&
+        (e.deltaSt === null || (Number.isFinite(e.deltaSt) && Math.abs(e.deltaSt) <= 12))) {
+      out.evidence = { targetId: 'di4', clips: ['A', 'B'],
+        pitchDirection: e.deltaSt === null ? 'unknown' : e.pitchDirection,
+        deltaSt: e.deltaSt === null ? null : Math.sign(e.deltaSt) * Math.round(Math.abs(e.deltaSt) * 2) / 2 };
+    }
+    return out;
+  }
+  function paused(s) { return s.effort === 'pain' || s.effort === 'high' || s.intent === 'pause'; }
+  function validTrigger(trigger) { return trigger === 'round-complete' || trigger === 'stuck'; }
+  function choice(action, cardId) { return { action, cardId }; }
+  function sameChoice(a, b) { return a && b && a.action === b.action && a.cardId === b.cardId; }
+
+  function easier(id) {
+    if (id === 'anchor-ab' || id === 'phrase-focus') return 'word-contrast';
+    if (id === 'word-contrast') return 'phrase-focus';
+    return 'phrase-focus';
+  }
+  function next(id) {
+    if (id === 'anchor-ab' || id === 'word-contrast') return choice('advance', 'phrase-focus');
+    if (id === 'phrase-focus') return choice('transfer', 'transfer-read');
+    if (id === 'transfer-read') return choice('transfer', 'transfer-free');
+    return choice('pause', 'rest');
+  }
+  function fixedNext(id) {
+    if (id === 'anchor-ab') return choice('choose', 'word-contrast');
+    return next(id);
+  }
+
+  function reasonFor(s, trigger, mode) {
+    if (s.effort === 'pain') return '你报告了疼痛，这轮在这里结束。';
+    if (s.effort === 'high') return '你报告这轮很费力，可以先休息。';
+    if (s.intent === 'pause') return '按你的选择暂停，之后可从舒服的练法重新开始。';
+    if (s.quality === 'insufficient') return '本次录音可用的声音太少；可以回听、换练法或重录。';
+    if (mode === 'fixed') return '固定对照按同一顺序给练法，方便与自适应教练比较。';
+    if (s.intent === 'repeat') return '保留你选择的练法，再录一次观察能否重现。';
+    if (s.intent === 'switch' || (trigger === 'stuck' && s.intent !== 'advance')) return '先把任务缩短或换一个切入点，再回到原句。';
+    if (s.intent === 'advance') return '按你的选择换一个语境试试，并在听回放时确认感受。';
+    if (s.goalFit === 'closer' && (s.preference === 'A' || s.preference === 'B')) {
+      return '你偏好 ' + s.preference + '，并觉得更接近目标。换材料后仍可用耳朵比较。';
+    }
+    if (s.goalFit === 'farther') return '你觉得偏离了目标，换一张卡，只调整一件事。';
+    if (s.preference === 'A' || s.preference === 'B') return '你偏好 ' + s.preference + '。保留喜欢的版本作参照，再比较一遍。';
+    return '还没有清楚的偏好，可以先听一遍再决定要保留什么。';
+  }
+  function plan(state, options) {
+    const trigger = options && options.trigger;
+    if (!validTrigger(trigger)) return null;
+    const mode = options.mode === 'fixed' ? 'fixed' : 'adaptive';
+    const s = normalize(state);
+    const stop = choice('pause', 'rest');
+    const repeat = choice('redo', s.currentCardId);
+    const alternate = choice('switch', easier(s.currentCardId));
+    let primary;
+    let choices;
+    let allowModelAdvance = false;
+    if (paused(s)) {
+      primary = stop;
+      choices = [stop];
+    } else if (s.quality === 'insufficient') {
+      primary = s.intent === 'switch' ? alternate : repeat;
+      choices = [primary, repeat, alternate, stop];
+    } else if (mode === 'fixed') {
+      primary = trigger === 'stuck' || s.intent === 'repeat' ? repeat : fixedNext(s.currentCardId);
+      choices = [primary, repeat, stop];
+    } else {
+      const step = next(s.currentCardId);
+      const select = choice('choose', s.currentCardId);
+      const wantsTransfer = s.goalFit === 'closer' && (s.preference === 'A' || s.preference === 'B')
+        && (s.effort === 'easy' || s.effort === 'some') && s.quality === 'ok' && s.completedRounds > 0;
+      allowModelAdvance = wantsTransfer && trigger === 'round-complete';
+      const anchor = s.currentCardId === 'anchor-ab' || s.currentCardId === 'word-contrast'
+        || s.currentCardId === 'phrase-focus';
+      const transfer = anchor ? choice('transfer', 'transfer-read') : step;
+      if (s.intent === 'repeat') primary = repeat;
+      else if (s.intent === 'switch') primary = alternate;
+      else if (s.intent === 'advance') primary = allowModelAdvance ? transfer : step;
+      else if (trigger === 'stuck' || s.goalFit === 'farther') primary = alternate;
+      else if (allowModelAdvance) primary = transfer;
+      else if (s.preference === 'A' || s.preference === 'B') primary = select;
+      else primary = repeat;
+      choices = [primary, select, repeat, alternate];
+      choices.push(step);
+      if (allowModelAdvance) choices.push(transfer);
+      choices.push(stop);
+    }
+    choices = choices.filter(function (item, index, items) {
+      return items.findIndex(function (other) { return sameChoice(item, other); }) === index;
+    });
+    const modelChoices = choices.filter(function (item) {
+      return allowModelAdvance || (item.action !== 'advance' && item.action !== 'transfer');
+    });
+    return { trigger, mode, summary: s, primary, choices, modelChoices, reason: reasonFor(s, trigger, mode) };
+  }
+  function detail(item, summary) {
+    const card = CARDS.find(function (entry) { return entry.id === item.cardId; });
+    const hasPreference = summary && (summary.preference === 'A' || summary.preference === 'B');
+    const clipRef = card.stage === 'anchor' ? (hasPreference ? summary.preference : 'both') : 'none';
+    const materialId = { anchor: 'map-di4', transfer: 'address-di4', free: 'own-sentence', rest: null }[card.stage];
+    return { ...item, title: card.title, instruction: card.instruction, sample: card.sample,
+      stage: card.stage, actionLabel: ACTIONS[item.action], clipRef, materialId,
+      targetId: card.stage === 'anchor' || card.stage === 'transfer' ? 'di4' : null };
+  }
+  function makeResult(p, selected, source, status) {
+    const alternatives = p.choices.filter(function (item) { return !sameChoice(item, selected); }).map(function (item) { return detail(item, p.summary); });
+    const reason = sameChoice(selected, p.primary) ? p.reason : {
+      choose: '可用选定练法继续比较两次录音。', redo: '再录一遍，以确认刚才的差别是否容易重现。',
+      switch: '换一张卡，每次比较一个变化。', advance: '下一步换一个表达长度，听听效果能否保留。',
+      transfer: '换到新材料，试试不看提示时能否保留想要的听感。', pause: '这轮先结束，想继续时可以再来。'
+    }[selected.action];
+    const e = p.summary.evidence;
+    let evidenceNote = '';
+    if (e && e.deltaSt !== null && !paused(p.summary)) {
+      const word = p.summary.currentCardId === 'transfer-read' ? '地' : '递';
+      const amount = (e.deltaSt > 0 ? '+' : '') + e.deltaSt;
+      evidenceNote = '在两次确认的「' + word + '」上，B 相对 A 的中位基频约为 ' + amount + ' 半音。';
+      if (e.pitchDirection === 'uncalibrated' || e.pitchDirection === 'unknown') {
+        evidenceNote += '个人重测误差尚未确定，可以回听这一小段。';
+      }
+    }
+    const statusLabel = status === 'invalid' ? '在线选卡无效，已使用本地规则。'
+      : status === 'unavailable' ? '在线教练暂时不可用，已使用本地规则。' : '';
+    return { ...detail(selected, p.summary), reason, evidenceNote, source, sourceLabel: SOURCES[source],
+      status: status || 'ready', statusLabel, alternatives };
+  }
+  function decide(state, options) {
+    const p = plan(state, options);
+    return p ? makeResult(p, p.primary, p.mode === 'fixed' ? 'fixed' : 'rules') : null;
+  }
+  function getAvailableActions(state, trigger, mode) {
+    const p = plan(state, typeof trigger === 'object' ? trigger : { trigger, mode });
+    return p ? p.choices.map(function (item) { return detail(item, p.summary); }) : [];
+  }
+  function mayAsk(p) {
+    return p && p.modelChoices.length > 1 && p.mode !== 'fixed' && !paused(p.summary) && p.summary.quality !== 'insufficient'
+      && p.summary.intent === 'continue';
+  }
+  function modelPayload(p) {
+    return { mode: 'practice_coach', trigger: p.trigger, summary: p.summary,
+      eligibleChoices: p.modelChoices.map(function (c) { return choice(c.action, c.cardId); }) };
+  }
+  function approved(p, value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).length !== 2 || !Object.prototype.hasOwnProperty.call(value, 'action') ||
+        !Object.prototype.hasOwnProperty.call(value, 'cardId')) return null;
+    return p.modelChoices.find(function (item) { return sameChoice(item, value); }) || null;
+  }
+
+  const MESSAGE = 'vfs:coach:';
+
+  function hostMessage(type, responseType, payload, signal, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      const origin = win.location && win.location.origin;
+      if (!origin || origin === 'null' || !win.parent || win.parent === win ||
+          !win.crypto || typeof win.crypto.getRandomValues !== 'function') {
+        reject(new Error('unavailable'));
+        return;
+      }
+      const bytes = win.crypto.getRandomValues(new Uint8Array(16));
+      const requestId = Array.from(bytes, function (byte) {
+        return byte.toString(16).padStart(2, '0');
+      }).join('');
+      let timer;
+      function finish(handler, value) {
+        win.removeEventListener('message', receive);
+        if (signal) signal.removeEventListener('abort', cancel);
+        win.clearTimeout(timer);
+        handler(value);
+      }
+      function cancel() { finish(reject, new Error('cancelled')); }
+      function receive(event) {
+        const data = event.data;
+        if (event.origin !== origin || event.source !== win.parent || !data ||
+            data.type !== MESSAGE + responseType || data.requestId !== requestId) return;
+        if (data.error) {
+          finish(reject, new Error('unavailable'));
+        } else {
+          finish(resolve, data);
+        }
+      }
+      if (signal && signal.aborted) {
+        reject(new Error('cancelled'));
+        return;
+      }
+      win.addEventListener('message', receive);
+      if (signal) signal.addEventListener('abort', cancel, { once: true });
+      timer = win.setTimeout(function () { finish(reject, new Error('timeout')); }, timeoutMs);
+      try {
+        const message = { type: MESSAGE + type, requestId: requestId };
+        if (payload) message.payload = payload;
+        win.parent.postMessage(message, origin);
+      } catch (_) {
+        finish(reject, new Error('unavailable'));
+      }
+    });
+  }
+
+  async function isAIAvailable(options) {
+    try {
+      const reply = await hostMessage('hello', 'ready', null, options && options.signal, 1600);
+      return reply.available === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function decideWithAI(state, options) {
+    const p = plan(state, options);
+    if (!p) return null;
+    const fallback = function (status) {
+      return makeResult(p, p.primary, p.mode === 'fixed' ? 'fixed' : 'rules', status);
+    };
+    if (!mayAsk(p) || options.consent !== true) return fallback('local');
+    if (options.signal && options.signal.aborted) return fallback('cancelled');
+    const payload = modelPayload(p);
+    try {
+      const reply = typeof options.requestDecision === 'function'
+        ? await options.requestDecision(payload, options.signal)
+        : await hostMessage('request', 'response', payload, options.signal, 12000);
+      if (options.signal && options.signal.aborted) return fallback('cancelled');
+      if (!reply || reply.error || reply.success === false) return fallback('unavailable');
+      const selected = approved(p, reply.decision || reply);
+      return selected ? makeResult(p, selected, 'ai') : fallback('invalid');
+    } catch (error) {
+      return fallback(error && error.message === 'cancelled' ? 'cancelled' : 'unavailable');
+    }
+  }
+
+  function makeManualPrompt(state, options) {
+    const p = plan(state, options);
+    if (!mayAsk(p)) return null;
+    const rows = p.modelChoices.map(function (item) {
+      const d = detail(item, p.summary);
+      return '- ' + item.action + ' / ' + item.cardId + '：' + d.title + '。' + d.instruction;
+    });
+    return [
+      '请从下列候选中为本轮普通话嗓音练习选一个下一步。只回复 JSON，两个键为 action 与 cardId，值必须来自同一行。',
+      'A/B 是用户两次录音的代号。偏好和用力感由用户报告。若有半音差，它只描述同一句目标字的相对基频；uncalibrated 表示未建立个人重测误差。',
+      '尊重用户想保留的听感和普通话四声。不要判断身份、诊断嗓音或推断发声器官位置。',
+      '本轮摘要：' + JSON.stringify({ trigger: p.trigger, summary: p.summary }), ...rows
+    ].join('\n');
+  }
+
+  function applyManualDecision(state, json, options) {
+    const p = plan(state, options);
+    if (!mayAsk(p) || typeof json !== 'string' || json.length > 240) return null;
+    try {
+      const selected = approved(p, JSON.parse(json));
+      return selected ? makeResult(p, selected, 'manual') : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  win.VFSCoach = Object.freeze({
+    initialCardId: 'anchor-ab', getCards, getAvailableActions, decide, decideWithAI,
+    isAIAvailable, makeManualPrompt, applyManualDecision
+  });
+})(window);

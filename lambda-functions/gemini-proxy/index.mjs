@@ -9,6 +9,7 @@
  */
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { practiceCoachResponse } from './practiceCoachService.mjs';
 import {
     createStructuredLogger,
     describeError,
@@ -134,7 +135,7 @@ const KNOWLEDGE_BASE = `
 /**
  * [CN] 一个 AWS Lambda 处理程序，接收用户声音数据，使用大型知识库进行扩充，
  * 并调用 Google Gemini API 生成专家分析。
- * @param {object} event - API Gateway Lambda 事件对象。它应包含一个带有“prompt”字段的 JSON 正文。
+ * @param {object} event - API Gateway Lambda 事件对象。传统建议使用 prompt，练习教练模式只接受定义好的状态和候选卡。
  * @returns {Promise<object>} 一个 API Gateway 响应，其中包含 Gemini 的分析或错误消息。
  */
 export const handler = async (event, context = {}) => {
@@ -157,17 +158,21 @@ export const handler = async (event, context = {}) => {
     }
 
     // 2. Parse and validate the prompt from the request body
-    let user_prompt;
+    let body;
     try {
-        const body = JSON.parse(event.body);
-        user_prompt = body.prompt;
-        if (!user_prompt || typeof user_prompt !== 'string') {
-            logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
-            return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
-        }
+        body = JSON.parse(event.body);
     } catch (error) {
         logger.warn('request_json_invalid', describeError(error));
         return createResponse(400, { success: false, error: 'Invalid JSON in request body.' });
+    }
+
+    if (body?.mode !== undefined && body.mode !== 'practice_coach') {
+        return createResponse(400, { success: false, error: 'Unsupported mode.' });
+    }
+    const user_prompt = body?.prompt;
+    if (body?.mode !== 'practice_coach' && (!user_prompt || typeof user_prompt !== 'string')) {
+        logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
+        return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
     }
 
     // 3. Extract user ID from the event (from Cognito authorizer)
@@ -175,6 +180,10 @@ export const handler = async (event, context = {}) => {
     if (!userId) {
         logger.warn('identity_missing');
         return createResponse(401, { success: false, error: 'Unable to identify user.' });
+    }
+    if (body.mode === 'practice_coach') {
+        const result = await practiceCoachResponse(body, userId, apiKey, logger);
+        return createResponse(result.status, result.body);
     }
     const userHash = fingerprintIdentifier(userId);
 

@@ -333,6 +333,11 @@ export const deleteEvent = async (eventId) => {
   return authenticatedDelete(`/event/${eventId}`);
 };
 
+/** 用当前账号发送本轮已筛选的练习摘要；原始音频保留在设备上。 */
+export function requestPracticeCoach(summaryRequest, expectedUserId) {
+  return authenticatedPost('/gemini-proxy', summaryRequest, expectedUserId);
+}
+
 /**
  * [CN] 调用 Gemini代理 以获取基于提示的响应。
  * @param {string} prompt - 发送到 AI 代理的提示。
