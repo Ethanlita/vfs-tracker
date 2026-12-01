@@ -1,6 +1,7 @@
 /** @file 练习教练的受限请求、模型输出和并发配额回归。 */
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { CoachProviderError, resolveAnthropicConfig, generateAnthropicCoach } from '../../../lambda-functions/gemini-proxy/anthropicCoach.mjs';
 import { runCoach, reserveAllowance } from '../../../lambda-functions/gemini-proxy/practiceCoach.mjs';
 
 function request() {
@@ -17,7 +18,7 @@ function services(raw = '{"action":"switch","cardId":"word-contrast"}') {
     return {
         calls,
         async reserve(id) { calls.push(['reserve', id]); return true; },
-        async generate(prompt) { calls.push(['generate', prompt]); return raw; },
+        async generate(prompt) { calls.push(['generate', prompt]); return { text: raw, provider: 'gemini', model: 'gemini-test' }; },
         onFailure(stage) { calls.push(['failure', stage]); },
     };
 }
@@ -26,7 +27,7 @@ it('uses the model only after authorization and returns exactly an offered choic
     const deps = services();
     const response = await runCoach(request(), 'account-private-123', deps);
     assert.equal(response.status, 200);
-    assert.deepEqual(response.body, { success: true, decision: { action: 'switch', cardId: 'word-contrast' } });
+    assert.deepEqual(response.body, { success: true, provider: 'gemini', model: 'gemini-test', decision: { action: 'switch', cardId: 'word-contrast' } });
     assert.equal(deps.calls[0][0], 'reserve');
     assert.equal(deps.calls[1][0], 'generate');
     assert.ok(deps.calls[1][1].includes('anchor-ab'));
@@ -104,7 +105,7 @@ it('does not call the provider after throttling or a storage failure, or echo pr
     assert.deepEqual(dbFailure.calls, [['failure', 'quota']]);
     const modelFailure = services();
     modelFailure.generate = () => { throw new Error('private detail'); };
-    assert.deepEqual((await runCoach(request(), 'member', modelFailure)).body, { success: false, error: 'coach_unavailable' });
+    assert.deepEqual((await runCoach(request(), 'member', modelFailure)).body, { success: false, error: 'provider_unavailable' });
 });
 
 it('allows only the configured number of concurrent attempts and starts a fresh window after expiry', async () => {
@@ -165,8 +166,88 @@ it('allows direct first-round transfer from either the anchor or short word to a
         Object.assign(b.summary, { currentCardId, completedRounds: 1, intent: 'continue' });
         b.eligibleChoices = [{ action: 'redo', cardId: currentCardId }, { action: 'transfer', cardId: 'transfer-read' }];
         const deps = services('{"action":"transfer","cardId":"transfer-read"}');
-        assert.deepEqual((await runCoach(b, 'member', deps)).body, { success: true, decision: b.eligibleChoices[1] });
+        assert.deepEqual((await runCoach(b, 'member', deps)).body, { success: true, provider: 'gemini', model: 'gemini-test', decision: b.eligibleChoices[1] });
         assert.ok(deps.calls[1][1].includes('嘴') || deps.calls[1][1].includes('corners of the mouth gently spread'));
         assert.ok(deps.calls[1][1].includes('even without an explicit request to advance'));
+    }
+});
+
+it('resolves only the configured Anthropic secret and distinguishes missing or inaccessible credentials without a spend', async () => {
+    let names = [];
+    const read = async name => { names.push(name); return 'test-secret'; };
+    const defaulted = await resolveAnthropicConfig({}, read);
+    assert.equal(defaulted.model, 'claude-haiku-5-5');
+    assert.deepEqual(names, ['/vfs-tracker/anthropic-api-key']);
+    names = [];
+    const env = { ANTHROPIC_API_KEY_PARAM: '/test/coach', ANTHROPIC_MODEL: 'claude-test' };
+    const fromSsm = await resolveAnthropicConfig(env, read);
+    assert.deepEqual(fromSsm, { apiKey: 'test-secret', model: 'claude-test' });
+    assert.deepEqual(names, ['/test/coach']);
+    names = [];
+    await resolveAnthropicConfig({ ...env, ANTHROPIC_API_KEY: ' local-test ' }, read);
+    assert.deepEqual(names, []);
+    for (const [name, code] of [['ParameterNotFound', 'provider_unconfigured'],
+        ['AccessDeniedException', 'provider_access_denied'], ['ThrottlingException', 'provider_unavailable']]) {
+        const b = { ...request(), provider: 'anthropic' };
+        const deps = services();
+        deps.prepare = () => resolveAnthropicConfig(env, () => { throw Object.assign(new Error('private detail'), { name }); });
+        const r = await runCoach(b, 'member', deps);
+        assert.deepEqual(r.body, { success: false, error: code });
+        assert.deepEqual(deps.calls, [['failure', 'configuration']]);
+    }
+});
+
+it('uses Messages, validates a real response model and preserves the choice allowlist and provider provenance', async () => {
+    const b = { ...request(), provider: 'anthropic' };
+    const selected = { action: 'switch', cardId: 'word-contrast' };
+    let sent, count = 0;
+    const message = { type: 'message', role: 'assistant', model: 'claude-test-20260101',
+        stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(selected) }] };
+    const deps = {
+        reserve: async () => true,
+        generate: async prompt => {
+            const generated = await generateAnthropicCoach({
+                model: 'claude-test', apiKey: 'test-placeholder', prompt,
+                fetchImpl: async (url, options) => {
+                    count++;
+                    sent = { url, options };
+                    return { ok: true, json: async () => message };
+                }
+            });
+            return { ...generated, provider: 'anthropic' };
+        }
+    };
+    const r = await runCoach(b, 'private-id', deps);
+    assert.equal(sent.url, 'https://api.anthropic.com/v1/messages');
+    assert.equal(sent.options.method, 'POST');
+    assert.equal(sent.options.headers.authorization, 'Bearer test-placeholder');
+    assert.equal(sent.options.headers['anthropic-version'], '2026-10-21');
+    assert.equal(sent.options.redirect, 'error');
+    assert.ok(!sent.options.body.includes('private-id') && !sent.options.body.includes('test-placeholder'));
+    assert.equal(JSON.parse(sent.options.body).messages.length, 1);
+    assert.deepEqual(r.body, { success: true, provider: 'anthropic', model: message.model, decision: selected });
+    message.content[0].text = '{"action":"transfer","cardId":"transfer-read"}';
+    assert.equal((await runCoach(b, 'private-id', deps)).body.error, 'invalid_coach_decision');
+    assert.equal((await runCoach({ ...b, provider: 'offline' }, 'private-id', deps)).status, 400);
+    assert.equal(count, 2);
+    assert.equal((await runCoach(b, 'private-id', services())).body.error, 'provider_unavailable');
+});
+
+it('returns typed provider failures without free-text upstream errors, truncated output, or a second vendor', async () => {
+    const env = { apiKey: 'test-placeholder', model: 'claude-test', prompt: 'fixed prompt' };
+    for (const [status, code] of [[401, 'provider_authentication_failed'], [403, 'provider_access_denied'],
+        [404, 'provider_access_denied'], [429, 'provider_rate_limited'], [529, 'provider_unavailable']]) {
+        await assert.rejects(generateAnthropicCoach({ ...env, fetchImpl: async () => ({
+            ok: false, status, json: async () => { throw Error('must not read private upstream message'); }
+        }) }), error => error instanceof CoachProviderError && error.code === code && error.message === code);
+    }
+    await assert.rejects(generateAnthropicCoach({ ...env, apiKey: '' }), { code: 'provider_unconfigured' });
+    const base = { type: 'message', model: 'claude-test', role: 'assistant', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: '{}' }] };
+    for (const patch of [{ stop_reason: 'max_tokens' }, { role: 'user' }, { model: '' }, { model: 'gemini-test' },
+        { content: [{ type: 'tool_use' }] }, { content: [...base.content, ...base.content] }]) {
+        await assert.rejects(generateAnthropicCoach({ ...env, fetchImpl: async () => ({
+            ok: true, json: async () => ({ ...base, ...patch })
+        }) }), { code: 'invalid_coach_decision' });
     }
 });

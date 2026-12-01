@@ -19,7 +19,9 @@
   let goalFit = 'unsure';
   let effort = 'unknown';
   let mode = 'adaptive';
-  let consent = false;
+  let connection = { status: 'checking', providers: [] };
+  let connectionVersion = 0;
+  let activeModelRequest = null;
   let message = '';
   let result = null;
   let decisionState = null;
@@ -60,6 +62,8 @@
   }
 
   function invalidateDecision() {
+    activeModelRequest?.controller.abort();
+    activeModelRequest = null;
     decisionVersion++;
     result = null;
     decisionState = null;
@@ -287,7 +291,7 @@
     return data;
   }
 
-  async function evaluate(why) {
+  function evaluate(why) {
     if (takes.A && takes.B && takes.A.demo !== takes.B.demo) {
       notice('请用两段自己的录音或一对示例完成本轮。'); return;
     }
@@ -299,15 +303,58 @@
       rounds++;
       pairCounted = true;
     }
-    const version = ++decisionVersion;
+    invalidateDecision();
     decisionState = state();
-    const options = { trigger, mode, consent: consent && !usesDemo() };
-    result = coach.decide(decisionState, options);
+    result = coach.decide(decisionState, { trigger, mode });
     render();
-    if (options.consent && mode === 'adaptive') {
-      const next = await coach.decideWithAI(decisionState, options);
-      if (decisionVersion === version) { result = next; render(); }
+  }
+
+  // Each click grants consent for this one completed round and the named provider only.
+  async function askProvider(provider) {
+    if (!decisionState || activeModelRequest || mode !== 'adaptive' || usesDemo() ||
+        !connection.providers.includes(provider)) return;
+    const version = decisionVersion;
+    const controller = new AbortController();
+    activeModelRequest = { provider, controller };
+    render();
+    try {
+      const next = await coach.decideWithAI(decisionState, { trigger, mode, provider, consent: true, signal: controller.signal });
+      if (decisionVersion === version && !controller.signal.aborted) result = next;
+    } finally {
+      if (activeModelRequest?.controller === controller) {
+        activeModelRequest = null;
+        render();
+      }
     }
+  }
+
+  async function checkConnection() {
+    const version = ++connectionVersion;
+    const next = await coach.getAIConnection();
+    if (version !== connectionVersion) return;
+    connection = next;
+    // A handshake contains no practice data. Keep the focused recording controls intact.
+    for (const status of host.querySelectorAll('[data-coach-connection]')) status.textContent = connectionText();
+    if (result && !activeModelRequest) render();
+  }
+
+  function connectionText() {
+    const texts = {
+      checking: '正在检查在线教练入口…',
+      'signed-in': '已登录。完成练习后可请求站内模型，返回选卡后显示实际模型名。',
+      'local-api': '已连接本机教练入口。点选 Claude 将使用本机配置的 API，计入该凭证的用量。',
+      'sign-in-required': '登录 VFS Tracker 后可请求站内模型；也可以在自己的 Claude 对话中手动选卡。',
+      unconfigured: '本机教练入口尚未配置 API 凭证，可以使用本地规则或手动选卡。',
+      offline: '当前离线，可以继续录音并使用本地规则。',
+      standalone: '此独立预览使用本地规则。自动请求 Claude 需要已配置 API 的站内或本机教练入口。'
+    };
+    return texts[connection.status] || texts.standalone;
+  }
+
+  function connectionMessage() {
+    const p = element('p', 'muted', connectionText());
+    p.setAttribute('data-coach-connection', '');
+    return p;
   }
 
   function go(destination) {
@@ -457,6 +504,20 @@
       const options = { mode, trigger };
       const prompt = coach.makeManualPrompt(decisionState, options);
       if (prompt) {
+        panel.append(element('h3', '', '让模型选下一张卡'), connectionMessage());
+        if (connection.providers.length) {
+          panel.append(element('p', 'muted', '每次点选仅向所选服务发送本轮练习卡、自评、回合数和已确认的基频差。录音留在设备上。'));
+          const online = element('div', 'control-row');
+          for (const provider of connection.providers) {
+            const name = provider === 'anthropic' ? 'Claude' : 'Gemini';
+            const asking = activeModelRequest?.provider === provider;
+            const ask = button(asking ? '正在等待 ' + name + '…' : '同意将本轮摘要发给 ' + name + ' 选卡',
+              () => askProvider(provider), provider === 'anthropic' ? 'primary' : 'secondary');
+            ask.disabled = Boolean(activeModelRequest);
+            online.append(ask);
+          }
+          panel.append(online);
+        }
         const details = element('details');
         const output = element('textarea');
         output.value = prompt;
@@ -464,14 +525,24 @@
         output.setAttribute('aria-label', '本轮摘要');
         const input = element('textarea');
         input.placeholder = '粘贴返回的 JSON';
-        details.append(element('summary', '', '用当前 ChatGPT 试教练'), output,
+        const openClaude = element('a', '', '打开 Claude 对话');
+        openClaude.href = 'https://claude.ai/new';
+        openClaude.target = '_blank';
+        openClaude.rel = 'noopener noreferrer';
+        details.append(element('summary', '', '用自己的 Claude 或 ChatGPT 手动选卡'),
+          element('p', 'muted', '复制后自行粘贴到已有对话，再将模型返回的 JSON 粘回来。打开链接只会打开空白对话。'), output,
           button('复制本轮摘要', async () => {
             try { await navigator.clipboard.writeText(prompt); } catch { output.select(); }
-          }), input,
+          }), openClaude, input,
           button('采用教练选择', () => {
             const accepted = coach.applyManualDecision(decisionState, input.value, options);
-            if (accepted) { decisionVersion++; result = accepted; render(); }
-            else notice('请选择本轮提供的动作。');
+            if (accepted) {
+              activeModelRequest?.controller.abort();
+              activeModelRequest = null;
+              decisionVersion++;
+              result = accepted;
+              render();
+            } else notice('请选择本轮提供的动作。');
           }));
         panel.append(details);
       }
@@ -562,7 +633,7 @@
           } else effort = v;
         }),
       field('教练方式', [['adaptive', '自适应'], ['fixed', '固定顺序']], mode, v => { mode = v; }),
-      field('站内在线教练', [['no', '仅设备内'], ['yes', '同意发送本轮摘要']], consent ? 'yes' : 'no', v => { consent = v === 'yes'; }),
+      connectionMessage(),
       button('完成本轮，给我反馈', () => evaluate('round-complete'), 'primary'),
       button('没找到感觉', () => evaluate('stuck')));
     host.append(observations);
@@ -574,5 +645,8 @@
     reference = null;
     if (context && context.state !== 'closed') context.close().catch(() => {});
   });
+  window.addEventListener('online', checkConnection);
+  window.addEventListener('offline', checkConnection);
   render();
+  checkConnection();
 })();

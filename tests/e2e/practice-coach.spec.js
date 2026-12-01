@@ -41,9 +41,7 @@ function makeWav(pitch) {
   return { name: 'take.wav', mimeType: 'audio/wav', buffer: bytes };
 }
 
-test('manually selected imports retain their reference and accept only an eligible model choice', async ({ page }) => {
-  await page.goto('/practice-coach');
-  const lab = page.frameLocator('iframe[title="普通话练声室"]');
+async function completeImportedRound(lab) {
   const slots = lab.locator('.take-card');
   for (const [i, hz] of [[0, 180], [1, 195]]) {
     const slot = slots.nth(i);
@@ -60,11 +58,52 @@ test('manually selected imports retain their reference and accept only an eligib
   await lab.getByLabel('与想要的声音相比').selectOption('closer');
   await lab.getByLabel('这次费力吗？').selectOption('easy');
   await lab.getByRole('button', { name: '完成本轮，给我反馈' }).click();
-  await lab.getByText('用当前 ChatGPT 试教练', { exact: true }).click();
+}
+
+test('manually selected imports retain their reference and accept only an eligible model choice', async ({ page }) => {
+  await page.goto('/practice-coach');
+  const lab = page.frameLocator('iframe[title="普通话练声室"]');
+  await completeImportedRound(lab);
+  await lab.getByText('用自己的 Claude 或 ChatGPT 手动选卡', { exact: true }).click();
   await lab.getByPlaceholder('粘贴返回的 JSON').fill('{"action":"transfer","cardId":"transfer-read"}');
   await lab.getByRole('button', { name: '采用教练选择' }).click();
   await expect(lab.getByText('手动导入选卡', { exact: true })).toBeVisible();
   await lab.getByRole('button', { name: '开始这项练习' }).click();
   await expect(lab.getByRole('button', { name: '播放参照录音' })).toBeVisible();
   await expect(lab.getByText('把地址发给我吧', { exact: true })).toBeVisible();
+});
+
+test('online Claude sends one consented summary to the host and names only the responding provider', async ({ page }) => {
+  // Isolate model responses. The real iframe, recording workflow and host-message checks still run.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    window.practiceRequests = [];
+    window.addEventListener('message', event => {
+      if (event.origin !== location.origin || event.source !== document.querySelector('iframe')?.contentWindow) return;
+      const { type, requestId, payload } = event.data || {};
+      if (type !== 'vfs:coach:hello' && type !== 'vfs:coach:request') return;
+      event.stopImmediatePropagation();
+      const target = event.source;
+      if (type === 'vfs:coach:hello') {
+        target.postMessage({ type: 'vfs:coach:ready', requestId, available: true, status: 'local-api',
+          providers: ['anthropic'] }, location.origin);
+        return;
+      }
+      window.practiceRequests.push(payload);
+      target.postMessage({ type: 'vfs:coach:response', requestId, provider: 'anthropic',
+        model: 'claude-test-model', decision: { action: 'transfer', cardId: 'transfer-read' } }, location.origin);
+    });
+  });
+  await page.goto('/practice-coach');
+  const lab = page.frameLocator('iframe[title="普通话练声室"]');
+  await completeImportedRound(lab);
+  expect(await page.evaluate(() => window.practiceRequests)).toEqual([]);
+  await lab.getByRole('button', { name: '同意将本轮摘要发给 Claude 选卡' }).click();
+  await expect(lab.getByText('Claude 在线选卡 · claude-test-model', { exact: true })).toBeVisible();
+  const requests = await page.evaluate(() => window.practiceRequests);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ mode: 'practice_coach', provider: 'anthropic', trigger: 'round-complete' });
+  expect(Object.keys(requests[0]).sort()).toEqual(['eligibleChoices', 'mode', 'provider', 'summary', 'trigger']);
+  await lab.getByRole('button', { name: '开始这项练习' }).click();
+  expect(await page.evaluate(() => window.practiceRequests.length)).toBe(1);
 });

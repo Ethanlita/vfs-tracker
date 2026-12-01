@@ -1,0 +1,73 @@
+name: Live practice coach
+on:
+  push:
+    branches: [prototype/mandarin-practice-coach]
+    paths: ['.github/workflows/practice-coach-live.yml', 'scripts/practice-coach-live.mjs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.repository == 'Ethanlita/vfs-tracker' && (github.ref == 'refs/heads/prototype/mandarin-practice-coach' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Try the two synthetic rounds with Claude
+        id: claude
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [[ -z "$ANTHROPIC_API_KEY" ]]; then
+            echo 'Anthropic credential is unavailable to this run.'
+          elif node scripts/practice-coach-live.mjs anthropic; then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Claude did not complete both rounds.'
+          fi
+      - name: Install the server dependencies for the Google adapter
+        if: steps.claude.outputs.verified != 'true'
+        run: npm ci --prefix lambda-functions/gemini-proxy --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Verify with Gemini if Claude did not complete both rounds
+        if: steps.claude.outputs.verified != 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY }}
+        run: |
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo 'Google credential is unavailable to this run.'
+            exit 1
+          fi
+          node scripts/practice-coach-live.mjs gemini
+
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the local preview
+        run: node --test scripts/practice-claude.test.mjs
+      - name: Package the local practice studio
+        uses: actions/upload-artifact@v4
+        with:
+          name: VFS-Claude-Practice
+          if-no-files-found: error
+          path: |
+            docs/practice-claude.md
+            scripts/start-practice-claude.cmd
+            scripts/practice-claude.mjs
+            lambda-functions/gemini-proxy/anthropicCoach.mjs
+            lambda-functions/gemini-proxy/practiceCoach.mjs
+            public/practice-lab/index.html
+            public/practice-lab/style.css
+            public/practice-lab/pitch.js
+            public/practice-lab/coach.js
+            public/practice-lab/app.js

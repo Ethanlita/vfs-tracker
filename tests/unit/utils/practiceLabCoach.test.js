@@ -19,11 +19,11 @@ describe('普通话练习教练选卡', () => {
       expect(payload.eligibleChoices).toContainEqual(direct);
       expect(payload.eligibleChoices).toContainEqual({ action: 'redo', cardId: 'anchor-ab' });
       expect(payload.eligibleChoices).toContainEqual({ action: 'switch', cardId: 'word-contrast' });
-      return { success: true, decision: direct };
+      return { success: true, provider: 'anthropic', model: 'claude-test-model', decision: direct };
     });
-    const result = await coach.decideWithAI(ready, { ...round, consent: true, requestDecision: model });
+    const result = await coach.decideWithAI(ready, { ...round, consent: true, provider: 'anthropic', requestDecision: model });
     expect(model).toHaveBeenCalledTimes(1);
-    expect(result).toMatchObject({ ...direct, source: 'ai', sample: '把地址发给我吧' });
+    expect(result).toMatchObject({ ...direct, provider: 'anthropic', model: 'claude-test-model', source: 'ai', sample: '把地址发给我吧' });
   });
 
   it.each(['anchor-ab', 'word-contrast', 'phrase-focus'])('允许本地规则和手动导入从 %s 直接迁移', (cardId) => {
@@ -57,5 +57,21 @@ describe('普通话练习教练选卡', () => {
       expect.objectContaining({ action: 'redo', cardId: 'word-contrast' })
     ]));
     expect(coach.applyManualDecision(state, JSON.stringify(direct), options)).toBeNull();
+  });
+
+  it('requires consent and an exact provider match before reporting a Claude card', async () => {
+    const mock = vi.fn(async () => ({ provider: 'gemini', model: 'gemini-test', decision: direct }));
+    const options = { ...round, provider: 'anthropic', requestDecision: mock };
+    expect((await coach.decideWithAI(ready, options)).source).toBe('rules');
+    expect(mock).not.toHaveBeenCalled();
+    const mismatch = await coach.decideWithAI(ready, { ...options, consent: true });
+    expect(mismatch).toMatchObject({ source: 'rules', status: 'invalid' });
+    expect(mock.mock.calls[0][0].provider).toBe('anthropic');
+    const error = await coach.decideWithAI(ready, {
+      ...options, consent: true, requestDecision: () => ({ error: 'provider_unconfigured' })
+    });
+    expect(error.statusLabel).toContain('还没有配置 Claude');
+    expect(error.source).toBe('rules');
+    expect(coach.applyManualDecision(ready, JSON.stringify(direct), round).source).toBe('manual');
   });
 });

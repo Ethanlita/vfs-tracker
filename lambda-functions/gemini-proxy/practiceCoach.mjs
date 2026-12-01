@@ -1,4 +1,6 @@
 /** @file 练习教练动作白名单、状态校验和模型调用边界。此模块不依赖云服务，可离线测试。 */
+import { CoachProviderError, validModelId } from './anthropicCoach.mjs';
+
 const CARDS = Object.freeze({
     'anchor-ab': 'Compare two takes of the original Mandarin sentence 我把地图递给你, with a focus on 递.',
     'word-contrast': 'At a comfortable effort, move from a light hum to 咪, then into 递给你.',
@@ -47,7 +49,12 @@ function validEvidence(value) {
 
 /** 校验完整输入；只允许有限枚举、0–99 整数和无重复候选对。 */
 function validRequest(body) {
-    if (!hasKeys(body, ['mode', 'trigger', 'summary', 'eligibleChoices']) || body.mode !== 'practice_coach'
+    const fields = ['mode', 'trigger', 'summary', 'eligibleChoices'];
+    if (body && Object.hasOwn(body, 'provider')) {
+        if (!['anthropic', 'gemini'].includes(body.provider)) return false;
+        fields.push('provider');
+    }
+    if (!hasKeys(body, fields) || body.mode !== 'practice_coach'
         || !['stuck', 'round-complete'].includes(body.trigger)) return false;
     const { summary, eligibleChoices } = body;
     const withEvidence = summary != null && Object.hasOwn(summary, 'evidence');
@@ -88,7 +95,7 @@ function failure(status, error) {
  * @param {object} services 配额、文本生成及不含内容的诊断回调。
  * @returns {Promise<object>} HTTP 状态及已校验的结构化结果。
  */
-export async function runCoach(body, userId, { reserve, generate, onFailure = () => {} }) {
+export async function runCoach(body, userId, { prepare, reserve, generate, onFailure = () => {} }) {
     if (!userId) return failure(401, 'authentication_required');
     if (!validRequest(body)) return failure(400, 'invalid_coach_request');
     const { summary, eligibleChoices } = body;
@@ -98,19 +105,32 @@ export async function runCoach(body, userId, { reserve, generate, onFailure = ()
     }
     // 唯一的可用动作交回本地，不将规则结果标成模型决策。
     if (eligibleChoices.length === 1) return failure(422, 'local_guidance_required');
+    if (prepare) {
+        try {
+            await prepare();
+        } catch (error) {
+            onFailure('configuration');
+            return error instanceof CoachProviderError ? failure(error.status, error.code) : failure(502, 'provider_unavailable');
+        }
+    }
     try {
         if (!await reserve(userId)) return failure(429, 'coach_quota_reached');
     } catch {
         onFailure('quota');
         return failure(503, 'coach_unavailable');
     }
-    let raw;
+    let generated;
     try {
-        raw = await generate(coachPrompt(body));
-    } catch {
+        generated = await generate(coachPrompt(body));
+    } catch (error) {
         onFailure('model');
-        return failure(503, 'coach_unavailable');
+        return error instanceof CoachProviderError ? failure(error.status, error.code) : failure(502, 'provider_unavailable');
     }
+    if (generated?.provider !== (body.provider ?? 'gemini') || !validModelId(generated?.model)) {
+        onFailure('provider');
+        return failure(502, 'provider_unavailable');
+    }
+    const { text: raw, provider, model } = generated;
     let choice;
     try {
         if (typeof raw === 'string' && raw.length <= 512) choice = JSON.parse(raw);
@@ -123,7 +143,7 @@ export async function runCoach(body, userId, { reserve, generate, onFailure = ()
         onFailure('decision');
         return failure(422, 'invalid_coach_decision');
     }
-    return { status: 200, body: { success: true, decision: { action: matched.action, cardId: matched.cardId } } };
+    return { status: 200, body: { success: true, provider, model, decision: { action: matched.action, cardId: matched.cardId } } };
 }
 
 /**

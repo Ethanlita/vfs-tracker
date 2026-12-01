@@ -150,13 +150,6 @@ export const handler = async (event, context = {}) => {
         return createResponse(200, {});
     }
 
-    // 1. Get API Key from environment variables
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-        logger.error('configuration_missing', { variable: 'GEMINI_API_KEY' });
-        return createResponse(500, { success: false, error: 'Server configuration error.' });
-    }
-
     // 2. Parse and validate the prompt from the request body
     let body;
     try {
@@ -182,8 +175,14 @@ export const handler = async (event, context = {}) => {
         return createResponse(401, { success: false, error: 'Unable to identify user.' });
     }
     if (body.mode === 'practice_coach') {
-        const result = await practiceCoachResponse(body, userId, apiKey, logger);
+        const result = await practiceCoachResponse(body, userId, logger);
         return createResponse(result.status, result.body);
+    }
+    // 普通建议继续使用 Gemini 原有配置与处理流程。
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+        logger.error('configuration_missing', { variable: 'GEMINI_API_KEY' });
+        return createResponse(500, { success: false, error: 'Server configuration error.' });
     }
     const userHash = fingerprintIdentifier(userId);
 

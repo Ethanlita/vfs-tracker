@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { requestPracticeCoach } from '../api.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useDocumentMeta } from '../hooks/useDocumentMeta';
-import { practiceCoachPayload } from '../utils/practiceCoachBridge.js';
+import { practiceCoachError, practiceCoachPayload, practiceCoachReply } from '../utils/practiceCoachBridge.js';
 
 export default function PracticeLab() {
   const frame = useRef(null);
@@ -24,24 +24,25 @@ export default function PracticeLab() {
         }
       };
       if (type === 'vfs:coach:hello') {
-        reply({ type: 'vfs:coach:ready', available: Boolean(owner) && navigator.onLine });
+        const status = !navigator.onLine ? 'offline' : owner ? 'signed-in' : 'sign-in-required';
+        reply({ type: 'vfs:coach:ready', available: status === 'signed-in', status,
+          providers: status === 'signed-in' ? ['anthropic', 'gemini'] : [] });
         return;
       }
       if (type !== 'vfs:coach:request') return;
       const safe = practiceCoachPayload(payload);
       if (!active || pending || !owner || !navigator.onLine || !safe) {
-        reply({ type: 'vfs:coach:response', error: 'unavailable' });
+        reply({ type: 'vfs:coach:response', error: !owner ? 'sign-in-required' : 'unavailable' });
         return;
       }
+      // A cached recorder from the preceding version requested the Gemini coach.
+      if (!safe.provider) safe.provider = 'gemini';
       pending = true;
       try {
         const result = await requestPracticeCoach(safe, owner);
-        const choice = result?.success && safe.eligibleChoices.find(pair =>
-          pair.action === result.decision?.action && pair.cardId === result.decision?.cardId);
-        reply(choice ? { type: 'vfs:coach:response', decision: choice } :
-          { type: 'vfs:coach:response', error: 'unavailable' });
-      } catch {
-        reply({ type: 'vfs:coach:response', error: 'unavailable' });
+        reply({ type: 'vfs:coach:response', ...practiceCoachReply(result, safe) });
+      } catch (error) {
+        reply({ type: 'vfs:coach:response', error: practiceCoachError(error) });
       } finally {
         pending = false;
       }

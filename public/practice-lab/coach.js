@@ -191,8 +191,8 @@
     return p && p.modelChoices.length > 1 && p.mode !== 'fixed' && !paused(p.summary) && p.summary.quality !== 'insufficient'
       && p.summary.intent === 'continue';
   }
-  function modelPayload(p) {
-    return { mode: 'practice_coach', trigger: p.trigger, summary: p.summary,
+  function modelPayload(p, provider) {
+    return { mode: 'practice_coach', provider, trigger: p.trigger, summary: p.summary,
       eligibleChoices: p.modelChoices.map(function (c) { return choice(c.action, c.cardId); }) };
   }
   function approved(p, value) {
@@ -228,11 +228,7 @@
         const data = event.data;
         if (event.origin !== origin || event.source !== win.parent || !data ||
             data.type !== MESSAGE + responseType || data.requestId !== requestId) return;
-        if (data.error) {
-          finish(reject, new Error('unavailable'));
-        } else {
-          finish(resolve, data);
-        }
+        finish(resolve, data);
       }
       if (signal && signal.aborted) {
         reject(new Error('cancelled'));
@@ -251,34 +247,74 @@
     });
   }
 
-  async function isAIAvailable(options) {
+  const providerNames = { anthropic: 'Claude', gemini: 'Gemini' };
+  const connectionStates = ['signed-in', 'local-api', 'unconfigured', 'sign-in-required', 'offline'];
+
+  async function getAIConnection(options) {
     try {
-      const reply = await hostMessage('hello', 'ready', null, options && options.signal, 1600);
-      return reply.available === true;
+      const reply = await hostMessage('hello', 'ready', null, options && options.signal, 2000);
+      if (!connectionStates.includes(reply.status)) return { status: 'standalone', providers: [] };
+      const providers = reply.available === true && Array.isArray(reply.providers)
+        ? ['anthropic', 'gemini'].filter(id => reply.providers.includes(id)) : [];
+      return { status: reply.status, providers };
     } catch {
-      return false;
+      return { status: 'standalone', providers: [] };
     }
+  }
+
+  async function isAIAvailable(options) {
+    const capability = await getAIConnection(options);
+    return capability.providers.length > 0;
+  }
+
+  function remoteFailure(code, name) {
+    const explanations = {
+      provider_unconfigured: '当前主机还没有配置 ' + name + ' 的 API 凭证。',
+      provider_authentication_failed: name + ' 未接受主机的 API 凭证。',
+      provider_access_denied: '主机凭证无权使用所选的 ' + name + ' 模型。',
+      provider_rate_limited: name + ' 暂时达到请求限额。',
+      rate_limited: '练习教练本期请求已达上限。',
+      coach_quota_reached: '练习教练本期请求已达上限。',
+      'sign-in-required': '请先登录 VFS Tracker，再使用站内在线教练。',
+      provider_mismatch: '服务端未确认由所选模型完成选卡。',
+      invalid_coach_decision: name + ' 返回的选择不在本轮候选中。',
+      local_guidance_required: '这一轮适合直接使用本地练法。',
+      timeout: '等待 ' + name + ' 超时。'
+    };
+    const explanation = typeof code === 'string' && Object.hasOwn(explanations, code) ? explanations[code] : name + ' 暂时不可用。';
+    return explanation + '本轮显示本地规则。';
   }
 
   async function decideWithAI(state, options) {
     const p = plan(state, options);
     if (!p) return null;
-    const fallback = function (status) {
-      return makeResult(p, p.primary, p.mode === 'fixed' ? 'fixed' : 'rules', status);
+    // The previous authenticated client requested Gemini without specifying a provider.
+    const provider = options.provider === undefined ? 'gemini' : options.provider;
+    const name = typeof provider === 'string' && Object.hasOwn(providerNames, provider) ? providerNames[provider] : null;
+    const fallback = function (status, code) {
+      const local = makeResult(p, p.primary, p.mode === 'fixed' ? 'fixed' : 'rules', status);
+      if (code) local.statusLabel = remoteFailure(code, name || '在线模型');
+      return local;
     };
-    if (!mayAsk(p) || options.consent !== true) return fallback('local');
+    if (!mayAsk(p) || options.consent !== true || !name) return fallback('local');
     if (options.signal && options.signal.aborted) return fallback('cancelled');
-    const payload = modelPayload(p);
+    const payload = modelPayload(p, provider);
     try {
       const reply = typeof options.requestDecision === 'function'
         ? await options.requestDecision(payload, options.signal)
-        : await hostMessage('request', 'response', payload, options.signal, 12000);
+        : await hostMessage('request', 'response', payload, options.signal, 35000);
       if (options.signal && options.signal.aborted) return fallback('cancelled');
-      if (!reply || reply.error || reply.success === false) return fallback('unavailable');
-      const selected = approved(p, reply.decision || reply);
-      return selected ? makeResult(p, selected, 'ai') : fallback('invalid');
+      if (!reply || reply.error || reply.success === false) return fallback('unavailable', reply?.error || 'unavailable');
+      if (reply.provider !== provider || typeof reply.model !== 'string' ||
+          !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(reply.model)) {
+        return fallback('invalid', 'provider_mismatch');
+      }
+      const selected = approved(p, reply.decision);
+      if (!selected) return fallback('invalid', 'invalid_coach_decision');
+      return { ...makeResult(p, selected, 'ai'), provider, model: reply.model,
+        sourceLabel: name + ' 在线选卡 · ' + reply.model };
     } catch (error) {
-      return fallback(error && error.message === 'cancelled' ? 'cancelled' : 'unavailable');
+      return error?.message === 'cancelled' ? fallback('cancelled') : fallback('unavailable', error?.message || 'unavailable');
     }
   }
 
@@ -310,6 +346,6 @@
 
   win.VFSCoach = Object.freeze({
     initialCardId: 'anchor-ab', getCards, getAvailableActions, decide, decideWithAI,
-    isAIAvailable, makeManualPrompt, applyManualDecision
+    getAIConnection, isAIAvailable, makeManualPrompt, applyManualDecision
   });
 })(window);
