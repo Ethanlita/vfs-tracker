@@ -73,6 +73,7 @@
 | Attribute | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `appUsed` | `String` | No | 使用的测音应用或练习应用 |
+| `f0Measurement` | `Object` | No | 私有的基频测量来源及快测覆盖率。字段、单位和在线报告 2.1 的缺测语义见[基频测量口径](data_structures.md#f0-measurement-provenance--基频测量口径)。 |
 | `customSoundDetail` | `String` | No | 当 sound 字段包含"其他"选项时，用户填写的具体声音状态详情 |
 | `customVoicingDetail` | `String` | No | 当 voicing 字段包含"其他"选项时，用户填写的具体发声方式详情 |
 | `formants` | `Object` | No | 共振峰数据 |

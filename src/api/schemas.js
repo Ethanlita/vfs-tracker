@@ -177,58 +177,138 @@ export const eventStatusEnum = Joi.string()
 
 // ==================== Event Details Schemas ====================
 
+// 旧记录可缺字段；新版保留 null，使未取得的测量与真实数值 0 可区分。
+const nullableNumber = Joi.number().allow(null);
+const frameCount = Joi.number().integer().min(0);
+const fraction = Joi.number().min(0).max(1);
+
 /**
  * 共振峰对象 Schema
  */
 const formantsSchema = Joi.object({
-  f1: Joi.number().optional().description('第一共振峰 (Hz)'),
-  f2: Joi.number().optional().description('第二共振峰 (Hz)'),
-  f3: Joi.number().optional().description('第三共振峰 (Hz)'),
+  f1: nullableNumber.description('第一共振峰 (Hz)'),
+  f2: nullableNumber.description('第二共振峰 (Hz)'),
+  f3: nullableNumber.description('第三共振峰 (Hz)'),
 }).optional();
 
 /**
  * 音域对象 Schema
  */
 const pitchSchema = Joi.object({
-  min: Joi.number().optional().description('最低音 (Hz)'),
-  max: Joi.number().optional().description('最高音 (Hz)'),
+  min: nullableNumber.description('最低音 (Hz)'),
+  max: nullableNumber.description('最高音 (Hz)'),
 }).optional();
 
-/**
- * full_metrics 中的共振峰详细数据 Schema
- */
+/** 私有事件中的 F0 比较依据。新快测的覆盖率相对于有信号时长。 */
+const f0MeasurementSchema = Joi.object({
+  task: Joi.string().valid('quick', 'spontaneous').required(),
+  material: Joi.string().trim().min(1).required(),
+  algorithmVersion: Joi.string().trim().min(1).required(),
+  statistic: Joi.string().valid('mean').required(),
+  elapsedSeconds: Joi.number().min(0),
+  activeSeconds: Joi.number().min(0),
+  voicedSeconds: Joi.number().min(0),
+  unobservedSeconds: Joi.number().min(0),
+  speechSeconds: Joi.number().min(0),
+  speechAnalyzedSeconds: Joi.number().min(0),
+  speechDetector: Joi.string().trim().min(1),
+  coverage: Joi.number().min(0).max(1),
+  coverageBasis: Joi.string().valid('signal-active'),
+  reliable: Joi.boolean().valid(true),
+}).optional();
+
+const f0Fields = {
+  f0_mean: nullableNumber,
+  f0_sd: nullableNumber,
+  f0_stats: Joi.object({
+    median: nullableNumber,
+    p05: nullableNumber,
+    p10: nullableNumber,
+    p90: nullableNumber,
+    p95: nullableNumber,
+  }).allow(null),
+  eligible_frame_count: frameCount,
+  voiced_frame_count: frameCount,
+  voiced_ratio: fraction.allow(null),
+};
+const measurementFields = {
+  measurement_version: Joi.string(),
+  reproducibility: Joi.object({
+    all_frames_csv: Joi.string().allow(null),
+    run_config_json: Joi.string().allow(null),
+    csv_fields: Joi.array().items(Joi.string()),
+  }),
+  spl_reference: Joi.string().valid('recorded_background', 'uncalibrated'),
+};
+
+/** 共振峰测量值及分析失败或帧覆盖不足时的说明。 */
 const formantDetailSchema = Joi.object({
-  F1: Joi.number().optional(),
-  F2: Joi.number().optional(),
-  F3: Joi.number().optional(),
-  B1: Joi.number().optional(),
-  B2: Joi.number().optional(),
-  B3: Joi.number().optional(),
+  coverage: Joi.object({ F1: fraction, F2: fraction, F3: fraction }),
+  valid_frames: Joi.object({ F1: frameCount, F2: frameCount, F3: frameCount }),
+  f0_median: nullableNumber,
+  F3_available: Joi.boolean(),
+  F1: nullableNumber,
+  F2: nullableNumber,
+  F3: nullableNumber,
+  B1: nullableNumber,
+  B2: nullableNumber,
+  B3: nullableNumber,
   F1_available: Joi.boolean().optional(),
   F2_available: Joi.boolean().optional(),
-  best_segment_time: Joi.number().optional(),
-  f0_mean: Joi.number().optional(),
+  best_segment_time: nullableNumber,
+  f0_mean: nullableNumber,
   is_high_pitch: Joi.boolean().optional(),
   reason: Joi.string().allow('').optional(),
-  source_file: Joi.string().optional(),
-  spl_dbA_est: Joi.number().optional(),
+  source_file: Joi.string().allow(null),
+  spl_dbA_est: nullableNumber,
   error_details: Joi.string().allow('').optional(),
 }).optional();
 
-/**
- * 语音测试统计数据 Schema
- */
+/** 朗读和自发语音的统计口径一致，分别保留各自的有效帧和分位数。 */
 const speechStatsSchema = Joi.object({
+  ...f0Fields,
   duration_s: Joi.number().optional(),
-  f0_mean: Joi.number().optional(),
-  f0_sd: Joi.number().optional(),
-  f0_stats: Joi.object({
-    median: Joi.number().optional(),
-    p10: Joi.number().optional(),
-    p90: Joi.number().optional(),
-  }).optional(),
   pause_count: Joi.number().optional(),
-  voiced_ratio: Joi.number().min(0).max(1).optional(),
+  error: Joi.string(),
+}).optional();
+
+/** 持续元音既记录连续时长，也记录实际用于周期扰动分析的片段。 */
+const sustainedMeasurementFields = {
+  ...f0Fields,
+  total_voiced_s: nullableNumber,
+  source_file: Joi.string().allow(null),
+  spl_db: nullableNumber,
+  hnr_db: nullableNumber,
+  jitter_local_percent: nullableNumber,
+  shimmer_local_percent: nullableNumber,
+  mpt_s: nullableNumber,
+  spl_dbA_est: nullableNumber,
+  quality: Joi.object({
+    start_s: nullableNumber,
+    end_s: nullableNumber,
+    period_count: frameCount,
+    missing_reasons: Joi.object().pattern(Joi.string(), Joi.string()),
+  }),
+  error: Joi.string(),
+};
+
+/** 滑音声域的有效音高和可选的相对声级包络；无参考时保留空分箱。 */
+const vrpMetricsSchema = Joi.object({
+  f0_min: Joi.number().optional(),
+  f0_max: Joi.number().optional(),
+  spl_min: nullableNumber,
+  spl_max: nullableNumber,
+  envelope_kind: Joi.string(),
+  interpretation: Joi.string(),
+  error: Joi.string().allow('').optional(),
+  bins: Joi.array().items(Joi.object({
+    f0_center_hz: Joi.number().optional(),
+    semi: Joi.number().optional(),
+    spl_min: Joi.number().optional(),
+    spl_max: Joi.number().optional(),
+    spl_mean: Joi.number().optional(),
+    count: Joi.number().optional(),
+  })).optional(),
 }).optional();
 
 /**
@@ -236,12 +316,13 @@ const speechStatsSchema = Joi.object({
  */
 const selfTestDetailsSchema = Joi.object({
   // 顶层简化指标
-  fundamentalFrequency: Joi.number().optional().description('平均基频 (Hz)'),
+  f0Measurement: f0MeasurementSchema,
+  fundamentalFrequency: nullableNumber.description('平均基频 (Hz)'),
   pitch: pitchSchema,
   formants: formantsSchema,
-  hnr: Joi.number().optional().description('谐噪比 (dB)'),
-  jitter: Joi.number().optional().description('基频抖动 (%)'),
-  shimmer: Joi.number().optional().description('振幅抖动 (%)'),
+  hnr: nullableNumber.description('谐噪比 (dB)'),
+  jitter: nullableNumber.description('基频抖动 (%)'),
+  shimmer: nullableNumber.description('振幅抖动 (%)'),
   notes: Joi.string().allow('').optional().description('用户备注'),
   appUsed: Joi.string().optional().description('使用的应用'),
   
@@ -259,8 +340,12 @@ const selfTestDetailsSchema = Joi.object({
   
   // full_metrics - 非常复杂的嵌套结构
   full_metrics: Joi.object({
+    ...measurementFields,
     formants_high: formantDetailSchema,
     formants_low: formantDetailSchema,
+    formants_soft: formantDetailSchema,
+    formants_loud: formantDetailSchema,
+    formants_sustained: formantDetailSchema,
     
     // questionnaires
     questionnaires: Joi.object({
@@ -282,13 +367,7 @@ const selfTestDetailsSchema = Joi.object({
     
     // sustained
     sustained: Joi.object({
-      f0_mean: Joi.number().optional(),
-      f0_sd: Joi.number().optional(),
-      hnr_db: Joi.number().optional(),
-      jitter_local_percent: Joi.number().optional(),
-      shimmer_local_percent: Joi.number().optional(),
-      mpt_s: Joi.number().optional(),
-      spl_dbA_est: Joi.number().optional(),
+      ...sustainedMeasurementFields,
       formant_analysis_failed: Joi.boolean().optional(),
       formant_analysis_reason_high: Joi.string().allow('').optional(),
       formant_analysis_reason_low: Joi.string().allow('').optional(),
@@ -298,22 +377,7 @@ const selfTestDetailsSchema = Joi.object({
       formants_sustained: formantDetailSchema,
     }).optional(),
     
-    // vrp (Voice Range Profile)
-    vrp: Joi.object({
-      f0_min: Joi.number().optional(),
-      f0_max: Joi.number().optional(),
-      spl_min: Joi.number().optional(),
-      spl_max: Joi.number().optional(),
-      error: Joi.string().allow('').optional(),
-      bins: Joi.array().items(Joi.object({
-        f0_center_hz: Joi.number().optional(),
-        semi: Joi.number().optional(),
-        spl_min: Joi.number().optional(),
-        spl_max: Joi.number().optional(),
-        spl_mean: Joi.number().optional(),
-        count: Joi.number().optional(),
-      })).optional(),
-    }).optional(),
+    vrp: vrpMetricsSchema,
   }).optional().unknown(true), // 允许未知字段以向后兼容
 }).unknown(true); // 允许未知字段
 
@@ -397,11 +461,14 @@ const feelingLogDetailsSchema = Joi.object({
 
 // ==================== Event Base Schema ====================
 
+// 鉴权 Lambda 接受 Cognito 用户池的 UUID sub，旧事件也可使用带区域前缀的标识。
+const privateOwnerId = Joi.alternatives().try(userId, Joi.string().uuid());
+
 /**
  * 事件基础 Schema（不含 details）
  */
 const eventBaseSchema = Joi.object({
-  userId: userId.required(),
+  userId: privateOwnerId.required(),
   eventId: eventId.required(),
   type: eventTypeEnum.required(),
   date: eventDateString.required(),
@@ -425,6 +492,9 @@ export const eventSchemaPrivate = eventBaseSchema.keys({
   attachments: Joi.array().items(attachmentSchema).optional(),
 }).description('私有事件对象（包含 attachments）');
 
+// 三种公共投影均省略原始指标及测量元数据。
+const privateAnalysisFields = { f0Measurement: Joi.forbidden(), full_metrics: Joi.forbidden() };
+
 /**
  * 公共事件 Schema（不含 attachments、status、updatedAt，增加 userName）
  * 公共 API 返回的事件字段较少，适用于社区展示
@@ -441,12 +511,12 @@ export const eventSchemaPublic = Joi.object({
   
   // details 根据 type 动态验证
   details: Joi.alternatives().conditional('type', [
-    { is: 'self_test', then: selfTestDetailsSchema },
-    { is: 'hospital_test', then: hospitalTestDetailsSchema },
-    { is: 'voice_training', then: voiceTrainingDetailsSchema },
-    { is: 'self_practice', then: selfPracticeDetailsSchema },
-    { is: 'surgery', then: surgeryDetailsSchema },
-    { is: 'feeling_log', then: feelingLogDetailsSchema },
+    { is: 'self_test', then: selfTestDetailsSchema.keys(privateAnalysisFields) },
+    { is: 'hospital_test', then: hospitalTestDetailsSchema.keys(privateAnalysisFields) },
+    { is: 'voice_training', then: voiceTrainingDetailsSchema.keys(privateAnalysisFields) },
+    { is: 'self_practice', then: selfPracticeDetailsSchema.keys(privateAnalysisFields) },
+    { is: 'surgery', then: surgeryDetailsSchema.keys(privateAnalysisFields) },
+    { is: 'feeling_log', then: feelingLogDetailsSchema.keys(privateAnalysisFields) },
   ]).required(),
   
   // 注意：公共事件不包含 status、updatedAt、attachments
@@ -468,14 +538,18 @@ const chartsSchema = Joi.object({
  * 测试指标 Schema（复用 full_metrics 结构）
  */
 const metricsSchema = Joi.object({
+  ...measurementFields,
   dsi: Joi.number().optional().description('声音障碍指数（预留）'),
   formants_high: formantDetailSchema,
   formants_low: formantDetailSchema,
+  formants_soft: formantDetailSchema,
+  formants_loud: formantDetailSchema,
+  formants_sustained: formantDetailSchema,
   questionnaires: Joi.object().optional().unknown(true),
   reading: speechStatsSchema,
   spontaneous: speechStatsSchema,
-  sustained: Joi.object().optional().unknown(true),
-  vrp: Joi.object().optional().unknown(true),
+  sustained: Joi.object(sustainedMeasurementFields).optional().unknown(true),
+  vrp: vrpMetricsSchema.unknown(true),
 }).optional().unknown(true);
 
 /**
@@ -483,7 +557,7 @@ const metricsSchema = Joi.object({
  */
 export const testSessionSchema = Joi.object({
   sessionId: sessionId.required(),
-  userId: userId.required(),
+  userId: privateOwnerId.required(),
   status: Joi.string()
     .valid('created', 'processing', 'done', 'failed')
     .required()
@@ -530,7 +604,7 @@ export const addEventRequestSchema = Joi.object({
   clientRequestId: Joi.string().pattern(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   type: eventTypeEnum.required(),
   date: isoDateString.required(),
-  details: Joi.object().required(),
+  details: Joi.object({ f0Measurement: f0MeasurementSchema }).unknown(true).required(),
   attachments: Joi.array().items(attachmentSchema).optional(),
 }).description('POST /events 请求体');
 
@@ -714,6 +788,7 @@ export const publicDashboardResponseSchema = Joi.array().items(Joi.object({
   userName: Joi.string().required(), type: Joi.string().required(),
   date: Joi.string().allow(null).required(),
   details: Joi.object({
+    ...privateAnalysisFields,
     fundamentalFrequency: Joi.number().positive(), doctor: Joi.string(),
     customDoctor: Joi.string(), surgeryMethod: Joi.string()
   }).required()
@@ -733,5 +808,5 @@ export const readingPassagesResponseSchema = Joi.array().min(1).items(readingPas
 export const publicEventDetailsResponseSchema = Joi.array().max(20).items(Joi.object({
   userId: Joi.string().required(), eventId: Joi.string().required(),
   type: Joi.string().required(), date: Joi.string().allow(null).required(),
-  details: Joi.object().required()
+  details: Joi.object(privateAnalysisFields).unknown(true).required()
 }));

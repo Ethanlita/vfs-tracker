@@ -73,7 +73,7 @@ def create_vrp_chart_v2(glide_rows: List[Dict], vrp_bins: List[Dict], anchors: D
             if np.any(m3):
                 fxm, mm = _safe_np([b.get('f0_center_hz') for b in vrp_bins])[m3], mean[m3]
                 order2 = np.argsort(fxm)
-                ax.plot(fxm[order2], mm[order2], color='#2563eb', linewidth=1.8, label='Bin mean SPL')
+                ax.plot(fxm[order2], mm[order2], color='#2563eb', linewidth=1.8, label='Bin mean relative level')
 
         # 3) Anchors: soft/loud
         for task_name, color in (('soft_a', '#16a34a'), ('loud_a', '#dc2626')):
@@ -90,7 +90,7 @@ def create_vrp_chart_v2(glide_rows: List[Dict], vrp_bins: List[Dict], anchors: D
 
         ax.set_title('VRP (Observed Envelope) with Soft/Loud Anchors')
         ax.set_xlabel('F0 (Hz)')
-        ax.set_ylabel('SPL (dB)')
+        ax.set_ylabel('Level relative to recorded background (dB)')
         ax.grid(True, linestyle='--', alpha=0.35)
         ax.xaxis.set_major_formatter(ScalarFormatter())
         ax.legend(loc='best', fontsize=8)
@@ -215,12 +215,12 @@ def create_formant_spl_expanded_chart_v2(stable_points: List[Dict], exploratory_
                         order = np.argsort(sx2)
                         ax.plot(sx2[order], sy2[order], color='#111827', linewidth=1.2, alpha=0.8, label='soft→loud segment')
 
-            ax.set_title(f'{label} vs SPL')
+            ax.set_title(f'{label} and relative level')
             ax.set_xlabel(f'{label} (Hz)')
             ax.grid(True, linestyle='--', alpha=0.35)
             ax.xaxis.set_major_formatter(ScalarFormatter())
 
-        axes[0].set_ylabel('SPL (dB)')
+        axes[0].set_ylabel('Level relative to recorded background (dB)')
 
         # 汇总所有子图的图例项并去重
         all_handles, all_labels = [], []

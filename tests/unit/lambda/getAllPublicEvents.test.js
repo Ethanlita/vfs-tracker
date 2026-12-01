@@ -69,10 +69,10 @@ describe('公共事件读取', () => {
 
   it('首屏移除文本、附件和 full_metrics，规范历史类型及空基频', async () => {
     const { handler } = setup(command => command.input.TableName ? { Items: [{ ...records[0], type: 'self-test',
-      attachments: ['private'], details: { full_metrics: 'large', notes: 'secret', fundamentalFrequency: null } }] } : users);
+      attachments: ['private'], details: { full_metrics: 'large', f0Measurement: { task: 'quick' }, notes: 'secret', fundamentalFrequency: null } }] } : users);
     const result = await handler(request);
     expect(JSON.parse(result.body)[0]).toMatchObject({ type: 'self_test', details: {} });
-    expect(result.body).not.toMatch(/full_metrics|secret|private|fundamentalFrequency/);
+    expect(result.body).not.toMatch(/full_metrics|f0Measurement|secret|private|fundamentalFrequency/);
   });
 
   it('兼容旧 all-events 路由的完整数组与日期排序', async () => {
@@ -133,12 +133,12 @@ describe('公共事件读取', () => {
 
   it('明细只返回仍 approved 的当前用户记录，按请求顺序返回且不缓存', async () => {
     const { handler, send } = setup(() => ({ Responses: { VoiceFemEvents: [records[2],
-      { ...records[1], status: 'pending' }, { ...records[0], details: { ...records[0].details, full_metrics: 'large' } }] } }));
+      { ...records[1], status: 'pending' }, { ...records[0], details: { ...records[0].details, full_metrics: 'large', f0Measurement: { task: 'quick' } } }] } }));
     const result = await handler({ ...request, resource: '/public/users/{userId}/events',
       pathParameters: { userId: 'user1' }, queryStringParameters: { ids: JSON.stringify(records.map(event => event.eventId)) } });
     expect(JSON.parse(result.body).map(event => event.eventId)).toEqual([records[0].eventId, records[2].eventId]);
     expect(publicEventDetailsResponseSchema.validate(JSON.parse(result.body)).error).toBeUndefined();
-    expect(result.body).not.toContain('full_metrics');
+    expect(result.body).not.toMatch(/full_metrics|f0Measurement/);
     expect(result.headers['Cache-Control']).toBe('no-store');
     expect(send.mock.calls[0][0].input.RequestItems.VoiceFemEvents.ConsistentRead).toBe(true);
     expect(send.mock.calls[0][0].input.RequestItems.VoiceFemEvents.Keys.every(key => key.userId === 'user1')).toBe(true);
