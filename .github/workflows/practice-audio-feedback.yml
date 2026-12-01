@@ -1,0 +1,35 @@
+name: Listen to a synthetic Mandarin A/B pair
+on:
+  push:
+    branches: [verify/practice-audio-feedback]
+permissions:
+  contents: read
+jobs:
+  listening:
+    if: github.repository == 'Ethanlita/vfs-tracker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Generate the two synthetic Mandarin clips
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng
+          python3 scripts/audio-feedback-fixture.py
+      - name: Listen with the official Gemini API
+        env:
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API }}
+        run: node scripts/audio-feedback-check.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mandarin-listening-sample
+          if-no-files-found: error
+          path: |
+            audio-check/A.wav
+            audio-check/B.wav
+            audio-check/feedback.json
