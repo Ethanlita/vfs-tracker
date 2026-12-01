@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { URL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
-const source = readFileSync(new URL('../../../public/practice-lab/coach.js', import.meta.url), 'utf8');
+const source = readFileSync('public/practice-lab/coach.js', 'utf8');
 const window = {};
 runInNewContext(source, { window });
 const coach = window.VFSCoach;

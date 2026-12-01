@@ -1,11 +1,8 @@
-// @vitest-environment node
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
-const file = resolve(dirname(fileURLToPath(import.meta.url)), '../../public/practice-lab/pitch.js');
+const file = 'public/practice-lab/pitch.js';
 const context = { window: {}, Float32Array };
 runInNewContext(readFileSync(file, 'utf8'), context);
 const { analyzePitch, measureToken, compareTokens } = context.window.VFSPitch;

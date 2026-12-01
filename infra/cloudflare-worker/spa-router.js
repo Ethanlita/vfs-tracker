@@ -59,6 +59,7 @@ export default {
       '/mypage',
       '/voice-test',
       '/quick-f0-test',
+      '/practice-coach',
       '/scale-practice',
       '/posts',
       '/docs',
