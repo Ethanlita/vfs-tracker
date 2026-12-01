@@ -2,27 +2,39 @@ name: Check the Google practice coach credential
 on:
   push:
     branches: [verify/practice-google-key-6d9672c]
-permissions:
-  contents: read
+permissions: {}
 jobs:
   google:
     if: github.repository == 'Ethanlita/vfs-tracker'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - name: Use only GOOGLE_GEMINI_API with the official Google practice adapter
+      - name: Check the named credential against the official model metadata endpoint
         env:
           GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API }}
+        shell: bash
         run: |
-          if [[ -z "$GEMINI_API_KEY" ]]; then
-            echo 'GOOGLE_GEMINI_API is unavailable to this workflow.'
-            exit 1
-          fi
-          echo 'GOOGLE_GEMINI_API is available to this workflow.'
-          node scripts/practice-coach-live.mjs gemini
+          node --input-type=module <<'NODE'
+          const key = process.env.GEMINI_API_KEY;
+          if (!key) {
+            console.log('GOOGLE_GEMINI_API unavailable');
+            process.exit(1);
+          }
+          const reply = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen', {
+            headers: { 'x-goog-api-key': key },
+            redirect: 'error',
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => null);
+          if (!reply) { console.log('Network request failed'); process.exit(1); }
+          if (reply.ok) { console.log('Google accepted the credential for model metadata.'); process.exit(0); }
+          const body = await reply.json().catch(() => ({}));
+          const known = new Set(['API_KEY_INVALID', 'API_KEY_EXPIRED', 'API_KEY_NOT_FOUND', 'API_KEY_SERVICE_BLOCKED',
+            'API_KEY_IP_ADDRESS_BLOCKED', 'API_KEY_HTTP_REFERRER_BLOCKED', 'API_KEY_ANDROID_APP_BLOCKED',
+            'API_KEY_IOS_APP_BLOCKED', 'SERVICE_DISABLED', 'BILLING_DISABLED', 'CONSUMER_SUSPENDED',
+            'ACCESS_TOKEN_EXPIRED', 'CREDENTIALS_MISSING', 'ACCESS_DENIED', 'RATE_LIMIT_EXCEEDED']);
+          const statuses = new Set(['INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','RESOURCE_EXHAUSTED','NOT_FOUND','UNAVAILABLE','INTERNAL']);
+          const reason = Array.isArray(body.error?.details) && body.error.details.find(item => known.has(item?.reason))?.reason;
+          const status = statuses.has(body.error?.status) ? body.error.status : 'UNSPECIFIED';
+          console.log('Google metadata HTTP', reply.status, status, reason || 'NO_RECOGNIZED_REASON');
+          process.exit(1);
+          NODE
