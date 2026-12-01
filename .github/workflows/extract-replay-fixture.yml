@@ -1,0 +1,40 @@
+name: Extract fixed synthetic Mandarin rehearsal audio
+on:
+  push:
+    branches: [verify/practice-replay-46619322216]
+permissions:
+  actions: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mandarin-listening-sample
+          repository: Ethanlita/vfs-tracker
+          run-id: 46619322216
+          github-token: ${{ github.token }}
+          path: fixture
+      - name: Capture only the original synthetic A and B samples
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64, hashlib, io, struct, wave
+          for take in ("A", "B"):
+              (path,) = list(Path("fixture").rglob(take + ".wav"))
+              data = path.read_bytes()
+              assert data[:4] == b"RIFF" and data[8:12] == b"WAVE" and len(data) < 250000
+              with wave.open(io.BytesIO(data), "rb") as wav:
+                  assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
+                  rate, count = wav.getframerate(), wav.getnframes()
+                  samples = [s[0] for s in struct.iter_unpack("<h", wav.readframes(count))]
+              if take == "B":
+                  threshold = max(map(abs, samples)) * 0.025
+                  last = 1 + max(i for i, s in enumerate(samples) if abs(s) > threshold)
+                  print("FIXWINDOW", rate, count, max(0, last - rate // 4), last)
+              print("FIXHASH", take, len(data), hashlib.sha256(data).hexdigest())
+              encoded = base64.b64encode(data).decode("ascii")
+              for i in range(0, len(encoded), 512):
+                  print("FIXB64", take, i, encoded[i:i+512])
+          PY
