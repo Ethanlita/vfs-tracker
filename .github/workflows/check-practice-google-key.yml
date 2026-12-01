@@ -1,0 +1,28 @@
+name: Check the Google practice coach credential
+on:
+  push:
+    branches: [verify/practice-google-key-6d9672c]
+permissions:
+  contents: read
+jobs:
+  google:
+    if: github.repository == 'Ethanlita/vfs-tracker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Use only GOOGLE_GEMINI_API with the official Google practice adapter
+        env:
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API }}
+        run: |
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo 'GOOGLE_GEMINI_API is unavailable to this workflow.'
+            exit 1
+          fi
+          echo 'GOOGLE_GEMINI_API is available to this workflow.'
+          node scripts/practice-coach-live.mjs gemini
