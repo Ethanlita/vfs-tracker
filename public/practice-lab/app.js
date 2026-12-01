@@ -1,34 +1,578 @@
-(function(){
+(function () {
   'use strict';
+
   const host = document.getElementById('practice');
-  const C = window.VFSCoach, P = window.VFSPitch;
-  if (!host || !C || !P) return;
-  let ctx, playing, recording, busy = false, run = 0, card='anchor-ab', rounds=0, result=null, trigger='round-complete', allowAI=false;
-  let takes={}, choice='unsure', fit='unsure', effort='unknown', mode='adaptive', message='', stateAtResult=null;
-  const el = (tag, className, label) => {const n=document.createElement(tag); if(className)n.className=className; if(label!==undefined)n.textContent=label; return n;};
-  const button=(name,fn,style='secondary')=>{const n=el('button',style,name);n.type='button';n.onclick=fn;return n;};
-  function field(title,options,value,update){const wrap=el('label','field',title);const sel=el('select');for(const [v,t] of options){const opt=el('option','',t);opt.value=v;sel.append(opt);}sel.value=value;sel.onchange=()=>{update(sel.value); result=null; stateAtResult=null;run++; render();};wrap.append(sel);return wrap;}
-  function audio(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error('浏览器未提供音频播放。');if(!ctx)ctx=new AC();return ctx;}
-  function stopPlayback(){if(playing){try{playing.stop();}catch{ /* Playback may already have ended. */ } playing=null;}}
-  async function play(key,whole){try{stopPlayback();const ac=audio();await ac.resume();const t=takes[key];if(!t)return;const src=ac.createBufferSource();src.buffer=t.buffer;src.connect(ac.destination);playing=src;src.onended=()=>{if(playing===src)playing=null;};const start=whole?0:t.start,end=whole?t.buffer.duration:t.end;src.start(0,start,end-start);}catch(err){notice(err.message);}}
-  function notice(txt){message=txt;const n=host.querySelector('[role=status]');if(n)n.textContent=txt;}
-  function activeCard(){return C.getCards().find(c=>c.id===card);}
-  function hasWord(){return card!=='transfer-free' && card!=='rest';}
-  function setTake(key,buffer,demo=false,interval){if(buffer.duration>35||buffer.duration<0.18)throw Error('请使用 0.18 至 35 秒的短录音。');const pcm=buffer.getChannelData(0);const analysis=P.analyzePitch(pcm,buffer.sampleRate);const start=interval?interval[0]:0;const end=interval?interval[1]:buffer.duration; takes[key]={buffer,analysis,start,end,confirmed:false,demo};result=null;stateAtResult=null;run++;message=demo?'合成示例只演示音高与操作。':'已载入，请回听后标出目标字。';}
-  function measurement(key){const t=takes[key];return t&&hasWord()?P.measureToken(t.analysis,{id:card==='transfer-read'?'address/di4':'map/di4',start:t.start,end:t.end,confirmed:t.confirmed}):null;}
-  async function loadAudio(key,file){if(!file)return;const id=run;try{if(file.size>12*1024*1024)throw Error('请使用 12 MB 以下的短音频。');const buf=await audio().decodeAudioData(await file.arrayBuffer());if(id!==run)return;setTake(key,buf);render();}catch(e){notice('音频未载入。'+e.message);}}
-  async function record(key){if(recording){if(recording.key===key&&recording.mr.state==='recording')recording.mr.stop();return;}if(busy)return;busy=true;stopPlayback();const id=run;let stream;try{if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('当前页面无法使用麦克风，可以导入录音。');stream=await navigator.mediaDevices.getUserMedia({audio:true});if(id!==run){stream.getTracks().forEach(t=>t.stop());return;}const mr=new MediaRecorder(stream),parts=[];recording={key,mr};mr.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};mr.onstop=async()=>{stream.getTracks().forEach(t=>t.stop());const active=recording?.mr===mr; if(active)recording=null;if(!active || id!==run)return;try{await loadAudio(key,new Blob(parts,{type:mr.mimeType}));}finally{render();}};mr.start();setTimeout(()=>{if(mr.state==='recording')mr.stop();},30000);message='正在录音，读完点停止。';}catch(e){stream?.getTracks().forEach(t=>t.stop());message=e.message;}finally{busy=false;render();}}
-  function demo(){stopPlayback();let ac;try{ac=audio();}catch(e){notice(e.message);return;}for(const [key,f] of [['A',180],['B',202]]){const rate=16000,b=ac.createBuffer(1,rate*2,rate),d=b.getChannelData(0);let phase=0;for(let i=0;i<d.length;i++){const t=i/rate;const hz=f+(t>=0.72&&t<1.28?20-(t-0.72)*65:0);phase+=2*Math.PI*hz/rate;const local=(t+.03)%0.5;const env=t>=.72&&t<1.28? 1:Math.min(1,local*20,(0.5-local)*20);d[i]=.14*env*Math.min(1,20*t,20*(2-t))*(Math.sin(phase)+.3*Math.sin(2*phase));}setTake(key,b,true,[.76,1.23]);}message='两段均为合成音，示例区间已圈出。可先点回听，再确认区间。';render();}
-  function state(){const a=measurement('A'),b=measurement('B'),d=a&&b?P.compareTokens(a,b):null;const data={cardId:card,completedRounds:rounds,quality:d?.ok?'ok':hasWord()?'insufficient':'unknown',effort,preference:choice,goalFit:fit,intent:'continue'};if(d?.ok)data.evidence={targetId:'di4',clips:['A','B'],pitchDirection:'uncalibrated',deltaSt:d.deltaSemitones};return data;}
-  async function evaluate(why){if(!takes.A||!takes.B){notice('先完成或导入 A 和 B。');return;}trigger=why;if(why==='round-complete' && !stateAtResult)rounds++;stateAtResult=state();const nonce=++run;const o={trigger,mode,consent:allowAI};result=C.decide(stateAtResult,o);render();if(allowAI&&mode==='adaptive'){const next=await C.decideWithAI(stateAtResult,o);if(run===nonce){result=next;render();}}}
-  function clearTakes(){run++;stopPlayback();if(recording){const mr=recording.mr;recording=null;if(mr.state!=='inactive')mr.stop();}takes={};result=null;stateAtResult=null;choice='unsure';fit='unsure';effort='unknown';}
-  function go(dest){clearTakes();card=dest.cardId;message=dest.instruction;render();}
-  function draw(key){const section=el('section','take-card'),t=takes[key];section.append(el('h3','take-title','录音 '+key));const controls=el('div','control-row');const r=button(recording?.key===key?'停止录音':'录制 '+key,()=>record(key),'primary');r.disabled=!!recording&&recording.key!==key;controls.append(r);const lab=el('label','upload-label','导入音频'),inp=el('input');inp.type='file';inp.accept='audio/*';inp.onchange=()=>loadAudio(key,inp.files[0]);lab.append(inp);controls.append(lab);section.append(controls);
-    if(!t)return section;section.append(button('播放整段',()=>play(key,true)));if(!hasWord())return section;
-    const caption=el('p','muted');const names=[['start','起点'],['end','终点']];for(const [k,name] of names){const l=el('label','field',name),sl=el('input');sl.type='range';sl.min=0;sl.max=t.buffer.duration;sl.step=.01;sl.value=t[k];sl.oninput=()=>{const v=Number(sl.value);t[k]=k==='start'?Math.max(0,Math.min(t.end-.02,v)):Math.min(t.buffer.duration,Math.max(t.start+.02,v));sl.value=t[k];t.confirmed=false;result=null;stateAtResult=null;run++;caption.textContent=describe();};sl.onchange=render;l.append(sl);section.append(l);}
-    function describe(){return (t.confirmed?'已确认':'待回听确认')+' · '+t.start.toFixed(2)+' 至 '+t.end.toFixed(2)+' 秒';}caption.textContent=describe();section.append(caption,button('回听区间',()=>play(key,false)),button('确认目标区间',()=>{t.confirmed=true;result=null;stateAtResult=null;run++;render();}));const m=measurement(key);if(m?.ok)section.append(el('p','metric',m.pitchHz.toFixed(0)+' Hz · 有效覆盖 '+Math.round(100*m.coverage)+'%'));else if(t.confirmed)section.append(el('p','muted','这段的音高依据不足，可回听或重录。'));return section;}
-  function render(){host.replaceChildren();const top=el('section','panel');const current=activeCard();top.append(el('h2','',current.title),el('p','prompt',current.sample||''),el('p','muted',current.instruction));if(hasWord())top.append(el('p','muted','目标字「'+(card==='transfer-read'?'地':'递')+'」· 拖起止点圈出元音，回听并确认。'));const tools=el('div','control-row');tools.append(button('试用合成音示例',demo),button('重新开始',()=>{clearTakes();card='anchor-ab';rounds=0;message='已清空本轮录音。';render();}));top.append(tools);host.append(top);const n=el('p','notice',message);n.setAttribute('role','status');host.append(n);if(card==='rest')return;
-    const takesPanel=el('div','take-grid');takesPanel.append(draw('A'),draw('B'));host.append(takesPanel);const obs=el('section','panel');const ma=measurement('A'),mb=measurement('B');if(ma?.ok&&mb?.ok){const d=P.compareTokens(ma,mb);obs.append(el('p','metric',d.ok?'目标字 B 相对 A '+d.deltaSemitones.toFixed(1)+' 半音。尚无个人重测基线。':'当前片段无法比较。'));}obs.append(field('哪遍更喜欢？',[['unsure','尚未选择'],['A','A'],['B','B'],['same','差不多']],choice,v=>choice=v),field('与想要的声音相比',[['unsure','不确定'],['closer','更接近'],['same','差不多'],['farther','更远']],fit,v=>fit=v),field('这次费力吗？',[['unknown','尚未选择'],['easy','轻松'],['some','稍用力'],['high','很费力'],['pain','有疼痛']],effort,v=>effort=v),field('教练方式',[['adaptive','自适应'],['fixed','固定顺序']],mode,v=>mode=v),field('站内在线教练',[['no','仅设备内'],['yes','同意发送本轮摘要']],allowAI?'yes':'no',v=>allowAI=v==='yes'),button('完成本轮，给我反馈',()=>evaluate('round-complete'),'primary'),button('没找到感觉',()=>evaluate('stuck')));host.append(obs);
-    if(!result)return;const coach=el('section','panel coach-card');coach.append(el('p','eyebrow',result.sourceLabel),el('h2','',result.title),el('p','',result.reason),el('p','',result.evidenceNote),el('p','',result.instruction),el('p','muted',result.statusLabel),button('开始这项练习',()=>go(result),'primary'));if(stateAtResult){const opts={mode,trigger};const prompt=C.makeManualPrompt(stateAtResult,opts);if(prompt){const det=el('details');det.append(el('summary','','用当前 ChatGPT 试教练'));const out=el('textarea');out.value=prompt;out.readOnly=true;out.setAttribute('aria-label','本轮摘要');const input=el('textarea');input.placeholder='粘贴返回的 JSON';det.append(out,button('复制本轮摘要',async()=>{try{await navigator.clipboard.writeText(prompt);}catch{out.select();}}),input,button('采用教练选择',()=>{const accepted=C.applyManualDecision(stateAtResult,input.value,opts);if(accepted){result=accepted;render();}else notice('请选择本轮提供的动作。');}));coach.append(det);}}host.append(coach);}
-  window.addEventListener('pagehide',()=>{clearTakes();if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});});render();
+  const coach = window.VFSCoach;
+  const pitch = window.VFSPitch;
+  if (!host || !coach || !pitch) return;
+
+  let context;
+  let playing;
+  let recording;
+  let pendingMicrophone = null;
+  let card = 'anchor-ab';
+  let rounds = 0;
+  let pairCounted = false;
+  let takes = {};
+  let reference = null;
+  let preference = 'unsure';
+  let goalFit = 'unsure';
+  let effort = 'unknown';
+  let mode = 'adaptive';
+  let consent = false;
+  let message = '';
+  let result = null;
+  let decisionState = null;
+  let trigger = 'round-complete';
+  let decisionVersion = 0;
+  const takeVersion = { A: 0, B: 0 };
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(label, action, style = 'secondary') {
+    const node = element('button', style, label);
+    node.type = 'button';
+    node.onclick = action;
+    return node;
+  }
+
+  function field(title, options, value, update) {
+    const label = element('label', 'field', title);
+    const select = element('select');
+    for (const [key, text] of options) {
+      const option = element('option', '', text);
+      option.value = key;
+      select.append(option);
+    }
+    select.value = value;
+    select.onchange = () => {
+      invalidateDecision();
+      update(select.value);
+      render();
+    };
+    label.append(select);
+    return label;
+  }
+
+  function invalidateDecision() {
+    decisionVersion++;
+    result = null;
+    decisionState = null;
+  }
+
+  function notice(text) {
+    message = text;
+    const node = host.querySelector('[role=status]');
+    if (node) node.textContent = text;
+  }
+
+  function audio() {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) throw Error('浏览器未提供音频播放。');
+    if (!context || context.state === 'closed') context = new Audio();
+    return context;
+  }
+
+  function stopPlayback() {
+    if (!playing) return;
+    const source = playing;
+    playing = null;
+    source.onended = null;
+    try { source.stop(); } catch { /* 音源可能已经结束。 */ }
+  }
+
+  async function play(take, whole, reviewed) {
+    if (!take) return;
+    try {
+      stopPlayback();
+      const ac = audio();
+      await ac.resume();
+      const source = ac.createBufferSource();
+      source.buffer = take.buffer;
+      source.connect(ac.destination);
+      playing = source;
+      const start = whole ? 0 : take.start;
+      const end = whole ? take.buffer.duration : take.end;
+      source.onended = () => {
+        if (playing !== source) return;
+        playing = null;
+        if (reviewed && take.start === start && take.end === end) reviewed();
+      };
+      source.start(0, start, end - start);
+    } catch (error) {
+      notice(error.message);
+    }
+  }
+
+  function material(id) {
+    if (id === 'transfer-read') return 'address/di4';
+    if (id === 'transfer-free' || id === 'rest') return null;
+    return 'map/di4';
+  }
+
+  function activeCard() {
+    return coach.getCards().find(item => item.id === card);
+  }
+
+  function measure(key) {
+    const take = takes[key];
+    const id = material(card);
+    return take && id ? pitch.measureToken(take.analysis, {
+      id, start: take.start, end: take.end, confirmed: take.confirmed
+    }) : null;
+  }
+
+  function setTake(key, buffer, interval) {
+    if (buffer.duration > 35 || buffer.duration < 0.18) throw Error('请使用 0.18 至 35 秒的短录音。');
+    const demo = Boolean(interval);
+    takes[key] = {
+      buffer, analysis: pitch.analyzePitch(buffer.getChannelData(0), buffer.sampleRate),
+      start: demo ? interval[0] : 0, end: demo ? interval[1] : buffer.duration,
+      demo, marked: demo, reviewed: false, confirmed: false
+    };
+    pairCounted = false;
+    invalidateDecision();
+    message = demo ? '合成示例只演示音高与操作。' : '已载入，请圈出目标字，再回听确认。';
+  }
+
+  async function loadAudio(key, file, version) {
+    if (!file) return;
+    if (version === undefined) version = ++takeVersion[key];
+    try {
+      if (file.size > 12 * 1024 * 1024) throw Error('请使用 12 MB 以下的短音频。');
+      const buffer = await audio().decodeAudioData(await file.arrayBuffer());
+      if (version !== takeVersion[key]) return;
+      setTake(key, buffer);
+      render();
+    } catch (error) {
+      if (version === takeVersion[key]) notice('音频未载入。' + error.message);
+    }
+  }
+
+  function releaseStream(stream) {
+    stream?.getTracks().forEach(track => track.stop());
+  }
+
+  function cancelRecording() {
+    pendingMicrophone = null;
+    if (!recording) return;
+    const session = recording;
+    recording = null;
+    clearTimeout(session.timer);
+    if (session.recorder.state !== 'inactive') session.recorder.stop();
+    releaseStream(session.stream);
+  }
+
+  async function record(key) {
+    if (recording) {
+      if (recording.key === key && recording.recorder.state === 'recording') recording.recorder.stop();
+      return;
+    }
+    if (pendingMicrophone !== null) return;
+    stopPlayback();
+    const version = ++takeVersion[key];
+    const request = { key, version };
+    pendingMicrophone = request;
+    let stream;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        throw Error('当前页面无法使用麦克风，可以导入录音。');
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (pendingMicrophone !== request || takeVersion[key] !== version) {
+        releaseStream(stream);
+        return;
+      }
+      const recorder = new window.MediaRecorder(stream);
+      const session = { key, recorder, stream, timer: null };
+      const parts = [];
+      recording = session;
+      recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
+      recorder.onstop = async () => {
+        clearTimeout(session.timer);
+        releaseStream(stream);
+        if (recording !== session) return;
+        recording = null;
+        render();
+        if (takeVersion[key] === version) await loadAudio(key, new Blob(parts, { type: recorder.mimeType }), version);
+      };
+      recorder.start();
+      session.timer = setTimeout(() => {
+        if (recorder.state === 'recording') recorder.stop();
+      }, 30000);
+      message = '正在录音，读完点停止。';
+    } catch (error) {
+      releaseStream(stream);
+      if (pendingMicrophone === request) {
+        cancelRecording();
+        message = error.message;
+      }
+    } finally {
+      if (pendingMicrophone === request) pendingMicrophone = null;
+      render();
+    }
+  }
+
+  function clearPair() {
+    takeVersion.A++;
+    takeVersion.B++;
+    invalidateDecision();
+    stopPlayback();
+    cancelRecording();
+    takes = {};
+    preference = 'unsure';
+    goalFit = 'unsure';
+    effort = 'unknown';
+    pairCounted = false;
+  }
+
+  function pause(reason) {
+    clearPair();
+    reference = null;
+    card = 'rest';
+    message = reason;
+  }
+
+  function demoPair() {
+    let ac;
+    try { ac = audio(); } catch (error) { notice(error.message); return; }
+    clearPair();
+    for (const [key, fundamental] of [['A', 180], ['B', 202]]) {
+      const rate = 16000;
+      const buffer = ac.createBuffer(1, rate * 2, rate);
+      const samples = buffer.getChannelData(0);
+      let phase = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const time = i / rate;
+        const target = time >= 0.72 && time < 1.28;
+        const hz = fundamental + (target ? 20 - (time - 0.72) * 65 : 0);
+        phase += 2 * Math.PI * hz / rate;
+        const local = (time + 0.03) % 0.5;
+        const envelope = target ? 1 : Math.min(1, local * 20, (0.5 - local) * 20);
+        samples[i] = 0.14 * envelope * Math.min(1, 20 * time, 20 * (2 - time))
+          * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
+      }
+      setTake(key, buffer, [0.76, 1.23]);
+    }
+    message = '两段均为合成音，可回听示例区间并确认。个人练习请录入自己的两遍声音。';
+    render();
+  }
+
+  function usesDemo() {
+    return Boolean(takes.A?.demo || takes.B?.demo);
+  }
+
+  function state() {
+    const a = measure('A');
+    const b = measure('B');
+    const sameSource = takes.A?.demo === takes.B?.demo;
+    const comparison = sameSource && a && b ? pitch.compareTokens(a, b) : null;
+    const data = {
+      // A synthetic pair can illustrate a completed round locally without recording any personal progress.
+      cardId: card, completedRounds: usesDemo() ? 1 : rounds,
+      quality: comparison?.ok ? 'ok' : material(card) ? 'insufficient' : 'unknown',
+      effort, preference, goalFit, intent: 'continue'
+    };
+    if (comparison?.ok && !usesDemo()) {
+      data.evidence = {
+        targetId: 'di4', clips: ['A', 'B'],
+        pitchDirection: 'uncalibrated', deltaSt: comparison.deltaSemitones
+      };
+    }
+    return data;
+  }
+
+  async function evaluate(why) {
+    if (takes.A && takes.B && takes.A.demo !== takes.B.demo) {
+      notice('请用两段自己的录音或一对示例完成本轮。'); return;
+    }
+    if (!takes.A || !takes.B) {
+      notice('先完成或导入 A 和 B。'); return;
+    }
+    trigger = why;
+    if (why === 'round-complete' && !pairCounted && !usesDemo()) {
+      rounds++;
+      pairCounted = true;
+    }
+    const version = ++decisionVersion;
+    decisionState = state();
+    const options = { trigger, mode, consent: consent && !usesDemo() };
+    result = coach.decide(decisionState, options);
+    render();
+    if (options.consent && mode === 'adaptive') {
+      const next = await coach.decideWithAI(decisionState, options);
+      if (decisionVersion === version) { result = next; render(); }
+    }
+  }
+
+  function go(destination) {
+    if (destination.cardId === 'rest') {
+      pause(destination.instruction);
+      render();
+      return;
+    }
+    const chosen = takes[preference];
+    if (chosen && !chosen.demo) {
+      reference = { take: chosen, label: preference, material: material(card), from: activeCard().title };
+    }
+    const carry = reference && reference.material && reference.material === material(destination.cardId);
+    clearPair();
+    card = destination.cardId;
+    if (carry) takes.A = reference.take;
+    message = carry ? '已将上次偏好的一遍保留为本轮 A，请录制 B。' : destination.instruction;
+    render();
+  }
+
+  function pitchPlot(take, word) {
+    const width = 360, height = 124, left = 35;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '目标字「' + word + '」的基频曲线，断线表示缺测');
+    svg.style.width = '100%';
+    svg.style.maxHeight = '8rem';
+    function shape(tag, attributes, label) {
+      const node = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attributes)) node.setAttribute(k, String(v));
+      if (label !== undefined) node.textContent = label;
+      svg.append(node);
+    }
+    const y = hz => 108 - 100 * Math.log2(hz / 60) / Math.log2(650 / 60);
+    for (const hz of [100, 200, 400]) {
+      shape('line', { x1: left, x2: width - 6, y1: y(hz), y2: y(hz), stroke: '#dedce7' });
+      shape('text', { x: 1, y: y(hz) + 3, 'font-size': 11, fill: '#625e72' }, hz);
+    }
+    let path = '', move = true;
+    for (const frame of take.analysis.frames) {
+      if (frame.start < take.start || frame.end > take.end) continue;
+      if (!Number.isFinite(frame.hz)) { move = true; continue; }
+      const x = left + (width - left - 6) * (frame.t - take.start) / (take.end - take.start);
+      path += (move ? 'M' : 'L') + x.toFixed(1) + ' ' + y(frame.hz).toFixed(1) + ' ';
+      move = false;
+    }
+    shape('path', { d: path, stroke: '#5538b7', 'stroke-width': 3, fill: 'none', 'stroke-linecap': 'round' });
+    return svg;
+  }
+
+  function drawTake(key) {
+    const section = element('section', 'take-card');
+    const take = takes[key];
+    section.append(element('h3', 'take-title', '录音 ' + key));
+    const controls = element('div', 'control-row');
+    const recordButton = button(recording?.key === key ? '停止录音' : '录制 ' + key, () => record(key), 'primary');
+    recordButton.disabled = Boolean(recording && recording.key !== key);
+    const upload = element('label', 'upload-label', '导入音频');
+    const input = element('input');
+    input.type = 'file';
+    input.accept = 'audio/*';
+    input.onchange = () => loadAudio(key, input.files[0]);
+    upload.append(input);
+    controls.append(recordButton, upload);
+    section.append(controls);
+    if (!take) return section;
+
+    section.append(button('播放整段', () => play(take, true)));
+    if (!material(card)) return section;
+
+    const caption = element('p', 'muted');
+    const confirm = button('确认目标区间', () => {
+      if (!take.marked || !take.reviewed || takes[key] !== take) return;
+      take.confirmed = true;
+      invalidateDecision();
+      render();
+    });
+    function describe() {
+      const status = take.confirmed ? '已确认' : take.marked ? '待回听确认' : '待圈定目标字';
+      return status + ' · ' + take.start.toFixed(2) + ' 至 ' + take.end.toFixed(2) + ' 秒';
+    }
+    for (const [edge, name] of [['start', '起点'], ['end', '终点']]) {
+      const label = element('label', 'field', name);
+      const slider = element('input');
+      slider.type = 'range';
+      slider.min = 0;
+      slider.max = take.buffer.duration;
+      slider.step = 0.01;
+      slider.value = take[edge];
+      slider.oninput = () => {
+        const v = Number(slider.value);
+        take[edge] = edge === 'start'
+          ? Math.max(0, Math.min(take.end - 0.02, v))
+          : Math.min(take.buffer.duration, Math.max(take.start + 0.02, v));
+        slider.value = take[edge];
+        take.marked = take.start > 0.005 || take.end < take.buffer.duration - 0.005;
+        take.reviewed = false;
+        take.confirmed = false;
+        confirm.disabled = true;
+        invalidateDecision();
+        caption.textContent = describe();
+      };
+      slider.onchange = render;
+      label.append(slider);
+      section.append(label);
+    }
+    caption.textContent = describe();
+    confirm.disabled = !take.marked || !take.reviewed || take.confirmed;
+    const listen = button('回听区间', () => play(take, false, () => {
+      if (takes[key] !== take || !take.marked) return;
+      take.reviewed = true;
+      render();
+    }));
+    section.append(caption, listen, confirm);
+    const measurement = measure(key);
+    if (measurement?.ok) {
+      const word = card === 'transfer-read' ? '地' : '递';
+      section.append(button('回听「' + word + '」', () => play(take, false)), pitchPlot(take, word));
+      const prefix = take.demo ? '合成示例 · ' : '';
+      section.append(element('p', 'metric', prefix + measurement.pitchHz.toFixed(0)
+        + ' Hz · 有效覆盖 ' + Math.round(100 * measurement.coverage) + '%'));
+    } else if (take.confirmed) {
+      section.append(element('p', 'muted', '这段的音高依据不足，可回听或重录。'));
+    }
+    return section;
+  }
+
+  function drawResult() {
+    if (!result) return;
+    const panel = element('section', 'panel coach-card');
+    const source = usesDemo() ? '合成示例 · ' + result.sourceLabel : result.sourceLabel;
+    panel.append(element('p', 'eyebrow', source), element('h2', '', result.title),
+      element('p', '', result.reason), element('p', '', result.instruction));
+    if (result.evidenceNote) panel.append(element('p', '', result.evidenceNote));
+    if (result.statusLabel) panel.append(element('p', 'muted', result.statusLabel));
+    panel.append(button('开始这项练习', () => go(result), 'primary'));
+    if (result.alternatives?.length) {
+      const choices = element('div', 'control-row');
+      for (const alternative of result.alternatives) {
+        choices.append(button(alternative.actionLabel + ' · ' + alternative.title, () => go(alternative)));
+      }
+      panel.append(element('h3', '', '也可以选择'), choices);
+    }
+    if (decisionState && !usesDemo()) {
+      const options = { mode, trigger };
+      const prompt = coach.makeManualPrompt(decisionState, options);
+      if (prompt) {
+        const details = element('details');
+        const output = element('textarea');
+        output.value = prompt;
+        output.readOnly = true;
+        output.setAttribute('aria-label', '本轮摘要');
+        const input = element('textarea');
+        input.placeholder = '粘贴返回的 JSON';
+        details.append(element('summary', '', '用当前 ChatGPT 试教练'), output,
+          button('复制本轮摘要', async () => {
+            try { await navigator.clipboard.writeText(prompt); } catch { output.select(); }
+          }), input,
+          button('采用教练选择', () => {
+            const accepted = coach.applyManualDecision(decisionState, input.value, options);
+            if (accepted) { decisionVersion++; result = accepted; render(); }
+            else notice('请选择本轮提供的动作。');
+          }));
+        panel.append(details);
+      }
+    }
+    host.append(panel);
+  }
+
+  function render() {
+    host.replaceChildren();
+    const current = activeCard();
+    const top = element('section', 'panel');
+    top.append(element('h2', '', current.title));
+    if (current.sample) {
+      const phrase = element('p', 'prompt');
+      const word = card === 'transfer-read' ? '地' : '递';
+      const location = current.sample.indexOf(word);
+      const preferred = takes[preference]?.confirmed ? takes[preference] :
+        (takes.A?.confirmed ? takes.A : takes.B?.confirmed ? takes.B : null);
+      if (location >= 0 && preferred) {
+        phrase.append(document.createTextNode(current.sample.slice(0, location)),
+          button(word, () => play(preferred, false), 'word-replay'),
+          document.createTextNode(current.sample.slice(location + 1)));
+      } else phrase.textContent = current.sample;
+      top.append(phrase);
+    }
+    top.append(element('p', 'muted', current.instruction));
+    if (material(card)) {
+      const word = card === 'transfer-read' ? '地' : '递';
+      top.append(element('p', 'muted', '目标字「' + word + '」· 拖动起止点圈出元音，再回听并确认。'));
+    }
+    const controls = element('div', 'control-row');
+    if (card !== 'rest') {
+      controls.append(button('试用合成音示例', demoPair), button('暂停练习', () => {
+        pause('本轮已暂停，麦克风已关闭。');
+        render();
+      }));
+    }
+    controls.append(button('重新开始', () => {
+      clearPair();
+      reference = null;
+      card = 'anchor-ab';
+      rounds = 0;
+      message = '已清空本轮录音。';
+      render();
+    }));
+    top.append(controls);
+    host.append(top);
+    const status = element('p', 'notice', message);
+    status.setAttribute('role', 'status');
+    host.append(status);
+    if (card === 'rest') return;
+
+    if (reference) {
+      const ref = element('section', 'panel');
+      ref.append(element('h3', '', '上一轮保留的参照'), element('p', '', reference.from + ' · 录音 ' + reference.label),
+        button('播放参照录音', () => play(reference.take, true)));
+      if (reference.material && reference.material !== material(card)) {
+        ref.append(element('p', 'muted', '已换材料。此参照仅供回听，本轮 A/B 请重新录制。'));
+      }
+      host.append(ref);
+    }
+
+    const grid = element('div', 'take-grid');
+    grid.append(drawTake('A'), drawTake('B'));
+    host.append(grid);
+    const observations = element('section', 'panel');
+    observations.append(element('h2', '', '回听与反馈'));
+    const a = measure('A');
+    const b = measure('B');
+    if (takes.A && takes.B && takes.A.demo !== takes.B.demo) {
+      observations.append(element('p', 'notice', '一遍是示例，一遍是你的录音。请补齐同类录音再比较。'));
+    } else if (a?.ok && b?.ok) {
+      const d = pitch.compareTokens(a, b);
+      let label = '当前片段无法比较。';
+      if (d.ok) label = (usesDemo() ? '合成示例 ' : '目标字 ') + 'B 相对 A '
+        + d.deltaSemitones.toFixed(1) + ' 半音。尚无个人重测基线。';
+      observations.append(element('p', 'metric', label));
+    }
+    observations.append(
+      field('哪遍更喜欢？', [['unsure', '尚未选择'], ['A', 'A'], ['B', 'B'], ['same', '差不多']],
+        preference, v => { preference = v; }),
+      field('与想要的声音相比', [['unsure', '不确定'], ['closer', '更接近'], ['same', '差不多'], ['farther', '更远']],
+        goalFit, v => { goalFit = v; }),
+      field('这次费力吗？', [['unknown', '尚未选择'], ['easy', '轻松'], ['some', '稍用力'], ['high', '很费力'], ['pain', '有疼痛']],
+        effort, v => {
+          if (v === 'pain' || v === 'high') {
+            pause(v === 'pain' ? '你报告了疼痛，本轮已结束。' : '你报告这轮很费力，先休息。');
+          } else effort = v;
+        }),
+      field('教练方式', [['adaptive', '自适应'], ['fixed', '固定顺序']], mode, v => { mode = v; }),
+      field('站内在线教练', [['no', '仅设备内'], ['yes', '同意发送本轮摘要']], consent ? 'yes' : 'no', v => { consent = v === 'yes'; }),
+      button('完成本轮，给我反馈', () => evaluate('round-complete'), 'primary'),
+      button('没找到感觉', () => evaluate('stuck')));
+    host.append(observations);
+    drawResult();
+  }
+
+  window.addEventListener('pagehide', () => {
+    clearPair();
+    reference = null;
+    if (context && context.state !== 'closed') context.close().catch(() => {});
+  });
+  render();
 })();

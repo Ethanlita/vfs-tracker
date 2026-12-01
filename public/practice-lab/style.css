@@ -126,3 +126,7 @@ details[open] > summary { margin-bottom: 8px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; scroll-behavior: auto !important; }
 }
+
+.word-replay { font:inherit; padding:0 .1em; color:var(--accent); background:var(--tint); border:0; border-bottom:2px solid var(--accent); cursor:pointer; }
+#practice > .panel, #practice > .take-grid, #practice > .notice { margin-bottom:1rem; }
+.take-card > button { margin:.35rem .35rem .35rem 0; }
