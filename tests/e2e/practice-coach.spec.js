@@ -157,8 +157,8 @@ test('unconfigured or unverified models cannot run and a known insufficient bala
   ];
   const lab = await openWithCatalog(page, { models, quota: { ...initialQuota, used: 10, remaining: 2 } });
   const picker = lab.getByLabel('在线教练模型');
-  await expect(picker.locator('option[value="claude-haiku"]')).toBeDisabled();
-  await expect(picker.locator('option[value="gemini-4-hydrogen"]')).toBeDisabled();
+  await expect(picker.locator('option[value="claude-haiku"]')).toHaveJSProperty('disabled', true);
+  await expect(picker.locator('option[value="gemini-4-hydrogen"]')).toHaveJSProperty('disabled', true);
   await expect(lab.getByText(/剩余 2 \/ 12 点/)).toBeVisible();
   await expect(lab.getByRole('button', { name: '同意发送本轮摘要（3 点）' })).toBeDisabled();
   expect(await page.evaluate(() => window.practiceRequests)).toEqual([]);
