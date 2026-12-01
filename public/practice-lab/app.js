@@ -9,7 +9,7 @@
   const button=(name,fn,style='secondary')=>{const n=el('button',style,name);n.type='button';n.onclick=fn;return n;};
   function field(title,options,value,update){const wrap=el('label','field',title);const sel=el('select');for(const [v,t] of options){const opt=el('option','',t);opt.value=v;sel.append(opt);}sel.value=value;sel.onchange=()=>{update(sel.value); result=null; stateAtResult=null;run++; render();};wrap.append(sel);return wrap;}
   function audio(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error('浏览器未提供音频播放。');if(!ctx)ctx=new AC();return ctx;}
-  function stopPlayback(){if(playing){try{playing.stop();}catch{} playing=null;}}
+  function stopPlayback(){if(playing){try{playing.stop();}catch{ /* Playback may already have ended. */ } playing=null;}}
   async function play(key,whole){try{stopPlayback();const ac=audio();await ac.resume();const t=takes[key];if(!t)return;const src=ac.createBufferSource();src.buffer=t.buffer;src.connect(ac.destination);playing=src;src.onended=()=>{if(playing===src)playing=null;};const start=whole?0:t.start,end=whole?t.buffer.duration:t.end;src.start(0,start,end-start);}catch(err){notice(err.message);}}
   function notice(txt){message=txt;const n=host.querySelector('[role=status]');if(n)n.textContent=txt;}
   function activeCard(){return C.getCards().find(c=>c.id===card);}

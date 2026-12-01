@@ -245,7 +245,7 @@
         const message = { type: MESSAGE + type, requestId: requestId };
         if (payload) message.payload = payload;
         win.parent.postMessage(message, origin);
-      } catch (_) {
+      } catch {
         finish(reject, new Error('unavailable'));
       }
     });
@@ -255,7 +255,7 @@
     try {
       const reply = await hostMessage('hello', 'ready', null, options && options.signal, 1600);
       return reply.available === true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -303,7 +303,7 @@
     try {
       const selected = approved(p, JSON.parse(json));
       return selected ? makeResult(p, selected, 'manual') : null;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
