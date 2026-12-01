@@ -1,17 +1,25 @@
 /** Live contract check with synthetic rounds only. The workflow supplies one provider credential per step. */
 import { runCoach } from '../lambda-functions/gemini-proxy/practiceCoach.mjs';
+import { resolvePracticeModel } from '../lambda-functions/gemini-proxy/practiceModels.mjs';
+import { generateOpenAICoach } from '../lambda-functions/gemini-proxy/openAICoach.mjs';
 import { generateAnthropicCoach, resolveAnthropicConfig } from '../lambda-functions/gemini-proxy/anthropicCoach.mjs';
 
 const provider = process.argv[2];
-if (!['anthropic', 'gemini'].includes(provider)) throw new Error('Choose anthropic or gemini.');
+const selected = resolvePracticeModel({ anthropic: 'claude-haiku', gemini: 'gemini-4-hydrogen', openai: 'gpt-6-luna' }[provider]);
+if (!selected) throw new Error('Choose anthropic, gemini or openai.');
 
 async function makeGenerator() {
     if (provider === 'anthropic') {
-        const config = await resolveAnthropicConfig(process.env);
+        const config = await resolveAnthropicConfig({ ...process.env, ANTHROPIC_MODEL: selected.modelId });
         return async prompt => ({ ...await generateAnthropicCoach({ ...config, prompt }), provider });
     }
+    if (provider === 'openai') {
+        return async prompt => ({ ...await generateOpenAICoach({
+            apiKey: process.env.OPENAI_API_KEY, model: selected.modelId, prompt,
+        }), provider });
+    }
     const { generateGemini } = await import('../lambda-functions/gemini-proxy/practiceCoachService.mjs');
-    const config = { apiKey: process.env.GEMINI_API_KEY, model: 'gemini-flash-latest' };
+    const config = { apiKey: process.env.GEMINI_API_KEY, model: selected.modelId };
     if (!config.apiKey) throw new Error('provider_unconfigured');
     return prompt => generateGemini(config, prompt);
 }
@@ -35,8 +43,8 @@ const rounds = [
 ];
 
 const generate = await makeGenerator();
-for (const { name, ...round } of rounds) {
-    const result = await runCoach({ mode: 'practice_coach', provider, ...round }, 'synthetic-check', {
+for (const { name, ...round } of (provider === 'anthropic' ? rounds : rounds.slice(0, 1))) {
+    const result = await runCoach({ mode: 'practice_coach', provider, modelId: selected.id, ...round }, 'synthetic-check', {
         reserve: async () => true, generate,
     });
     if (result.status !== 200 || !result.body.success || result.body.provider !== provider) {

@@ -182,6 +182,10 @@ export const handler = async (event, context = {}) => {
       }
     };
 
+    // The practice ledger contains internal reservation IDs. Only its aggregate is shown by the coach API.
+    delete userProfile.practiceCoachPoints;
+    delete userProfile.practiceCoachPointsRevision;
+
     logger.info('profile_read_completed', {
       userHash: fingerprintIdentifier(authenticatedUser.userId),
       exists: true,

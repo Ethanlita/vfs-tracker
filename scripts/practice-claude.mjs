@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateAnthropicCoach, resolveAnthropicConfig } from '../lambda-functions/gemini-proxy/anthropicCoach.mjs';
 import { runCoach } from '../lambda-functions/gemini-proxy/practiceCoach.mjs';
+import { DEFAULT_PRACTICE_MODEL_ID, getPracticeModelCatalog, resolvePracticeModel } from '../lambda-functions/gemini-proxy/practiceModels.mjs';
 
 const ASSETS = new Map([
   ['/practice-lab/index.html', 'text/html; charset=utf-8'],
@@ -25,7 +26,7 @@ const JSON_TYPE = 'application/json; charset=utf-8';
 
 // This function is served as an external browser script. Its only capability
 // is a short-lived loopback nonce, and it never receives an API credential.
-function connectFrame() {
+function connectFrame(catalog) {
   const iframe = document.getElementById('studio');
   const config = document.getElementById('preview');
   const available = config.dataset.configured === 'yes';
@@ -44,6 +45,7 @@ function connectFrame() {
       reply('ready', {
         available, status: available ? 'local-api' : 'unconfigured',
         providers: available ? ['anthropic'] : [],
+        ...catalog, quota: null, quotaScope: 'local',
       });
       return;
     }
@@ -62,18 +64,22 @@ function connectFrame() {
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
-        reply('response', { error: result.error || 'provider_unavailable' });
+        reply('response', { error: result.error || 'provider_unavailable', quota: null, quotaScope: 'local' });
         return;
       }
-      reply('response', { provider: result.provider, model: result.model, decision: result.decision });
+      reply('response', {
+        provider: result.provider, model: result.model, modelId: result.modelId,
+        decision: result.decision, quota: null, quotaScope: 'local',
+      });
     } catch {
       reply('response', { error: 'provider_unavailable' });
     }
   });
 }
 
-function page(session, available) {
-  const status = available ? 'Claude 已配置。你可以在练声室里选择把本轮摘要交给 Claude。'
+function page(session, configuredModel) {
+  const available = Boolean(configuredModel);
+  const status = available ? configuredModel.label + ' · 使用本机 API 凭证，每小时最多 12 次。VFS 账户点数不扣除。'
     : '当前使用设备内指导。要连接 Claude，请核对 ANTHROPIC_API_KEY 和可选的 ANTHROPIC_MODEL 后重启预览。';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -123,7 +129,11 @@ export async function startPracticePreview({
   } catch (error) {
     if (error.code !== 'provider_unconfigured') throw error;
   }
-  const configured = Boolean(config);
+  // Restrict the loopback host to the exact API model selected at launch.
+  const catalog = getPracticeModelCatalog(config
+    ? item => item.provider === 'anthropic' && item.modelId === config.model
+    : {});
+  const configuredModel = catalog.models.find(item => item.available);
   let origin;
   let authority;
   let count = 0;
@@ -167,7 +177,12 @@ export async function startPracticePreview({
       const { value, status } = await readBody(req);
       if (status) return json(res, status, { error: status === 413 ? 'request_too_large' : 'invalid_coach_request' });
       if (value?.provider !== 'anthropic') return json(res, 400, { error: 'invalid_coach_request' });
-      if (!configured) return json(res, 503, { error: 'provider_unconfigured' });
+      if (!configuredModel) return json(res, 503, { error: 'provider_unconfigured' });
+      // Legacy provider-only requests may use the entry model. Explicit selection
+      // is required before the server can call a different model on this API key.
+      const selected = resolvePracticeModel(Object.hasOwn(value, 'modelId') ? value.modelId : DEFAULT_PRACTICE_MODEL_ID);
+      if (!selected || selected.provider !== 'anthropic') return json(res, 400, { error: 'invalid_coach_request' });
+      if (selected.id !== configuredModel.id) return json(res, 409, { error: 'model_unavailable' });
       if (busy) return json(res, 429, { error: 'provider_rate_limited' });
       busy = true;
       try {
@@ -178,7 +193,11 @@ export async function startPracticePreview({
             provider: 'anthropic',
           }),
         });
-        return json(res, result.status, result.body);
+        return json(res, result.status, {
+          ...result.body,
+          ...(result.body.success ? { modelId: selected.id } : {}),
+          quota: null, quotaScope: 'local',
+        });
       } finally {
         busy = false;
       }
@@ -188,10 +207,10 @@ export async function startPracticePreview({
     let data;
     if (isShell) {
       contentType = 'text/html; charset=utf-8';
-      data = page(session, configured);
+      data = page(session, configuredModel);
     } else if (req.url === '/bridge.js') {
       contentType = 'text/javascript; charset=utf-8';
-      data = '(' + connectFrame.toString() + ')();';
+      data = '(' + connectFrame.toString() + ')(' + JSON.stringify(catalog) + ');';
     } else if (ASSETS.has(req.url)) {
       contentType = ASSETS.get(req.url);
       data = await readFile(new URL('../public' + req.url, import.meta.url));

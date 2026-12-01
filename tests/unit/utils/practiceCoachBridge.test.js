@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { practiceCoachError, practiceCoachPayload, practiceCoachReply } from '../../../src/utils/practiceCoachBridge.js';
+import { practiceCoachCatalog, practiceCoachFailure, practiceCoachError, practiceCoachPayload, practiceCoachReply } from '../../../src/utils/practiceCoachBridge.js';
 
 const summary = {
   currentCardId: 'anchor-ab', quality: 'ok', effort: 'easy', preference: 'B',
@@ -50,5 +50,31 @@ describe('practice recorder and signed API boundary', () => {
     expect(practiceCoachError({ statusCode: 401 })).toBe('sign-in-required');
     expect(practiceCoachError({ details: { body: { error: 'provider_unconfigured' } }, message: 'private' }))
       .toBe('unavailable');
+  });
+
+  it('retains exactly the quoted model, point price and original request UUID', () => {
+    const priced = { ...round, provider: 'openai', modelId: 'gpt-6-luna', expectedPoints: 1,
+      requestId: 'f1b004ac-5be1-46a1-8f10-e0a41edf1a8e' };
+    expect(practiceCoachPayload(priced)).toEqual(priced);
+    for (const change of [{ requestId: 'bad' }, { modelId: 'arbitrary value' }, { expectedPoints: 0 }]) {
+      expect(practiceCoachPayload({ ...priced, ...change })).toBeNull();
+    }
+    const quota = { limit: 15, remaining: 13, used: 2, nextResetAt: null };
+    const response = { success: true, provider: 'openai', modelId: 'gpt-6-luna',
+      model: 'gpt-6-luna-2026-12-01', quota, decision: selection };
+    expect(practiceCoachReply(response, priced)).toMatchObject({ modelId: 'gpt-6-luna', quota });
+    expect(practiceCoachReply({ ...response, modelId: 'other' }, priced)).toEqual({ error: 'provider_mismatch', quota });
+    const failure = { originalError: { response: { body: JSON.stringify({ error: 'coach_price_changed', quota }) } } };
+    expect(practiceCoachFailure(failure)).toEqual({ error: 'coach_price_changed', quota });
+  });
+
+  it('keeps unconfigured models visible and leaves a missing quota unknown', () => {
+    const unavailable = { id: 'claude-haiku', label: 'Claude Haiku', provider: 'anthropic', modelId: 'claude-haiku-5-5',
+      multiplier: 1, available: false, reason: 'provider_unconfigured' };
+    const catalog = practiceCoachCatalog({ success: true, models: [{ ...unavailable, secret: 'must never reach the iframe' }],
+      defaultModelId: 'claude-haiku', quota: null });
+    expect(catalog.models).toEqual([unavailable]);
+    expect(catalog.quota).toBeNull();
+    expect(practiceCoachCatalog({ success: false })).toBeNull();
   });
 });

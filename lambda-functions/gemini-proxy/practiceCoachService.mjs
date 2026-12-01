@@ -1,84 +1,102 @@
-/**
- * @file 为已通过 Cognito 验证的练习请求提供限额与用户明确选择的模型调用。仅持久化计数与到期时间。
- */
-import { DynamoDBClient, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
-import { SSMClient, GetParameterCommand } from '@aws-sdk/client-ssm';
-import { CoachProviderError, generateAnthropicCoach, providerHttpError, resolveAnthropicConfig } from './anthropicCoach.mjs';
-import { marshall } from '@aws-sdk/util-dynamodb';
+/** @file 为已认证的练习请求读取所选模型、按滚动点数预留与结算，并只调用该供应商。 */
+import { randomUUID } from 'node:crypto';
+import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { getRateLimitConfig } from './rateLimiter.mjs';
-import { runCoach, reserveAllowance } from './practiceCoach.mjs';
+import { CoachProviderError, generateAnthropicCoach, providerHttpError, resolveProviderConfig } from './anthropicCoach.mjs';
+import { generateOpenAICoach } from './openAICoach.mjs';
+import { runCoach } from './practiceCoach.mjs';
+import { resolvePracticeModel } from './practiceModels.mjs';
+import { reservePracticeCoachPoints, commitPracticeCoachPoints, releasePracticeCoachPoints } from './practiceCoachQuota.mjs';
+import { readPracticeCoachSettings } from './practiceCoachSettings.mjs';
 
-const db = new DynamoDBClient({});
 const ssm = new SSMClient({});
+const PROVIDERS = Object.freeze({
+    anthropic: { key: 'ANTHROPIC_API_KEY', param: 'ANTHROPIC_API_KEY_PARAM', path: '/vfs-tracker/anthropic-api-key', entry: 'claude-haiku' },
+    gemini: { key: 'GEMINI_API_KEY', param: 'GEMINI_API_KEY_PARAM', path: '/vfs-tracker/gemini-api-key', entry: 'gemini-4-hydrogen' },
+    openai: { key: 'OPENAI_API_KEY', param: 'OPENAI_API_KEY_PARAM', path: '/vfs-tracker/openai-api-key', entry: 'gpt-6-luna' },
+});
 
-/** 使用原有用户表、管理员配置的建议窗口与上限，按账号原子预留独立的练习教练调用预算。 */
-async function reserve(userId) {
-    const { adviceWindowHours, adviceMaxRequests } = await getRateLimitConfig();
-    return reserveAllowance(async ({ update, condition, values, names }) => {
-        const command = new UpdateItemCommand({
-            TableName: process.env.USERS_TABLE || 'VoiceFemUsers',
-            Key: marshall({ userId }),
-            UpdateExpression: update,
-            ConditionExpression: condition,
-            ExpressionAttributeNames: names,
-            ExpressionAttributeValues: marshall(values),
-        });
-        await db.send(command);
-    }, Date.now(), adviceWindowHours * 3600_000, adviceMaxRequests);
-}
-
-/** @param {string} provider 经校验的供应商。@returns {Promise<object>} 此次调用的模型与服务器凭证。 */
-async function providerConfig(provider) {
-    if (provider === 'anthropic') return resolveAnthropicConfig(process.env, readSecret);
-    if (!process.env.GEMINI_API_KEY?.trim()) throw new CoachProviderError('provider_unconfigured');
-    return { apiKey: process.env.GEMINI_API_KEY.trim(), model: 'gemini-flash-latest' };
-}
-
-/** @param {string} name 已配置的密钥参数名。@returns {Promise<string|undefined>} 解密后的服务器密钥。 */
+/** @param {string} name 已配置的服务端参数名。@returns {Promise<string|undefined>} 解密后的凭据。 */
 async function readSecret(name) {
     const result = await ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
     return result.Parameter?.Value;
 }
 
+/** @param {object} selected 已由目录验证的型号。@returns {Promise<object>} 服务器凭证与上游模型名。 */
+function providerConfig(selected) {
+    const config = PROVIDERS[selected.provider];
+    return resolveProviderConfig({
+        model: selected.modelId, apiKey: process.env[config.key],
+        parameterName: process.env[config.param] || config.path,
+    }, readSecret);
+}
+
 /**
- * 通过原有 Gemini SDK 生成教练选择。
- * @param {object} config 服务端模型和凭证。
- * @param {string} prompt 白名单提示词。
- * @returns {Promise<object>} 文本及由服务端确认的供应商与模型。
+ * 分别检查每个服务端凭证是否可读取，不发出模型请求、不向客户端展示凭据。
+ * @returns {Promise<object>} 键为供应商的可配置性布尔值；具体账户的模型权限在调用时判明。
+ */
+export async function getPracticeProviderAvailability() {
+    const keys = Object.keys(PROVIDERS);
+    const states = await Promise.allSettled(keys.map(key => providerConfig(resolvePracticeModel(PROVIDERS[key].entry))));
+    return Object.fromEntries(keys.map((key, index) => [key, states[index].status === 'fulfilled']));
+}
+
+/**
+ * 保留既有的 Gemini 评测及教练接口，使用调用方指定的服务器模型。
+ * @param {object} config 服务端模型和凭证。@param {string} prompt 由策略生成的文本。
+ * @returns {Promise<object>} 完整动作文本及供应商确认的实际模型版本。
  */
 export async function generateGemini(config, prompt) {
     const client = new GoogleGenerativeAI(config.apiKey);
-    const model = client.getGenerativeModel({
-        model: config.model,
-        generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 256 },
-    });
+    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 512 };
+    if (config.model === 'gemini-4-neon' || config.model === 'gemini-4-hydrogen') {
+        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    }
+    const model = client.getGenerativeModel({ model: config.model, generationConfig });
     try {
-        const result = await model.generateContent(prompt, { timeout: 10000 });
-        return { text: result.response.text(), provider: 'gemini', model: result.response.modelVersion || config.model };
+        const { response } = await model.generateContent(prompt, { timeout: 10000 });
+        if (!response.modelVersion || response.candidates?.[0]?.finishReason !== 'STOP') {
+            throw new CoachProviderError('invalid_coach_decision');
+        }
+        return { text: response.text(), provider: 'gemini', model: response.modelVersion };
     } catch (error) {
+        if (error instanceof CoachProviderError) throw error;
         throw providerHttpError(error.status);
     }
 }
 
+/** @param {object} selected 已确定的产品。@param {object} config 密钥与模型。@param {string} prompt 有限摘要。 */
+async function generate(selected, config, prompt) {
+    if (selected.provider === 'gemini') return generateGemini(config, prompt);
+    const adapter = selected.provider === 'openai' ? generateOpenAICoach : generateAnthropicCoach;
+    return { ...await adapter({ ...config, prompt }), provider: selected.provider };
+}
+
 /**
- * 处理已认证的练习请求；旧客户端省略 provider 时仍使用 Gemini。
- * @param {object} body 用户明确选择的供应商和有限练习摘要。
- * @param {string} userId API Gateway 验证的用户 ID。
- * @param {object} logger 仅记录失败阶段的结构化日志。
- * @returns {Promise<object>} 状态、动作及实际服务方，失败时仅有固定错误码。
+ * 处理已认证请求。按管理端与目录共同确定的倍率收费，不采用来自浏览器的报价扣费。
+ * @param {object} body 请求。@param {string} userId 已认证用户。@param {object} logger 仅记录阶段的日志。
+ * @param {string} gatewayRequestId 旧版未提供请求 ID 时使用的网关请求标识。
+ * @returns {Promise<object>} 客户端可使用的状态、决定及额度，不返回预留令牌。
  */
-export async function practiceCoachResponse(body, userId, logger) {
-    const provider = body.provider ?? 'gemini';
-    let config;
+export async function practiceCoachResponse(body, userId, logger, gatewayRequestId) {
+    const requestId = body.requestId ?? gatewayRequestId ?? randomUUID();
+    let config, quoted, options;
+    const settle = (receipt, change) => change({ userId, requestId, reservationToken: receipt.reservationToken }, options);
     return runCoach(body, userId, {
-        prepare: async () => { config = await providerConfig(provider); },
-        reserve,
-        generate: async prompt => {
-            if (provider === 'gemini') return generateGemini(config, prompt);
-            const generated = await generateAnthropicCoach({ ...config, prompt });
-            return { ...generated, provider: 'anthropic' };
+        prepare: async selected => {
+            const settings = await readPracticeCoachSettings();
+            if (settings.disabledModels.includes(selected.id)) throw new CoachProviderError('model_disabled');
+            quoted = resolvePracticeModel(selected.id, settings.modelMultipliers);
+            if (body.expectedPoints !== undefined && body.expectedPoints !== quoted.multiplier) {
+                throw new CoachProviderError('coach_price_changed');
+            }
+            options = { limit: settings.dailyPoints };
+            config = await providerConfig(quoted);
         },
+        reserve: () => reservePracticeCoachPoints({ userId, requestId, modelId: quoted.id, cost: quoted.multiplier }, options),
+        commit: receipt => settle(receipt, commitPracticeCoachPoints),
+        release: receipt => settle(receipt, releasePracticeCoachPoints),
+        generate: (prompt, selected) => generate(selected, config, prompt),
         onFailure: stage => logger.warn('practice_coach_unavailable', { stage }),
     });
 }

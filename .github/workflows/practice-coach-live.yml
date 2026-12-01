@@ -21,22 +21,23 @@ jobs:
         with:
           node-version: '24'
       - name: Try the two synthetic rounds with Claude
-        id: claude
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node scripts/practice-coach-live.mjs anthropic
+      - name: Check a synthetic round with GPT-6 Luna
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
-          if [[ -z "$ANTHROPIC_API_KEY" ]]; then
-            echo 'Anthropic credential is unavailable to this run.'
-          elif node scripts/practice-coach-live.mjs anthropic; then
-            echo 'verified=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Claude did not complete both rounds.'
+          if [[ -z "$OPENAI_API_KEY" ]]; then
+            echo 'OpenAI credential is unavailable to this run.'
+            exit 1
           fi
+          node scripts/practice-coach-live.mjs openai
       - name: Install the server dependencies for the Google adapter
-        if: steps.claude.outputs.verified != 'true'
+        if: ${{ !cancelled() }}
         run: npm ci --prefix lambda-functions/gemini-proxy --omit=dev --ignore-scripts --no-audit --no-fund
-      - name: Verify with Gemini if Claude did not complete both rounds
-        if: steps.claude.outputs.verified != 'true'
+      - name: Check a synthetic round with Gemini 4 Hydrogen
+        if: ${{ !cancelled() }}
         env:
           GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY }}
         run: |
@@ -66,6 +67,7 @@ jobs:
             scripts/practice-claude.mjs
             lambda-functions/gemini-proxy/anthropicCoach.mjs
             lambda-functions/gemini-proxy/practiceCoach.mjs
+            lambda-functions/gemini-proxy/practiceModels.mjs
             public/practice-lab/index.html
             public/practice-lab/style.css
             public/practice-lab/pitch.js

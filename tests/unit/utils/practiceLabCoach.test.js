@@ -74,4 +74,34 @@ describe('普通话练习教练选卡', () => {
     expect(error.source).toBe('rules');
     expect(coach.applyManualDecision(ready, JSON.stringify(direct), round).source).toBe('manual');
   });
+
+  it.each([
+    ['anthropic', 'claude-haiku', 'claude-haiku-5-5', 1],
+    ['openai', 'gpt-6-luna', 'gpt-6-luna', 3],
+    ['gemini', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 2],
+  ])('keeps the authorized model, price and request identifier when calling %s', async (provider, modelId, model, expectedPoints) => {
+    const requestId = '32df48bc-5774-4c86-84d9-83dc420cfe3c';
+    const quota = { limit: 12, used: expectedPoints, remaining: 12 - expectedPoints, nextResetAt: null };
+    const adapter = vi.fn(async () => ({ success: true, provider, modelId, model, quota, decision: direct }));
+    const options = { ...round, consent: true, provider, modelId, requestId, expectedPoints, requestDecision: adapter };
+    await coach.decideWithAI(ready, { ...options, consent: false });
+    expect(adapter).not.toHaveBeenCalled();
+    const result = await coach.decideWithAI(ready, options);
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(adapter.mock.calls[0][0]).toMatchObject({ mode: 'practice_coach', provider, modelId, requestId, expectedPoints });
+    expect(result).toMatchObject({ ...direct, source: 'ai', model, provider, quota });
+  });
+
+  it('discards the response when the provider selected a different product model', async () => {
+    const options = {
+      ...round, consent: true, provider: 'openai', modelId: 'gpt-6-luna', expectedPoints: 3,
+      requestId: '32df48bc-5774-4c86-84d9-83dc420cfe3c'
+    };
+    for (const responseId of [undefined, 'different-product-id']) {
+      const result = await coach.decideWithAI(ready, { ...options, requestDecision: async () => ({
+        success: true, provider: 'openai', modelId: responseId, model: 'gpt-6-luna', decision: direct
+      }) });
+      expect(result.source).toBe('rules');
+    }
+  });
 });

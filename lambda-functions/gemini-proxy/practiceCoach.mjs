@@ -1,5 +1,10 @@
 /** @file 练习教练动作白名单、状态校验和模型调用边界。此模块不依赖云服务，可离线测试。 */
 import { CoachProviderError, validModelId } from './anthropicCoach.mjs';
+import { resolvePracticeModel } from './practiceModels.mjs';
+
+const DEFAULT_MODEL = Object.freeze({
+    anthropic: 'claude-haiku', gemini: 'gemini-4-hydrogen', openai: 'gpt-6-luna',
+});
 
 const CARDS = Object.freeze({
     'anchor-ab': 'Compare two takes of the original Mandarin sentence 我把地图递给你, with a focus on 递.',
@@ -49,11 +54,17 @@ function validEvidence(value) {
 
 /** 校验完整输入；只允许有限枚举、0–99 整数和无重复候选对。 */
 function validRequest(body) {
-    const fields = ['mode', 'trigger', 'summary', 'eligibleChoices'];
-    if (body && Object.hasOwn(body, 'provider')) {
-        if (!['anthropic', 'gemini'].includes(body.provider)) return false;
-        fields.push('provider');
+    if (!body || typeof body.provider !== 'string' || !Object.hasOwn(DEFAULT_MODEL, body.provider)) return false;
+    const fields = ['mode', 'trigger', 'summary', 'eligibleChoices', 'provider'];
+    for (const key of ['modelId', 'requestId', 'expectedPoints']) {
+        if (Object.hasOwn(body, key)) fields.push(key);
     }
+    if (Object.hasOwn(body, 'modelId') && (typeof body.modelId !== 'string'
+        || resolvePracticeModel(body.modelId)?.provider !== body.provider)) return false;
+    if (Object.hasOwn(body, 'requestId') && (typeof body.requestId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId))) return false;
+    if (Object.hasOwn(body, 'expectedPoints') && (!body.modelId || !Number.isSafeInteger(body.expectedPoints)
+        || body.expectedPoints < 1 || body.expectedPoints > 1000)) return false;
     if (!hasKeys(body, fields) || body.mode !== 'practice_coach'
         || !['stuck', 'round-complete'].includes(body.trigger)) return false;
     const { summary, eligibleChoices } = body;
@@ -88,62 +99,96 @@ function failure(status, error) {
     return { status, body: { success: false, error } };
 }
 
+/** @param {object} receipt 额度服务收据。@returns {object} 可公开的额度字段，不含账户与预留令牌。 */
+function withQuota(result, receipt) {
+    if (receipt && [receipt.limit, receipt.used, receipt.remaining].every(Number.isFinite)) {
+        const { limit, used, remaining, nextResetAt } = receipt;
+        result.body.quota = { limit, used, remaining, nextResetAt: nextResetAt ?? null };
+    }
+    return result;
+}
+
+/** @param {object} raw 模型实际输出。@param {object} body 本轮经过审核的候选。@returns {object} 唯一匹配的动作或错误。 */
+function validateGenerated(raw, body, selected) {
+    if (raw?.provider !== body.provider || !validModelId(raw?.model)) return failure(502, 'provider_unavailable');
+    // 允许供应商为别名返回有日期的快照；不把一档模型的响应标为另一档。
+    const suffix = raw.model.slice(selected.modelId.length);
+    const matchesSelection = raw.model === selected.modelId ||
+        (raw.model.startsWith(selected.modelId) && /^-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{3})$/.test(suffix));
+    if (body.modelId && !matchesSelection) return failure(502, 'provider_unavailable');
+    let choice;
+    try {
+        if (typeof raw.text === 'string' && raw.text.length <= 512) choice = JSON.parse(raw.text);
+    } catch {
+        // 与其他无效或未获准的模型决定同样处理。
+    }
+    const matched = allowedChoice(choice, body.summary.currentCardId)
+        && body.eligibleChoices.find(item => item.action === choice.action && item.cardId === choice.cardId);
+    if (!matched) return failure(422, 'invalid_coach_decision');
+    return { status: 200, body: { success: true, provider: raw.provider, model: raw.model,
+        ...(matchesSelection ? { modelId: selected.id } : {}), decision: { action: matched.action, cardId: matched.cardId } } };
+}
+
+/** @param {unknown} error 供应商异常。@returns {object} 不包含上游文本的结果。 */
+function providerFailure(error) {
+    return error instanceof CoachProviderError ? failure(error.status, error.code) : failure(502, 'provider_unavailable');
+}
+
 /**
- * 处理一次可选的练习指导决策。验证身份及请求、排除仅可本地处置的场景后再尝试模型。
- * @param {object} body 严格白名单的状态摘要与可行动作。
- * @param {string} userId Cognito authorizer 的身份；不传给模型。
- * @param {object} services 配额、文本生成及不含内容的诊断回调。
- * @returns {Promise<object>} HTTP 状态及已校验的结构化结果。
+ * 处理本轮教练请求。先验证、检查配置、按模型预留点数，合格结果才确认扣费。
+ * @param {object} body 有限状态、供应商、可选产品型号和幂等 ID。
+ * @param {string} userId 已验证的账号，永不传给供应商。
+ * @param {object} services 模型配置、额度预留/确认/释放、生成器和无内容的日志回调。
+ * @returns {Promise<object>} HTTP 状态、真实模型、动作和可公开的额度。
  */
-export async function runCoach(body, userId, { prepare, reserve, generate, onFailure = () => {} }) {
+export async function runCoach(body, userId, { prepare, reserve, commit, release, generate, onFailure = () => {} }) {
     if (!userId) return failure(401, 'authentication_required');
     if (!validRequest(body)) return failure(400, 'invalid_coach_request');
     const { summary, eligibleChoices } = body;
-    if (summary.effort === 'pain' || summary.effort === 'high'
-        || summary.intent === 'pause' || summary.quality === 'insufficient') {
-        return failure(422, 'local_guidance_required');
-    }
-    // 唯一的可用动作交回本地，不将规则结果标成模型决策。
-    if (eligibleChoices.length === 1) return failure(422, 'local_guidance_required');
+    if (summary.effort === 'pain' || summary.effort === 'high' || summary.intent === 'pause'
+        || summary.quality === 'insufficient' || eligibleChoices.length === 1) return failure(422, 'local_guidance_required');
+    const selected = resolvePracticeModel(body.modelId ?? DEFAULT_MODEL[body.provider]);
     if (prepare) {
-        try {
-            await prepare();
-        } catch (error) {
+        try { await prepare(selected); } catch (error) {
             onFailure('configuration');
-            return error instanceof CoachProviderError ? failure(error.status, error.code) : failure(502, 'provider_unavailable');
+            return providerFailure(error);
         }
     }
+    let receipt;
     try {
-        if (!await reserve(userId)) return failure(429, 'coach_quota_reached');
+        receipt = await reserve(userId, selected);
+        if (!receipt) return failure(429, 'coach_quota_reached');
+        if (receipt.ok === false) return withQuota(failure(receipt.status, receipt.reason), receipt);
     } catch {
         onFailure('quota');
         return failure(503, 'coach_unavailable');
     }
-    let generated;
+    let result;
     try {
-        generated = await generate(coachPrompt(body));
+        result = validateGenerated(await generate(coachPrompt(body), selected), body, selected);
     } catch (error) {
-        onFailure('model');
-        return error instanceof CoachProviderError ? failure(error.status, error.code) : failure(502, 'provider_unavailable');
+        result = providerFailure(error);
     }
-    if (generated?.provider !== (body.provider ?? 'gemini') || !validModelId(generated?.model)) {
-        onFailure('provider');
-        return failure(502, 'provider_unavailable');
-    }
-    const { text: raw, provider, model } = generated;
-    let choice;
     try {
-        if (typeof raw === 'string' && raw.length <= 512) choice = JSON.parse(raw);
+        if (result.status !== 200) {
+            onFailure(result.body.error === 'invalid_coach_decision' ? 'decision' : 'model');
+            if (release) {
+                const refunded = await release(receipt);
+                if (!refunded?.ok) return failure(503, 'coach_unavailable');
+                return withQuota(result, refunded);
+            }
+            return result;
+        }
+        if (commit) {
+            const charged = await commit(receipt);
+            if (!charged?.ok) return withQuota(failure(charged?.status || 503, charged?.reason || 'coach_unavailable'), charged);
+            return withQuota(result, charged);
+        }
+        return withQuota(result, receipt);
     } catch {
-        // 无效 JSON 走下方与未审核模型输出相同的回退分支。
+        onFailure('quota');
+        return failure(503, 'coach_unavailable');
     }
-    const matched = allowedChoice(choice, summary.currentCardId)
-        && eligibleChoices.find(item => item.action === choice.action && item.cardId === choice.cardId);
-    if (!matched) {
-        onFailure('decision');
-        return failure(422, 'invalid_coach_decision');
-    }
-    return { status: 200, body: { success: true, provider, model, decision: { action: matched.action, cardId: matched.cardId } } };
 }
 
 /**

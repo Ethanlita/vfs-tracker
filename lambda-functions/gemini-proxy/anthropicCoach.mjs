@@ -6,6 +6,8 @@ const FAILURE_STATUS = Object.freeze({
     provider_rate_limited: 429,
     provider_unavailable: 502,
     invalid_coach_decision: 422,
+    coach_price_changed: 409,
+    model_disabled: 409,
 });
 
 /** 仅向客户端暴露固定错误码；不包含远端响应、凭证、提示词或供应商异常详情。 */
@@ -34,18 +36,17 @@ export function validModelId(model) {
 }
 
 /**
- * 读取服务端 Anthropic 设置，先检查模型，再按需读取唯一配置的 SSM 参数。
- * @param {object} env 环境变量，也可使用本地进程持有的 API 密钥。
- * @param {Function} readSecret 根据参数名解密，错误以固定码返回。
- * @returns {Promise<{apiKey:string,model:string}>} 本次调用的配置，禁止记录或传回浏览器。
+ * 解析单次选模的服务端凭证，在环境密钥缺失时只读取本供应商对应的 SSM 参数。
+ * @param {object} settings 模型、可选进程密钥及参数名。
+ * @param {Function} readSecret 根据参数名读取配置的凭据。
+ * @returns {Promise<{apiKey:string,model:string}>} 仅留在服务端的凭据与模型。
  */
-export async function resolveAnthropicConfig(env, readSecret) {
-    const model = env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
+export async function resolveProviderConfig({ model, apiKey: rawKey, parameterName }, readSecret) {
     if (!validModelId(model)) throw new CoachProviderError('provider_unconfigured');
-    let apiKey = env.ANTHROPIC_API_KEY?.trim();
-    if (!apiKey && readSecret) {
+    let apiKey = rawKey?.trim();
+    if (!apiKey && parameterName && readSecret) {
         try {
-            apiKey = (await readSecret(env.ANTHROPIC_API_KEY_PARAM || '/vfs-tracker/anthropic-api-key'))?.trim();
+            apiKey = (await readSecret(parameterName))?.trim();
         } catch (error) {
             if (error.name === 'ParameterNotFound') throw new CoachProviderError('provider_unconfigured');
             if (['AccessDeniedException', 'AccessDenied', 'InvalidKeyId'].includes(error.name)) {
@@ -56,6 +57,18 @@ export async function resolveAnthropicConfig(env, readSecret) {
     }
     if (!apiKey) throw new CoachProviderError('provider_unconfigured');
     return { apiKey, model };
+}
+
+/**
+ * 从旧版预览环境读取 Anthropic 配置。显式提供 model 时优先采用服务端目录的选择。
+ * @param {object} env 服务端环境。@param {Function} readSecret 可选的 SSM 读取器。
+ * @param {string} model 供预览或已解析目录使用的真实模型 ID。@returns {Promise<object>} 模型及密钥。
+ */
+export async function resolveAnthropicConfig(env, readSecret, model = env.ANTHROPIC_MODEL || 'claude-haiku-5-5') {
+    return resolveProviderConfig({
+        model, apiKey: env.ANTHROPIC_API_KEY,
+        parameterName: env.ANTHROPIC_API_KEY_PARAM || '/vfs-tracker/anthropic-api-key',
+    }, readSecret);
 }
 
 /**

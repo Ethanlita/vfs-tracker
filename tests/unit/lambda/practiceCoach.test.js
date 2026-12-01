@@ -2,11 +2,13 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { CoachProviderError, resolveAnthropicConfig, generateAnthropicCoach } from '../../../lambda-functions/gemini-proxy/anthropicCoach.mjs';
+import { generateOpenAICoach } from '../../../lambda-functions/gemini-proxy/openAICoach.mjs';
+import { resolvePracticeModel } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { runCoach, reserveAllowance } from '../../../lambda-functions/gemini-proxy/practiceCoach.mjs';
 
 function request() {
     return {
-        mode: 'practice_coach', trigger: 'stuck',
+        mode: 'practice_coach', provider: 'gemini', trigger: 'stuck',
         summary: { currentCardId: 'anchor-ab', quality: 'ok', effort: 'easy', preference: 'B',
             goalFit: 'closer', intent: 'switch', completedRounds: 2 },
         eligibleChoices: [{ action: 'redo', cardId: 'anchor-ab' }, { action: 'switch', cardId: 'word-contrast' }],
@@ -250,4 +252,108 @@ it('returns typed provider failures without free-text upstream errors, truncated
             ok: true, json: async () => ({ ...base, ...patch })
         }) }), { code: 'invalid_coach_decision' });
     }
+});
+
+it('dispatches each logical model to its own provider and confirms only the server-selected tier', async () => {
+    const ids = ['claude-haiku', 'claude-sonnet', 'claude-opus', 'gemini-4-hydrogen', 'gemini-4-neon',
+        'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol'];
+    for (const id of ids) {
+        const model = resolvePracticeModel(id);
+        const b = { ...request(), provider: model.provider, modelId: id,
+            requestId: 'd26274a2-f14b-4e1e-976c-45a130e4c656', expectedPoints: model.multiplier };
+        const calls = [];
+        const spent = { ok: true, status: 200, limit: 24, used: model.multiplier,
+            remaining: 24 - model.multiplier, nextResetAt: null };
+        const deps = {
+            prepare: async choice => calls.push(['prepare', choice.id]),
+            reserve: async (user, choice) => { calls.push(['reserve', choice.id]); return { ...spent, reservationToken: 'private' }; },
+            commit: async hold => { calls.push(['commit', hold.reservationToken]); return spent; },
+            release: async () => { throw Error('should not refund a usable choice'); },
+            generate: async (prompt, choice) => {
+                calls.push(['generate', choice.modelId]);
+                return { provider: choice.provider, model: choice.modelId + '-2026-12-01', text: JSON.stringify(b.eligibleChoices[0]) };
+            }
+        };
+        const out = await runCoach(b, 'member', deps);
+        assert.equal(out.status, 200);
+        assert.equal(out.body.modelId, id);
+        assert.equal(out.body.model, model.modelId + '-2026-12-01');
+        assert.equal(out.body.quota.remaining, 24 - model.multiplier);
+        assert.ok(!JSON.stringify(out.body).includes('private'));
+        assert.deepEqual(calls, [['prepare', id], ['reserve', id], ['generate', model.modelId], ['commit', 'private']]);
+        b.provider = model.provider === 'openai' ? 'gemini' : 'openai';
+        assert.equal((await runCoach(b, 'member', deps)).status, 400);
+        assert.equal(calls.length, 4);
+    }
+});
+
+it('blocks unknown IDs or invalid consent fields before spending; handles retries, price change and refunds', async () => {
+    const b = { ...request(), provider: 'openai', modelId: 'gpt-6-luna', expectedPoints: 1 };
+    const balance = { limit: 24, remaining: 24, used: 0, nextResetAt: null };
+    const fail = () => { throw Error('unexpected spend'); };
+    for (const patch of [{ provider: undefined }, { provider: ['openai'] }, { provider: { toString: 1 } }, { modelId: 'gpt-6.2-sol-private' }, { modelId: 'constructor' },
+        { requestId: 'not-a-uuid' }, { expectedPoints: 0 }, { expectedPoints: 1.1 }, { expectedPoints: 1001 },
+        { cost: 1 }, { preview: true }]) {
+        const bad = { ...b, ...patch };
+        assert.equal((await runCoach(bad, 'user', { reserve: fail, generate: fail })).status, 400);
+    }
+    const price = await runCoach(b, 'user', {
+        prepare: () => { throw new CoachProviderError('coach_price_changed'); }, reserve: fail, generate: fail
+    });
+    assert.equal(price.status, 409);
+    assert.equal(price.body.error, 'coach_price_changed');
+    const disabled = await runCoach(b, 'user', {
+        prepare: () => { throw new CoachProviderError('model_disabled'); }, reserve: fail, generate: fail
+    });
+    assert.equal(disabled.status, 409);
+    assert.equal(disabled.body.error, 'model_disabled');
+    for (const [status, reason] of [[429, 'coach_quota_reached'], [409, 'coach_request_in_progress'], [409, 'coach_request_completed']]) {
+        const denied = await runCoach(b, 'user', {
+            reserve: () => ({ ok: false, status, reason, ...balance }), generate: fail
+        });
+        assert.equal(denied.status, status);
+        assert.deepEqual(denied.body, { success: false, error: reason, quota: balance });
+    }
+    for (const generate of [
+        () => { throw new CoachProviderError('provider_rate_limited'); },
+        () => ({ text: 'invalid JSON', model: 'gpt-6-luna', provider: 'openai' }),
+        () => ({ text: JSON.stringify(b.eligibleChoices[0]), model: 'gpt-6.2-sol', provider: 'openai' }),
+        () => ({ text: JSON.stringify(b.eligibleChoices[0]), model: 'gpt-6-luna-mini', provider: 'openai' }),
+    ]) {
+        let refunds = 0;
+        const out = await runCoach(b, 'member', { generate,
+            reserve: async () => ({ ok: true, reservationToken: 'private' }), commit: fail,
+            release: async hold => { assert.equal(hold.reservationToken, 'private'); refunds++; return { ok: true, ...balance }; } });
+        assert.equal(refunds, 1);
+        assert.deepEqual(out.body.quota, balance);
+        assert.equal(out.body.success, false);
+    }
+});
+
+it('uses the first-party OpenAI Responses API without state or tools and rejects refusals or incomplete replies', async () => {
+    const data = { object: 'response', status: 'completed', error: null, model: 'gpt-6-luna-2026-12-01',
+        output: [{ type: 'reasoning' }, { type: 'message', status: 'completed', role: 'assistant',
+            content: [{ type: 'output_text', text: '{"action":"redo","cardId":"anchor-ab"}' }] }] };
+    let sent;
+    const options = { apiKey: 'test-key', model: 'gpt-6-luna', prompt: 'structured summary' };
+    const run = reply => generateOpenAICoach({ ...options, fetchImpl: async (url, opts) => {
+        sent = { url, opts, body: JSON.parse(opts.body) };
+        return { ok: true, json: async () => reply };
+    } });
+    const accepted = await run(data);
+    assert.equal(accepted.model, data.model);
+    assert.equal(sent.url, 'https://api.openai.com/v1/responses');
+    assert.equal(sent.body.model, options.model);
+    assert.equal(sent.body.store, false);
+    assert.equal(sent.opts.redirect, 'error');
+    assert.equal(sent.opts.headers.authorization, 'Bearer test-key');
+    assert.equal(sent.body.tools, undefined);
+    assert.ok(!sent.opts.body.includes('test-key'));
+    for (const patch of [{ status: 'incomplete' }, { model: 'other-vendor' }, { output: [] },
+        { output: [{ type: 'function_call' }] }, { output: [data.output[1], data.output[1]] },
+        { output: [{ ...data.output[1], content: [{ type: 'refusal', refusal: 'sensitive detail' }] }] }]) {
+        await assert.rejects(run({ ...data, ...patch }), { code: 'invalid_coach_decision' });
+    }
+    await assert.rejects(generateOpenAICoach({ ...options, fetchImpl: async () => ({ ok: false, status: 429 }) }),
+        { code: 'provider_rate_limited' });
 });

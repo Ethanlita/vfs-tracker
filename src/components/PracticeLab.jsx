@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { requestPracticeCoach } from '../api.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useDocumentMeta } from '../hooks/useDocumentMeta';
-import { practiceCoachError, practiceCoachPayload, practiceCoachReply } from '../utils/practiceCoachBridge.js';
+import { practiceCoachCatalog, practiceCoachFailure, practiceCoachPayload, practiceCoachReply } from '../utils/practiceCoachBridge.js';
 
 export default function PracticeLab() {
   const frame = useRef(null);
@@ -14,6 +14,7 @@ export default function PracticeLab() {
     const origin = window.location.origin;
     let active = true;
     let pending = false;
+    let catalogRequest;
     async function onMessage(event) {
       if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
       const { type, requestId, payload } = event.data || {};
@@ -25,8 +26,26 @@ export default function PracticeLab() {
       };
       if (type === 'vfs:coach:hello') {
         const status = !navigator.onLine ? 'offline' : owner ? 'signed-in' : 'sign-in-required';
-        reply({ type: 'vfs:coach:ready', available: status === 'signed-in', status,
-          providers: status === 'signed-in' ? ['anthropic', 'gemini'] : [] });
+        if (status !== 'signed-in') {
+          reply({ type: 'vfs:coach:ready', available: false, status, providers: [], models: [], quota: null });
+          return;
+        }
+        if (payload?.version !== 2) {
+          // Previously cached recorders use provider-only selection and expect an immediate hello.
+          reply({ type: 'vfs:coach:ready', available: true, status, providers: ['anthropic', 'gemini'] });
+          return;
+        }
+        try {
+          catalogRequest ||= requestPracticeCoach({ mode: 'practice_coach_catalog' }, owner);
+          const catalog = practiceCoachCatalog(await catalogRequest);
+          if (!catalog) throw new Error('catalog-unavailable');
+          const enabled = [...new Set(catalog.models.filter(row => row.available).map(row => row.provider))];
+          reply({ type: 'vfs:coach:ready', status, available: enabled.length > 0, providers: enabled, ...catalog });
+        } catch {
+          reply({ type: 'vfs:coach:ready', status: 'catalog-unavailable', available: false, providers: [], quota: null });
+        } finally {
+          catalogRequest = undefined;
+        }
         return;
       }
       if (type !== 'vfs:coach:request') return;
@@ -42,7 +61,7 @@ export default function PracticeLab() {
         const result = await requestPracticeCoach(safe, owner);
         reply({ type: 'vfs:coach:response', ...practiceCoachReply(result, safe) });
       } catch (error) {
-        reply({ type: 'vfs:coach:response', error: practiceCoachError(error) });
+        reply({ type: 'vfs:coach:response', ...practiceCoachFailure(error) });
       } finally {
         pending = false;
       }

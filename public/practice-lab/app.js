@@ -19,7 +19,9 @@
   let goalFit = 'unsure';
   let effort = 'unknown';
   let mode = 'adaptive';
-  let connection = { status: 'checking', providers: [] };
+  let connection = { status: 'checking', providers: [], models: [], quota: null };
+  let selectedModel = null;
+  const submissions = new Map();
   let connectionVersion = 0;
   let activeModelRequest = null;
   let message = '';
@@ -62,6 +64,10 @@
   }
 
   function invalidateDecision() {
+    if (activeModelRequest) {
+      connectionVersion++;
+      connection.quota = null;
+    }
     activeModelRequest?.controller.abort();
     activeModelRequest = null;
     decisionVersion++;
@@ -223,6 +229,7 @@
   }
 
   function clearPair() {
+    submissions.clear();
     takeVersion.A++;
     takeVersion.B++;
     invalidateDecision();
@@ -309,17 +316,58 @@
     render();
   }
 
-  // Each click grants consent for this one completed round and the named provider only.
-  async function askProvider(provider) {
-    if (!decisionState || activeModelRequest || mode !== 'adaptive' || usesDemo() ||
-        !connection.providers.includes(provider)) return;
+  function submissionKey(row) {
+    return JSON.stringify([row.id, row.multiplier, takeVersion.A, takeVersion.B, takes.A?.start, takes.A?.end,
+      takes.B?.start, takes.B?.end, trigger, decisionState]);
+  }
+
+  function canSpend(row) {
+    return row?.available === true && (!connection.quota || connection.quota.remaining >= row.multiplier);
+  }
+
+  // A new model, quote or assessment requires a new consent. Retrying the same submission uses the original UUID.
+  async function askSelected() {
+    const row = connection.models.find(item => item.id === selectedModel);
+    if (!decisionState || activeModelRequest || mode !== 'adaptive' || usesDemo() || !row) return;
+    const key = submissionKey(row);
+    let submission = submissions.get(key);
+    if (submission?.settled || (!canSpend(row) && !submission?.uncertain) || !row.available) return;
+    if (!submission) {
+      const crypto = window.crypto;
+      if (!crypto?.getRandomValues) {
+        notice('当前浏览器无法建立可靠的提交编号，可以继续使用本地规则。'); return;
+      }
+      let id;
+      if (crypto.randomUUID) id = crypto.randomUUID();
+      else {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+      }
+      submission = { id, uncertain: false, settled: false };
+      submissions.set(key, submission);
+    }
     const version = decisionVersion;
     const controller = new AbortController();
-    activeModelRequest = { provider, controller };
+    activeModelRequest = { controller, id: row.id };
     render();
     try {
-      const next = await coach.decideWithAI(decisionState, { trigger, mode, provider, consent: true, signal: controller.signal });
-      if (decisionVersion === version && !controller.signal.aborted) result = next;
+      const next = await coach.decideWithAI(decisionState, { trigger, mode, provider: row.provider, modelId: row.id,
+        expectedPoints: row.multiplier, requestId: submission.id, consent: true, signal: controller.signal });
+      if (decisionVersion !== version || controller.signal.aborted || !next) return;
+      result = next;
+      submission.settled = next.source === 'ai' || next.errorCode === 'coach_request_completed';
+      if (submission.settled) submission.result = next;
+      submission.uncertain = ['timeout', 'unavailable', 'coach_request_in_progress'].includes(next.errorCode);
+      // A lost response may have charged the account. Only the server supplies the new balance.
+      connectionVersion++;
+      connection.quota = next.quota || null;
+      if (['coach_price_changed', 'model_disabled', 'model_unavailable', 'provider_unconfigured'].includes(next.errorCode)) {
+        connection.models = [];
+        await checkConnection();
+      }
     } finally {
       if (activeModelRequest?.controller === controller) {
         activeModelRequest = null;
@@ -333,16 +381,22 @@
     const next = await coach.getAIConnection();
     if (version !== connectionVersion) return;
     connection = next;
+    const retained = next.models.find(row => row.id === selectedModel);
+    if (!retained) {
+      const preferred = next.models.find(row => row.id === next.defaultModelId && row.available);
+      selectedModel = (preferred || next.models.find(row => row.available) || next.models[0])?.id || null;
+    }
     // A handshake contains no practice data. Keep the focused recording controls intact.
     for (const status of host.querySelectorAll('[data-coach-connection]')) status.textContent = connectionText();
-    if (result && !activeModelRequest) render();
+    if (!recording && !pendingMicrophone && !activeModelRequest) render();
   }
 
   function connectionText() {
     const texts = {
       checking: '正在检查在线教练入口…',
-      'signed-in': '已登录。完成练习后可请求站内模型，返回选卡后显示实际模型名。',
-      'local-api': '已连接本机教练入口。点选 Claude 将使用本机配置的 API，计入该凭证的用量。',
+      'signed-in': '已登录。目录中的模型可按轮选择，服务端返回结果时显示实际模型名。',
+      'local-api': '本机入口使用配置的 API 凭证，账号点数与 API 用量分开显示。',
+      'catalog-unavailable': '当前入口尚未提供模型目录和价格。可继续使用本地规则，或稍后重新读取。',
       'sign-in-required': '登录 VFS Tracker 后可请求站内模型；也可以在自己的 Claude 对话中手动选卡。',
       unconfigured: '本机教练入口尚未配置 API 凭证，可以使用本地规则或手动选卡。',
       offline: '当前离线，可以继续录音并使用本地规则。',
@@ -355,6 +409,63 @@
     const p = element('p', 'muted', connectionText());
     p.setAttribute('data-coach-connection', '');
     return p;
+  }
+
+  function unavailableReason(row) {
+    if (row.reason === 'provider_unconfigured') return '服务端未配置密钥或未启用此供应商';
+    if (row.reason === 'unverified') return '模型名称尚未核实';
+    if (row.reason === 'unknown-cost') return '点数未知';
+    return '未启用';
+  }
+
+  function drawModelChoice() {
+    const group = element('section', '');
+    group.append(connectionMessage());
+    if (!connection.models.length) {
+      if (connection.status === 'catalog-unavailable') group.append(button('重新读取模型和额度', checkConnection));
+      return group;
+    }
+    const label = element('label', 'field', '在线教练模型');
+    const select = element('select');
+    select.disabled = Boolean(activeModelRequest);
+    for (const row of connection.models) {
+      const price = row.multiplier === null ? '点数未知' : row.multiplier + ' 点';
+      const option = element('option', '', row.label + ' · ' + price + (row.available ? '' : ' · ' + unavailableReason(row)));
+      option.value = row.id;
+      option.disabled = !row.available;
+      select.append(option);
+    }
+    select.value = selectedModel || '';
+    select.onchange = () => {
+      selectedModel = select.value;
+      const chosen = connection.models.find(row => row.id === selectedModel);
+      if (decisionState && chosen) {
+        result = submissions.get(submissionKey(chosen))?.result || coach.decide(decisionState, { trigger, mode });
+      }
+      render();
+    };
+    label.append(select);
+    group.append(label);
+    if (connection.verifiedAt) group.append(element('p', 'muted', '目录核对日期 ' + connection.verifiedAt + '。模型访问权限由实际请求确认。'));
+    const row = connection.models.find(entry => entry.id === selectedModel);
+    if (row) {
+      const note = row.multiplier === null ? '本轮点数未知' : '本轮需 ' + row.multiplier + ' 点';
+      group.append(element('p', 'metric', note + (row.modelId ? ' · ' + row.modelId : '')));
+      if (!row.available) group.append(element('p', 'muted', unavailableReason(row)));
+    }
+    const q = connection.quota;
+    group.append(element('p', 'muted', q ? '剩余 ' + q.remaining + ' / ' + q.limit + ' 点 · 已用及暂占 ' + q.used + ' 点'
+      : '剩余额度未知'));
+    if (connection.status === 'local-api') group.append(element('p', 'muted', '显示的是站内点数费率。本机试用的 API 用量由本机凭证承担，站内账号不扣点。'));
+    if (q?.nextResetAt) {
+      const formatted = new Date(q.nextResetAt).toLocaleString('zh-CN');
+      group.append(element('p', 'muted', '预计最早释放点数：' + formatted));
+    }
+    if (row?.available && q && q.remaining < row.multiplier) group.append(element('p', 'notice', '剩余点数不足。'));
+    const refresh = button('刷新模型和额度', checkConnection);
+    refresh.disabled = Boolean(activeModelRequest);
+    group.append(refresh);
+    return group;
   }
 
   function go(destination) {
@@ -504,19 +615,16 @@
       const options = { mode, trigger };
       const prompt = coach.makeManualPrompt(decisionState, options);
       if (prompt) {
-        panel.append(element('h3', '', '让模型选下一张卡'), connectionMessage());
-        if (connection.providers.length) {
-          panel.append(element('p', 'muted', '每次点选仅向所选服务发送本轮练习卡、自评、回合数和已确认的基频差。录音留在设备上。'));
-          const online = element('div', 'control-row');
-          for (const provider of connection.providers) {
-            const name = provider === 'anthropic' ? 'Claude' : 'Gemini';
-            const asking = activeModelRequest?.provider === provider;
-            const ask = button(asking ? '正在等待 ' + name + '…' : '同意将本轮摘要发给 ' + name + ' 选卡',
-              () => askProvider(provider), provider === 'anthropic' ? 'primary' : 'secondary');
-            ask.disabled = Boolean(activeModelRequest);
-            online.append(ask);
-          }
-          panel.append(online);
+        panel.append(element('h3', '', '让模型选下一张卡'), drawModelChoice());
+        const row = connection.models.find(entry => entry.id === selectedModel);
+        if (row) {
+          const previous = submissions.get(submissionKey(row));
+          const asking = Boolean(activeModelRequest);
+          const text = asking ? '正在等待模型…' : previous?.settled ? '本次模型请求已结算'
+            : row.multiplier === null ? '点数未知' : '同意发送本轮摘要（' + row.multiplier + ' 点）';
+          const ask = button(text, askSelected, 'primary');
+          ask.disabled = asking || !row.available || Boolean(previous?.settled) || (!canSpend(row) && !previous?.uncertain);
+          panel.append(element('p', 'muted', '仅发送本轮练习卡、自评、回合数和已确认的基频差。录音留在设备上。'), ask);
         }
         const details = element('details');
         const output = element('textarea');
@@ -633,7 +741,8 @@
           } else effort = v;
         }),
       field('教练方式', [['adaptive', '自适应'], ['fixed', '固定顺序']], mode, v => { mode = v; }),
-      connectionMessage(),
+      result && decisionState && !usesDemo() && coach.makeManualPrompt(decisionState, { trigger, mode })
+        ? connectionMessage() : drawModelChoice(),
       button('完成本轮，给我反馈', () => evaluate('round-complete'), 'primary'),
       button('没找到感觉', () => evaluate('stuck')));
     host.append(observations);

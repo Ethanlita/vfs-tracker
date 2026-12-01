@@ -10,6 +10,7 @@
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { practiceCoachResponse } from './practiceCoachService.mjs';
+import { practiceCoachCatalogResponse } from './practiceCoachCatalogService.mjs';
 import {
     createStructuredLogger,
     describeError,
@@ -159,11 +160,12 @@ export const handler = async (event, context = {}) => {
         return createResponse(400, { success: false, error: 'Invalid JSON in request body.' });
     }
 
-    if (body?.mode !== undefined && body.mode !== 'practice_coach') {
+    const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog';
+    if (body?.mode !== undefined && !isPractice) {
         return createResponse(400, { success: false, error: 'Unsupported mode.' });
     }
     const user_prompt = body?.prompt;
-    if (body?.mode !== 'practice_coach' && (!user_prompt || typeof user_prompt !== 'string')) {
+    if (!isPractice && (!user_prompt || typeof user_prompt !== 'string')) {
         logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
         return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
     }
@@ -174,8 +176,10 @@ export const handler = async (event, context = {}) => {
         logger.warn('identity_missing');
         return createResponse(401, { success: false, error: 'Unable to identify user.' });
     }
-    if (body.mode === 'practice_coach') {
-        const result = await practiceCoachResponse(body, userId, logger);
+    if (isPractice) {
+        const result = body.mode === 'practice_coach_catalog'
+            ? await practiceCoachCatalogResponse(body, userId, logger)
+            : await practiceCoachResponse(body, userId, logger, event.requestContext?.requestId);
         return createResponse(result.status, result.body);
     }
     // 普通建议继续使用 Gemini 原有配置与处理流程。

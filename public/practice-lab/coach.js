@@ -191,8 +191,8 @@
     return p && p.modelChoices.length > 1 && p.mode !== 'fixed' && !paused(p.summary) && p.summary.quality !== 'insufficient'
       && p.summary.intent === 'continue';
   }
-  function modelPayload(p, provider) {
-    return { mode: 'practice_coach', provider, trigger: p.trigger, summary: p.summary,
+  function modelPayload(p, provider, selected) {
+    return { mode: 'practice_coach', provider, ...selected, trigger: p.trigger, summary: p.summary,
       eligibleChoices: p.modelChoices.map(function (c) { return choice(c.action, c.cardId); }) };
   }
   function approved(p, value) {
@@ -247,18 +247,54 @@
     });
   }
 
-  const providerNames = { anthropic: 'Claude', gemini: 'Gemini' };
-  const connectionStates = ['signed-in', 'local-api', 'unconfigured', 'sign-in-required', 'offline'];
+  const providerNames = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI' };
+  const isUUID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+  const validKey = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value);
+  const validApiModel = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(value);
+  const validCost = value => Number.isInteger(value) && value > 0 && value <= 1000;
+  const connectionStates = ['signed-in', 'local-api', 'unconfigured', 'sign-in-required', 'offline', 'catalog-unavailable'];
+
+  function readQuota(q) {
+    if (!q || !['limit', 'used', 'remaining'].every(key => Number.isSafeInteger(q[key]) && q[key] >= 0) ||
+      q.remaining > q.limit || !(q.nextResetAt === null || (typeof q.nextResetAt === 'string' &&
+        q.nextResetAt.length <= 40 && Number.isFinite(Date.parse(q.nextResetAt))))) return null;
+    return { limit: q.limit, used: q.used, remaining: q.remaining, nextResetAt: q.nextResetAt };
+  }
+
+  function readCatalog(reply) {
+    const seen = new Set();
+    const models = [];
+    const verifiedAt = typeof reply.verifiedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(reply.verifiedAt)
+      && Number.isFinite(Date.parse(reply.verifiedAt)) ? reply.verifiedAt : null;
+    if (Array.isArray(reply.models)) {
+      for (const row of reply.models.slice(0, 50)) {
+        if (!row || !validKey(row.id) || seen.has(row.id) || typeof row.provider !== 'string' || !Object.hasOwn(providerNames, row.provider)) continue;
+        seen.add(row.id);
+        const named = validApiModel(row.modelId) && typeof row.label === 'string' && row.label.trim().length > 0 && row.label.length <= 100;
+        const knownCost = validCost(row.multiplier);
+        const available = reply.available === true && row.available === true && named && verifiedAt !== null && row.verified !== false && knownCost && !row.reason;
+        const reason = (!named || !verifiedAt || row.verified === false) ? 'unverified' : !knownCost ? 'unknown-cost' : row.reason || 'model_unavailable';
+        models.push({ id: row.id, label: named ? row.label : row.id, provider: row.provider,
+          modelId: named ? row.modelId : null, multiplier: knownCost ? row.multiplier : null,
+          available, reason: available ? null : reason });
+      }
+    }
+    return { models, defaultModelId: validKey(reply.defaultModelId) ? reply.defaultModelId : null,
+      verifiedAt,
+      quota: readQuota(reply.quota), providers: [...new Set(models.filter(row => row.available).map(row => row.provider))] };
+  }
 
   async function getAIConnection(options) {
+    const empty = { status: 'standalone', providers: [], models: [], quota: null };
     try {
-      const reply = await hostMessage('hello', 'ready', null, options && options.signal, 2000);
-      if (!connectionStates.includes(reply.status)) return { status: 'standalone', providers: [] };
-      const providers = reply.available === true && Array.isArray(reply.providers)
-        ? ['anthropic', 'gemini'].filter(id => reply.providers.includes(id)) : [];
-      return { status: reply.status, providers };
+      const reply = await hostMessage('hello', 'ready', { version: 2 }, options && options.signal, 14000);
+      if (!connectionStates.includes(reply.status)) return empty;
+      if (!Array.isArray(reply.models) && ['signed-in', 'local-api'].includes(reply.status)) {
+        return { ...empty, status: 'catalog-unavailable' };
+      }
+      return { status: reply.status, ...readCatalog(reply) };
     } catch {
-      return { status: 'standalone', providers: [] };
+      return empty;
     }
   }
 
@@ -269,6 +305,13 @@
 
   function remoteFailure(code, name) {
     const explanations = {
+      coach_price_changed: '模型价格已变，请查看新价格再确认。',
+      coach_request_completed: '相同请求已结算，可以查看当前余额。',
+      coach_request_in_progress: '同一请求仍在处理，可以稍后使用原请求重试。',
+      coach_request_conflict: '上次请求与当前选择不一致，请重新核对这一轮。',
+      model_unavailable: '所选模型尚未启用。',
+      model_disabled: '所选模型尚未启用。',
+      insufficient_points: '剩余点数不足。',
       provider_unconfigured: '当前主机还没有配置 ' + name + ' 的 API 凭证。',
       provider_authentication_failed: name + ' 未接受主机的 API 凭证。',
       provider_access_denied: '主机凭证无权使用所选的 ' + name + ' 模型。',
@@ -291,27 +334,37 @@
     // The previous authenticated client requested Gemini without specifying a provider.
     const provider = options.provider === undefined ? 'gemini' : options.provider;
     const name = typeof provider === 'string' && Object.hasOwn(providerNames, provider) ? providerNames[provider] : null;
-    const fallback = function (status, code) {
+    const fallback = function (status, code, quota) {
       const local = makeResult(p, p.primary, p.mode === 'fixed' ? 'fixed' : 'rules', status);
-      if (code) local.statusLabel = remoteFailure(code, name || '在线模型');
+      if (code) {
+        local.statusLabel = remoteFailure(code, name || '在线模型');
+        local.errorCode = code;
+      }
+      local.quota = readQuota(quota);
       return local;
     };
     if (!mayAsk(p) || options.consent !== true || !name) return fallback('local');
     if (options.signal && options.signal.aborted) return fallback('cancelled');
-    const payload = modelPayload(p, provider);
+    const selectedModel = options.modelId !== undefined || options.expectedPoints !== undefined || options.requestId !== undefined;
+    if (selectedModel && (!validKey(options.modelId) || !validCost(options.expectedPoints) || !isUUID(options.requestId))) {
+      return fallback('invalid', 'provider_mismatch');
+    }
+    const selectedFields = selectedModel ? { modelId: options.modelId, expectedPoints: options.expectedPoints,
+      requestId: options.requestId } : {};
+    const payload = modelPayload(p, provider, selectedFields);
     try {
       const reply = typeof options.requestDecision === 'function'
         ? await options.requestDecision(payload, options.signal)
         : await hostMessage('request', 'response', payload, options.signal, 35000);
       if (options.signal && options.signal.aborted) return fallback('cancelled');
-      if (!reply || reply.error || reply.success === false) return fallback('unavailable', reply?.error || 'unavailable');
-      if (reply.provider !== provider || typeof reply.model !== 'string' ||
-          !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(reply.model)) {
-        return fallback('invalid', 'provider_mismatch');
+      if (!reply || reply.error || reply.success === false) return fallback('unavailable', reply?.error || 'unavailable', reply?.quota);
+      if (reply.provider !== provider || !validApiModel(reply.model) ||
+          (selectedModel && reply.modelId !== options.modelId)) {
+        return fallback('invalid', 'provider_mismatch', reply.quota);
       }
       const selected = approved(p, reply.decision);
-      if (!selected) return fallback('invalid', 'invalid_coach_decision');
-      return { ...makeResult(p, selected, 'ai'), provider, model: reply.model,
+      if (!selected) return fallback('invalid', 'invalid_coach_decision', reply.quota);
+      return { ...makeResult(p, selected, 'ai'), provider, model: reply.model, modelId: reply.modelId, quota: readQuota(reply.quota),
         sourceLabel: name + ' 在线选卡 · ' + reply.model };
     } catch (error) {
       return error?.message === 'cancelled' ? fallback('cancelled') : fallback('unavailable', error?.message || 'unavailable');

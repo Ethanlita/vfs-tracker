@@ -20,14 +20,14 @@ function summary() {
   };
 }
 
-async function preview(t, apiKey = fakeKey) {
+async function preview(t, apiKey = fakeKey, selectedModel = model) {
   const calls = [];
   const service = await startPracticePreview({
-    apiKey, model,
+    apiKey, model: selectedModel,
     fetchImpl: async (url, options) => {
       calls.push({ url: String(url), options });
       return Response.json({
-        type: 'message', role: 'assistant', model, stop_reason: 'end_turn',
+        type: 'message', role: 'assistant', model: selectedModel, stop_reason: 'end_turn',
         content: [{ type: 'text', text: JSON.stringify(selected) }],
       });
     },
@@ -113,6 +113,12 @@ test('only a request from the studio iframe calls the adapter; the reply carries
   await receive(event);
   assert.equal(replies[0].message.status, 'local-api');
   assert.equal(replies[0].message.providers.join(), 'anthropic');
+  const ready = replies[0].message;
+  assert.equal(ready.models.length, 8);
+  assert.equal(ready.defaultModelId, 'claude-haiku');
+  assert.equal(ready.quota, null);
+  assert.equal(ready.quotaScope, 'local');
+  assert.deepEqual(Array.from(ready.models.filter(row => row.available), row => row.id), ['claude-haiku']);
   assert.equal(replies[0].origin, p.origin);
   assert.equal(p.calls.length, 0);
   event.data = { type: 'vfs:coach:request', requestId, payload: summary() };
@@ -128,7 +134,8 @@ test('only a request from the studio iframe calls the adapter; the reply carries
   assert.equal(JSON.parse(options.body).model, model);
   const actual = replies[1].message;
   assert.deepEqual(JSON.parse(JSON.stringify(actual)), {
-    type: 'vfs:coach:response', requestId, provider: 'anthropic', model, decision: selected,
+    type: 'vfs:coach:response', requestId, provider: 'anthropic', model, modelId: 'claude-haiku',
+    decision: selected, quota: null, quotaScope: 'local',
   });
   await receive(event);
   assert.equal(p.calls.length, 1);
@@ -149,4 +156,31 @@ test('without a key, a valid request stays local; configured usage is capped', a
   }
   assert.equal((await bounded.post(summary())).status, 429);
   assert.equal(bounded.calls.length, 12);
+});
+
+test('a local credential can call only the exact model selected at launch', async t => {
+  const p = await preview(t, fakeKey, 'claude-sonnet-5-5');
+  assert.match(p.html, /Claude Sonnet 5.5/);
+  for (const body of [summary(), { ...summary(), modelId: 'claude-haiku' }, { ...summary(), modelId: 'claude-opus' }]) {
+    const refused = await p.post(body);
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json()).error, 'model_unavailable');
+  }
+  assert.equal((await p.post({ ...summary(), modelId: 'not-in-catalog' })).status, 400);
+  assert.equal(p.calls.length, 0);
+  const accepted = await p.post({ ...summary(), modelId: 'claude-sonnet' });
+  assert.equal(accepted.status, 200);
+  const result = await accepted.json();
+  assert.equal(result.modelId, 'claude-sonnet');
+  assert.equal(result.model, 'claude-sonnet-5-5');
+  assert.equal(result.quota, null);
+  assert.equal(result.quotaScope, 'local');
+  assert.equal(JSON.parse(p.calls[0].options.body).model, result.model);
+});
+
+test('an unlisted model configured on the host cannot silently switch to a listed model', async t => {
+  const p = await preview(t, fakeKey, 'claude-unknown-version');
+  assert.match(p.html, /data-configured="no"/);
+  assert.equal((await p.post({ ...summary(), modelId: 'claude-haiku' })).status, 503);
+  assert.equal(p.calls.length, 0);
 });
