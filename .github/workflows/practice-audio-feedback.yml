@@ -1,4 +1,4 @@
-name: Listen to a synthetic Mandarin A/B pair
+name: Describe a measured Mandarin A/B difference
 on:
   push:
     branches: [verify/practice-audio-feedback]
@@ -21,15 +21,16 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq espeak-ng
           python3 scripts/audio-feedback-fixture.py
-      - name: Listen with the official Gemini API
+      - name: Describe the verified measurement with Gemini
         env:
           GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API }}
-        run: node scripts/audio-feedback-check.mjs
+        run: node scripts/audio-feedback-grounded.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: Mandarin-listening-sample
+          name: Mandarin-measured-feedback
           if-no-files-found: error
           path: |
             audio-check/A.wav
             audio-check/B.wav
             audio-check/feedback.json
+            audio-check/measurements.json
