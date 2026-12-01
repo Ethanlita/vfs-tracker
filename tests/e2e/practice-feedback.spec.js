@@ -95,8 +95,8 @@ test('listening sends only two marked WAV clips to the selected audio model afte
   const lab = await openStudio(page);
   await prepareImportedRound(lab);
   await lab.getByRole('button', { name: '点评这一遍', exact: true }).click();
-  await lab.getByLabel('在线教练模型', { exact: true }).selectOption('gemini-4-hydrogen');
   await lab.getByLabel('点评依据').selectOption('listening');
+  await lab.getByRole('button', { name: '使用 Gemini 4 Hydrogen 听评', exact: true }).click();
   const consent = lab.getByRole('checkbox', { name: clipsPermission });
   const submit = lab.getByRole('button', { name: /同意发送 A\/B 圈定片段/ });
   await expect(consent).not.toBeChecked();
