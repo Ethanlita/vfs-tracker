@@ -43,6 +43,7 @@ describe('单账户练习点数覆盖', () => {
       return <UserPracticeQuota client={client} user={user} onSaved={patch => setUser(old => ({ ...old, ...patch }))} />;
     }
     render(<Drawer />);
+    expect(screen.getByText('Pre-Release')).toBeVisible();
     expect(screen.getByText('当前继承全局额度')).toBeInTheDocument();
     const input = screen.getByRole('spinbutton', { name: '账户额度（点/日）' });
     fireEvent.change(input, { target: { value: '0' } });

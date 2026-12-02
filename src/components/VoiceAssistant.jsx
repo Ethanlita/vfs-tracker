@@ -6,6 +6,7 @@ import { assistantChat, assistantRequest } from '../utils/voiceAssistantClient.j
 import { requestPracticeCoach } from '../api.js';
 import { practiceCoachCatalog } from '../utils/practiceCoachBridge.js';
 import VoiceAssistantPlans from './VoiceAssistantPlans.jsx';
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import VoiceAssistantShare from './VoiceAssistantShare.jsx';
 import VoiceAssistantCapture from './VoiceAssistantCapture.jsx';
 import { EXERCISES, SKILLS, localDay, measuredEvidence } from './VoiceAssistantSkills.js';
@@ -68,7 +69,10 @@ function Proposal({action,disabled,proposalId,receipt,onApply,onSaved}) {
   </section>;
 }
 function SkillButtons({busy,onLaunch}) {
-  return <div className="flex flex-wrap gap-2">{SKILLS.map(s=><button key={s.id} className={btn} disabled={busy} onClick={()=>onLaunch(s.id)}>{s.label}</button>)}</div>;
+  return <fieldset className="min-w-0">
+    <legend className="mb-2 font-semibold">练习功能<PreReleaseBadge /></legend>
+    <div className="flex flex-wrap gap-2">{SKILLS.map(s=><button key={s.id} className={btn} disabled={busy} onClick={()=>onLaunch(s.id)}>{s.label}</button>)}</div>
+  </fieldset>;
 }
 
 export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:customChat,loadCatalog=getCatalog}) {
@@ -266,8 +270,16 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
     attempts.some(a=>a.hasRecording && !a.blob);
   const missingContext=sessionRounds.some(r=>!attempts.some(a=>a.id===(r.recordingId || r.id)));
   return <main className="mx-auto max-w-4xl space-y-5 px-2 py-3">
-    <header><h1 className="text-3xl font-bold text-gray-900">交互式练声助手</h1>
-      <p className="mt-1 text-gray-600">从上一项继续，或选一句想练好的话。</p></header>
+    <header>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center">
+          <h1 className="text-3xl font-bold text-gray-900">交互式练声助手</h1>
+          <PreReleaseBadge />
+        </div>
+        <a className="rounded text-sm font-medium text-violet-700 underline focus-visible:outline focus-visible:outline-2" href="#assistant-feedback">反馈使用体验</a>
+      </div>
+      <p className="mt-1 text-gray-600">从上一项继续，或选一句想练好的话。</p>
+    </header>
     <section className={panel} aria-label="练声助手对话">
       <div className="flex flex-wrap gap-2 justify-between items-center"><h2 className="text-xl font-semibold">对话</h2>
         <div className="flex gap-2"><button className={btn} disabled={allBusy} onClick={loadWorkspace}>重新读取</button>
@@ -309,7 +321,7 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
         void send('请结合我最近的练习，推荐一张下一轮可尝试的练习卡，说明依据与回听方法。',evidence);
       }}>{attempts.some(r=>r.analysis?.quality.usable)?'发送最近一轮实测，请模型推荐卡片':'根据近期练习，请模型推荐卡片'}</button>
       {EXERCISES.map(card=><button key={card.id} className={btn} disabled={allBusy} onClick={()=>launch('interactive_practice',card.id)}>{card.title}</button>)}
-      <Link to="/practice-coach" className="block text-violet-700 underline">进入 A/B 练声室，试听同字或单独授权 Gemini 听评</Link></section>}
+      <Link to="/practice-coach" className="block text-violet-700 underline">进入 A/B 练声室，试听同字或单独授权 Gemini 听评<PreReleaseBadge /></Link></section>}
     {view==='plans' && <VoiceAssistantPlans ref={plans} state={state} day={day} request={call} exercises={EXERCISES}
       busy={busy||opening} onBusyChange={setSubBusy} onStateChange={receiveState} onError={setError}
       onStart={({session,item})=>{const ex=EXERCISES.find(e=>e.id===item.exerciseId);if(ex)startFlow('interactive_practice',ex,session,item);
@@ -318,8 +330,10 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
       onAttempt={updateAttempt} onAskWord={message=>send(message)} onClose={()=>{setView('');setFlow(null);}} onCommit={finish}
       onAsk={(obs,self)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。请根据这轮实测给出一个具体调整和回听方法。',obs)}/>}
     {storageIssue && <p role="alert">浏览器暂时无法保存本标签页的上下文。请在关闭前完成本次反馈。</p>}
-    <VoiceAssistantShare key={startId} request={request} sessionId={startId} attempts={attempts}
-      missingAudio={missingAudio} contextComplete={!missingContext} makeSnapshot={makeSnapshot} busy={allBusy} onBusyChange={setSubBusy}/>
+    <div id="assistant-feedback" tabIndex={-1} className="scroll-mt-24">
+      <VoiceAssistantShare key={startId} request={request} sessionId={startId} attempts={attempts}
+        missingAudio={missingAudio} contextComplete={!missingContext} makeSnapshot={makeSnapshot} busy={allBusy} onBusyChange={setSubBusy}/>
+    </div>
   </main>;
 }
 

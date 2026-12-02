@@ -1,3 +1,4 @@
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { authenticatedPost } from '../api.js';
 
@@ -130,7 +131,7 @@ function ReminderForm({ ownerId, request }) {
   const next = saved?.enabled ? nextDelivery(saved.nextSendAt, saved.timeZone) : null;
   return (
     <section aria-label="每日练习提醒" className="min-w-0 space-y-3 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-      <h2 className="text-xl font-semibold text-gray-900">每日练习提醒</h2>
+      <h2 className="text-xl font-semibold text-gray-900">每日练习提醒<PreReleaseBadge /></h2>
       {phase === 'loading' && <p role="status">正在读取提醒设置…</p>}
       {saved && <form onSubmit={save} className="space-y-4">
         {!saved.available && <p role="status" className="text-sm text-amber-800">邮件提醒服务尚未启用。</p>}

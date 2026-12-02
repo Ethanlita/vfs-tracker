@@ -1,3 +1,4 @@
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -205,7 +206,7 @@ const VoiceAssistantPlans = forwardRef(function VoiceAssistantPlans({
   return (
     <section aria-label="练习计划" className="space-y-4 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">练习计划</h2>
+        <h2 className="text-lg font-semibold">练习计划<PreReleaseBadge /></h2>
         <button type="button" className={buttonStyle} disabled={locked || !state || !exercises.length || plans.length >= 20}
           onClick={() => { setDeleting(null); setEditor({ plan: null }); }}>新建计划</button>
       </header>

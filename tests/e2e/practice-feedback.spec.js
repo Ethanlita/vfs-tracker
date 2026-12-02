@@ -65,7 +65,10 @@ test('a signed-out user can compare the saved Mandarin example without sending a
     if (request.method() === 'POST' && /\/gemini-proxy(?:[/?]|$)/.test(request.url())) posted.push(request.url());
   });
   const lab = await openStudio(page);
-  await lab.getByRole('button', { name: '点评这一遍', exact: true }).click();
+  await expect(lab.locator('.page-intro').getByText('Pre-Release', { exact: true })).toBeVisible();
+  const feedback = lab.getByRole('button', { name: '点评这一遍', exact: true });
+  await expect(feedback).toHaveAccessibleDescription('Pre-Release');
+  await feedback.click();
   await lab.getByRole('button', { name: '试听普通话示例', exact: true }).click();
   await lab.getByRole('button', { name: '查看已保存的示例点评', exact: true }).click();
   await expect(lab.getByTestId('feedback-source')).toContainText('已保存');

@@ -443,7 +443,10 @@
       if (connection.status === 'catalog-unavailable') group.append(button('重新读取模型和额度', checkConnection));
       return group;
     }
-    const label = element('label', 'field', '在线教练模型');
+    const label = element('label', 'field');
+    const title = element('span', 'control-row', '在线教练模型');
+    title.append(element('span', 'release-badge', 'Pre-Release'));
+    label.append(title);
     const select = element('select');
     select.disabled = Boolean(activeModelRequest || feedbackPanel?.busy);
     for (const row of connection.models) {
@@ -751,7 +754,7 @@
             pause(v === 'pain' ? '你报告了疼痛，本轮已结束。' : '你报告这轮很费力，先休息。');
           } else effort = v;
         }),
-      field('教练方式', [['adaptive', '自适应'], ['fixed', '固定顺序']], mode, v => { mode = v; }),
+      field('教练方式', [['adaptive', '自适应 · Pre-Release'], ['fixed', '固定顺序']], mode, v => { mode = v; }),
       result && decisionState && !usesDemo() && coach.makeManualPrompt(decisionState, { trigger, mode })
         ? connectionMessage() : drawModelChoice(),
       button('完成本轮，给我反馈', () => evaluate('round-complete'), 'primary'),

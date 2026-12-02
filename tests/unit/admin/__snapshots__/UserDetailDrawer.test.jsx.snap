@@ -193,11 +193,21 @@ exports[`UserDetailDrawer 组件测试 > 应该渲染权限设置区域（视觉
         aria-label="练习教练账户额度"
         class="space-y-2 rounded-lg bg-gray-800 p-4"
       >
-        <h3
-          class="font-medium text-white"
+        <div
+          class="flex flex-wrap items-center gap-2"
         >
-          练习教练每日额度
-        </h3>
+          <h3
+            class="font-medium text-white"
+          >
+            练习教练每日额度
+          </h3>
+          <span
+            class="ml-2 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 align-middle text-xs font-semibold leading-none text-amber-900"
+            lang="en"
+          >
+            Pre-Release
+          </span>
+        </div>
         <p
           class="text-sm text-gray-300"
         >

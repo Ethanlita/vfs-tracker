@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import PreReleaseBadge from '../../components/PreReleaseBadge.jsx';
 import { useAWSClients } from '../contexts/AWSClientContext';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import {
@@ -101,7 +102,10 @@ export default function PracticeCoachSettingsPanel() {
   const changed = original && draft && JSON.stringify(draft) !== JSON.stringify(formValues(original));
   return (
     <section aria-labelledby="practice-coach-settings" className="max-w-2xl mx-auto my-8 rounded-lg bg-gray-800 p-6">
-      <h3 id="practice-coach-settings" className="text-lg font-semibold text-white">练习教练额度</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="practice-coach-settings" className="text-lg font-semibold text-white">练习教练额度</h3>
+        <PreReleaseBadge />
+      </div>
       <p className="mt-1 mb-4 text-sm text-gray-300">设置每个账户滚动 24 小时内的默认点数，以及每个模型选卡一次所需点数。更改额度会保留已用点数。</p>
       {busy && !draft && <p className="text-gray-300">正在读取练习额度…</p>}
       {message && <p role="status" className="my-3 text-sm text-purple-200">{message}</p>}

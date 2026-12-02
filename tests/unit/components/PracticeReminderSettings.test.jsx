@@ -20,6 +20,7 @@ describe('个人中心每日练习提醒', () => {
     const request = vi.fn().mockResolvedValueOnce(empty).mockResolvedValueOnce(on);
     render(<PracticeReminderSettings ownerId="account-a" request={request} />);
     expect(await screen.findByText(/l\*\*\*@example.com/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /每日练习提醒.*Pre-Release/ })).toBeVisible();
     expect(request).toHaveBeenCalledWith('/practice-reminders', { action: 'get' }, 'account-a');
     expect(screen.getByRole('button', { name: '保存提醒设置' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));

@@ -26,6 +26,7 @@ describe('practice coach administrator panel', () => {
     });
     const view = render(<RateLimitConfigPage />);
     const panel = within(screen.getByRole('region', { name: '练习教练额度' }));
+    expect(panel.getByText('Pre-Release')).toBeVisible();
     const amount = await panel.findByRole('spinbutton', { name: /每个账户默认点数/ });
     expect(amount).toHaveValue(24);
     expect(await screen.findByText('旧配置暂不可用')).toBeInTheDocument();

@@ -1,3 +1,4 @@
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import React, { lazy } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { getEventsByUserId } from '../api';
@@ -167,7 +168,7 @@ const PersonalDashboard = () => {
           🔊 VFS效果预览
         </button>
         <Link to="/mypage?tab=practice" className="rounded-lg border border-violet-300 bg-white px-6 py-2 font-semibold text-violet-800 hover:bg-violet-50">
-          练习计划与提醒
+          练习计划与提醒<PreReleaseBadge />
         </Link>
         <PendingSyncButton className="bg-gradient-to-r from-yellow-500 to-amber-600 text-white px-6 py-3 rounded-lg font-semibold shadow-lg hover:from-yellow-600 hover:to-amber-700 transition-all duration-300 transform hover:scale-105" />
       </div>

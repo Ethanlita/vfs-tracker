@@ -36,7 +36,8 @@ button, select, input[type="range"], input[type="checkbox"], input[type="radio"]
 .brand-mark i:nth-child(2) { height: 13px; }
 .brand-mark i:nth-child(3) { height: 20px; }
 .brand-mark i:nth-child(4) { height: 11px; }
-.lab-label, .badge { display: inline-flex; align-items: center; max-width: 100%; width: fit-content; border-radius: 30px; padding: 3px 10px; color: #4c348d; background: #eee9ff; font-size: .76rem; font-weight: 650; line-height: 1.5; }
+.badge { display: inline-flex; align-items: center; max-width: 100%; width: fit-content; border-radius: 30px; padding: 3px 10px; color: #4c348d; background: #eee9ff; font-size: .76rem; font-weight: 650; line-height: 1.5; }
+.release-badge { display: inline-block; flex: none; padding: 2px 8px; border: 1px solid #fde68a; border-radius: 999px; background: #fffbeb; color: #92400e; font-size: .75rem; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .page-shell { padding-block-end: clamp(32px, 7vw, 88px); }
 .page-intro { padding-block: clamp(27px, 4vw, 50px) clamp(20px, 2.9vw, 36px); }
 .page-intro h1 { font-size: clamp(2.35rem, 4vw, 3.45rem); letter-spacing: -.055em; font-weight: 760; }

@@ -1,3 +1,4 @@
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
@@ -13,7 +14,7 @@ function AccountPlans({ request }) {
   const [updated, setUpdated] = useState(null);
   if (initial.error) {
     return <section aria-label="练习计划" className="space-y-3 rounded-xl border bg-white p-5">
-      <h2 className="text-lg font-semibold">练习计划</h2>
+      <h2 className="text-lg font-semibold">练习计划<PreReleaseBadge /></h2>
       <p role="alert">未能读取你的练习计划。</p>
       <button className="btn-primary" onClick={initial.execute}>重新读取计划</button>
     </section>;
@@ -40,8 +41,8 @@ export default function ProfilePracticeSettings() {
   useDocumentMeta({ title: '练习计划与提醒', description: '在个人中心管理练声助手的练习计划和每日邮件提醒。' });
   return <main className="mx-auto max-w-4xl space-y-5 px-3 py-6 sm:px-6">
     <Link to="/mypage" className="text-sm text-violet-700 underline">返回个人中心</Link>
-    <h1 className="text-3xl font-bold text-gray-900">练习计划与提醒</h1>
+    <h1 className="text-3xl font-bold text-gray-900">练习计划与提醒<PreReleaseBadge /></h1>
     {ownerId ? <ProfilePracticeWorkspace ownerId={ownerId}
-      assistantLink={<Link to="/voice-assistant" className="inline-block font-medium text-violet-700 underline">进入练声助手</Link>} /> : <p>登录后可以管理你的练习计划和提醒。</p>}
+      assistantLink={<Link to="/voice-assistant" className="inline-block font-medium text-violet-700"><span className="underline">进入练声助手</span><PreReleaseBadge /></Link>} /> : <p>登录后可以管理你的练习计划和提醒。</p>}
   </main>;
 }

@@ -32,6 +32,11 @@ describe('VoiceAssistantWorkspace',()=>{
   it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
     const {request,chat}=setup();
     await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    const feedbackLink=screen.getByRole('link',{name:'反馈使用体验'});
+    const target=document.getElementById(feedbackLink.hash.slice(1));
+    expect(target).toContainElement(screen.getByRole('region',{name:'产品反馈'}));
+    expect(target).toHaveAttribute('tabindex','-1');
+    expect(screen.getByRole('group',{name:/练习功能/})).toHaveTextContent('Pre-Release');
     fireEvent.change(screen.getByRole('textbox',{name:'给练声助手发消息'}),{target:{value:'帮我记录医院复诊'}});
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
     await screen.findByText('请核对医院检查日期。');

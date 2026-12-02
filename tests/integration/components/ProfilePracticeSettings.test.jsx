@@ -50,8 +50,11 @@ describe('个人中心里的助手计划', () => {
     await call('session.save', { expectedRevision: 1, session });
     render(page('/mypage'));
     expect(assistantRequest).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('link', { name: '练习计划与提醒' }));
+    fireEvent.click(await screen.findByRole('link', { name: /练习计划与提醒.*Pre-Release/ }));
+    expect(await screen.findByRole('heading', { level: 1, name: /练习计划与提醒.*Pre-Release/ })).toBeVisible();
+    expect(screen.getByRole('link', { name: /进入练声助手.*Pre-Release/ })).toHaveAttribute('href', '/voice-assistant');
     expect(await screen.findByText('短句练习')).toBeVisible();
+    expect(screen.getByRole('heading', { name: /练习计划\s*Pre-Release/ })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /编辑.*短句练习/ }));
     fireEvent.change(screen.getByLabelText('计划名称'), { target: { value: '轻松朗读' } });
     fireEvent.click(screen.getByRole('button', { name: '保存计划' }));

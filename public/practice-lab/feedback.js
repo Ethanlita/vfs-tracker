@@ -231,7 +231,12 @@
         render();
       }, 'secondary');
       open.setAttribute('aria-expanded', String(opened));
-      panel.append(open);
+      const entry = element('div', 'control-row');
+      const badge = element('span', 'release-badge', 'Pre-Release');
+      badge.id = 'sound-feedback-status';
+      open.setAttribute('aria-describedby', badge.id);
+      entry.append(open, badge);
+      panel.append(entry);
       if (!opened) return panel;
 
       const s = snapshot(), row = s.row, data = pairData();
@@ -261,7 +266,7 @@
       panel.append(element('p', 'metric', metrics.length ? metrics.join('。') + '。' : '片段质量不足以比较录音电平或音高。'));
       if (!useExample && data.metrics.levelDeltaDb !== null) panel.append(element('p', 'muted', '比较录音电平时，尽量使用相同设备、麦距和增益。'));
       panel.append(choice('点评目标', [['clarity','目标字是否清楚'], ['brightness','音色是否接近我想要的明亮感'], ['naturalness','听起来是否自然']], goal,
-        v => { goal = v; }), choice('点评依据', [['measured','声学测量摘要'], ['listening','Gemini 听两个圈定片段']], source, v => { source = v; }));
+        v => { goal = v; }), choice('点评依据', [['measured','声学测量摘要'], ['listening','Gemini 听两个圈定片段 · Pre-Release']], source, v => { source = v; }));
       if (useExample && goal === 'clarity') {
         const saved = button('查看已保存的示例点评', recallSaved);
         saved.disabled = Boolean(pending);

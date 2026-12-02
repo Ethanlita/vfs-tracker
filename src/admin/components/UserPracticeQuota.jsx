@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import PreReleaseBadge from '../../components/PreReleaseBadge.jsx';
 import { MAX_USER_DAILY_POINTS, saveUserDailyPoints, USER_DAILY_POINTS_FIELD } from '../services/userPracticeQuota';
 
 /** The drawer keys this editor by account, so a pending operation or draft never belongs to the next account. */
@@ -41,7 +42,10 @@ export default function UserPracticeQuota({ client, user, onSaved }) {
 
   return (
     <section aria-label="练习教练账户额度" className="space-y-2 rounded-lg bg-gray-800 p-4">
-      <h3 className="font-medium text-white">练习教练每日额度</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-medium text-white">练习教练每日额度</h3>
+        <PreReleaseBadge />
+      </div>
       <p className="text-sm text-gray-300">{current === null ? '当前继承全局额度' : `当前账户额度为 ${current} 点/日`}</p>
       <form className="space-y-2" onSubmit={event => { event.preventDefault(); if (valid && parsed !== current) save(parsed); }}>
         <label htmlFor={inputId} className="block text-sm text-gray-300">账户额度（点/日）</label>
