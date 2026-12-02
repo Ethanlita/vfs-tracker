@@ -601,7 +601,10 @@ Resources:
 
   AssistantFeedbackBucket:
     Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
+      BucketName: !Sub 'vfs-tracker-feedback-${AWS::AccountId}-${AWS::Region}-live'
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         IgnorePublicAcls: true
@@ -621,40 +624,48 @@ Resources:
             Prefix: assistant-feedback/v1/
             ExpirationInDays: 90
 
-  AssistantRuntimePolicy:
-    Type: AWS::IAM::Policy
+  AssistantRuntimeRole:
+    Type: AWS::IAM::Role
     Properties:
-      PolicyName: !Sub '${AWS::StackName}-assistant'
-      Roles:
-        - gemini-proxy-role-cegcoi6x
-      PolicyDocument:
+      RoleName: !Sub 'vfs-tracker-assistant-${AWS::Region}-live'
+      AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
           - Effect: Allow
-            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
-            Resource: !Sub '${AssistantFeedbackBucket.Arn}/assistant-feedback/v1/*'
-          - Effect: Allow
-            Action: s3:ListBucket
-            Resource: !GetAtt AssistantFeedbackBucket.Arn
-            Condition:
-              StringLike:
-                s3:prefix: 'assistant-feedback/v1/*'
-          - Effect: Allow
-            Action: [dynamodb:GetItem, dynamodb:UpdateItem]
-            Resource: !GetAtt VoiceFemUsersTable.Arn
-          - Effect: Allow
-            Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem]
-            Resource: !GetAtt VoiceFemEventsTable.Arn
-          - Effect: Allow
-            Action: ssm:GetParameter
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/openai-api-key'
-              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/anthropic-api-key'
-              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/gemini-api-key'
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: AssistantRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub '${AssistantFeedbackBucket.Arn}/assistant-feedback/v1/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt AssistantFeedbackBucket.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt VoiceFemUsersTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt VoiceFemEventsTable.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/openai-api-key'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/anthropic-api-key'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/gemini-api-key'
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/rate-limit/*'
 
   GeminiProxyFunction:
     Type: AWS::Serverless::Function
-    DependsOn: AssistantRuntimePolicy
+    DependsOn: [GetAllPublicEventsFunction, AutoApproveEventFunction, GetUserProfileFunction]
     Metadata:
       BuildProperties:
         # 使用提交的锁文件进行可复现安装，避免部署时重新解析依赖版本。
@@ -668,7 +679,7 @@ Resources:
       Handler: index.handler
       Runtime: nodejs24.x
       Timeout: 30
-      Role: arn:aws:iam::296821242554:role/service-role/gemini-proxy-role-cegcoi6x
+      Role: !GetAtt AssistantRuntimeRole.Arn
       Environment:
         Variables:
           GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'

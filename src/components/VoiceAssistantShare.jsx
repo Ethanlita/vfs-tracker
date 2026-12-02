@@ -15,9 +15,9 @@ function snapshotContext(snapshot) {
   return JSON.parse(json);
 }
 
-const feedbackStatus = { ready: '已提交', submitted: '已提交', complete: '已提交', withdrawn: '已撤回', pending: '等待上传' };
+const feedbackStatus = { submitted: '已提交', uploading: '待完成上传' };
 
-export default function VoiceAssistantShare({
+function FeedbackForm({
   request, sessionId, makeSnapshot, attempts = [], missingAudio = false, contextComplete = true,
   busy = false, onBusyChange
 }) {
@@ -52,6 +52,7 @@ export default function VoiceAssistantShare({
     operation.current = true;
     setWorking(true);
     setNotice('');
+    setProgress('');
     busyListener.current?.(true);
     try {
       await task();
@@ -78,7 +79,7 @@ export default function VoiceAssistantShare({
     });
   }
   async function list(nextCursor) {
-    const result = await request('feedback.list', { ...(nextCursor ? { cursor: nextCursor } : {}), limit: 20 });
+    const result = await request('feedback.list', nextCursor ? { cursor: nextCursor } : {});
     if (!mounted.current) return;
     setHistory(previous => {
       const existing = nextCursor ? previous || [] : [];
@@ -95,8 +96,8 @@ export default function VoiceAssistantShare({
         onProgress: update => {
           if (!mounted.current) return;
           if (typeof update === 'string') setProgress(update);
-          else if (Number.isFinite(update?.total) && Number.isFinite(update?.completed))
-            setProgress('已上传 ' + update.completed + ' / ' + update.total + ' 个文件');
+          else if (Number.isFinite(update?.uploadedBytes) && Number.isFinite(update?.totalBytes))
+            setProgress('已上传 ' + Math.ceil(update.uploadedBytes / 1024) + ' / ' + Math.ceil(update.totalBytes / 1024) + ' KB');
         }
       });
       if (!mounted.current) return;
@@ -113,7 +114,7 @@ export default function VoiceAssistantShare({
   }
   function withdraw(feedbackId) {
     return run(async () => {
-      await request('feedback.withdraw', { feedbackId });
+      await request('feedback.delete', { feedbackId });
       if (!mounted.current) return;
       setRemoving(null);
       setHistory(previous => previous?.filter(item => item.feedbackId !== feedbackId) || []);
@@ -137,7 +138,7 @@ export default function VoiceAssistantShare({
             </select>
           </label>
           <label className="block text-sm">哪条建议有用，或者哪里判断错了？（选填）
-            <textarea rows={2} className={fieldStyle} value={text} onChange={event => setText(event.target.value)} />
+            <textarea rows={2} maxLength={4000} className={fieldStyle} value={text} onChange={event => setText(event.target.value)} />
           </label>
           {allAudioPresent ? <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={audio} onChange={event => setAudio(event.target.checked)} />
@@ -193,4 +194,8 @@ export default function VoiceAssistantShare({
       {notice && <p role="status" className="text-sm text-indigo-800">{notice}</p>}
     </section>
   );
+}
+
+export default function VoiceAssistantShare(props) {
+  return <FeedbackForm key={props.sessionId || 'history'} {...props} />;
 }

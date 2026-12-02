@@ -26,7 +26,9 @@
     "test:legacy": "node --test tests/legacy/apiError.test.mjs",
     "lint": "eslint .",
     "preview": "dotenv -e .env.local -e .env.contract -- vite preview --host 127.0.0.1",
-    "playwright:open": "dotenv -e .env.contract -e .env.local -- concurrently --kill-others --success first \"npm run dev:playwright\" \"npx playwright open http://127.0.0.1:3000 --browser=chromium\""
+    "playwright:open": "dotenv -e .env.contract -e .env.local -- concurrently --kill-others --success first \"npm run dev:playwright\" \"npx playwright open http://127.0.0.1:3000 --browser=chromium\"",
+    "assistant:preview": "vite --config tests/browser/voice-assistant-preview/vite.config.mjs --host 127.0.0.1 --port 4175 --strictPort --open /tests/browser/voice-assistant-preview/index.html",
+    "test:assistant:preview": "playwright test --config tests/browser/voice-assistant-preview/playwright.config.mjs"
   },
   "dependencies": {
     "@aws-amplify/ui-react": "^6.11.2",

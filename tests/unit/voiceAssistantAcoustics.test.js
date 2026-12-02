@@ -140,6 +140,22 @@ describe('local fixed-material voice measurements', () => {
     }
   });
 
+  it('does not generalize F0 from one part of an otherwise active sentence', () => {
+    const rate = 8000;
+    let seed = 3321;
+    const pcm = Float32Array.from({ length: rate * 2 }, (_, n) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return n < 0.53 * rate ? (seed / 2**32 - 0.5) * 0.4 : 0.18 * Math.sin(n * 2 * Math.PI * 173 / rate);
+    });
+    const partial = analyzeVoiceSample(pcm, rate, 'free');
+    expect(partial.quality.usable).toBe(true);
+    expect(partial.summary.medianF0Hz).toBeCloseTo(173, 0);
+    expect(partial.quality.pitchComparable).toBe(false);
+    expect(partial.quality.pitchCoverageByThird[0]).toBeLessThan(0.5);
+    expect(partial.quality.pitchCoverageByThird[2]).toBeGreaterThan(0.9);
+    expect(analyzeVoiceSample(pcm.slice(rate), rate, 'free').quality.pitchComparable).toBe(true);
+  });
+
   it('reports stable resonance candidates on a known synthetic source-filter vowel', () => {
     const formants = [[640,80],[1480,105],[2440,130]];
     const vowel = syntheticVowel(155, formants);

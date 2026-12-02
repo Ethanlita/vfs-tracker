@@ -273,23 +273,25 @@ for (const name of ['localStorage', 'sessionStorage']) {
 // 告诉 React Testing Library 我们在测试环境中
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-// Mock window.matchMedia（某些组件可能需要）
-Object.defineProperty(window, 'matchMedia', {
-  writable: true,
-  value: vi.fn().mockImplementation(query => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  })),
-});
+if (typeof window !== 'undefined') {
+  // Mock window.matchMedia（某些组件可能需要）
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: vi.fn().mockImplementation(query => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
 
-// Mock window.scrollTo（某些组件可能需要）
-window.scrollTo = vi.fn();
+  // Mock window.scrollTo（某些组件可能需要）
+  window.scrollTo = vi.fn();
+}
 
 // Mock IntersectionObserver（某些组件可能需要）
 global.IntersectionObserver = class IntersectionObserver {
@@ -313,7 +315,7 @@ global.ResizeObserver = class ResizeObserver {
 console.log('✅ Test environment setup completed');
 
 // jsdom尚未实现原生dialog顶层行为；这里只模拟开关，真实焦点/背景隔离由浏览器测试验证。
-if (!HTMLDialogElement.prototype.showModal) {
+if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open'); };
 }

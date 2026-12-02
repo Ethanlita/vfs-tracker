@@ -145,11 +145,18 @@ jobs:
         run: sam build --template template-production.yaml
 
       - name: Deploy to AWS
+        env:
+          KNOWLEDGE_STORE_ID: ${{ vars.VOICE_ASSISTANT_VECTOR_STORE_ID }}
         working-directory: ./infra
         run: |
+          parameters=(Environment=dev)
+          if [[ -n "$KNOWLEDGE_STORE_ID" ]]; then
+            [[ "$KNOWLEDGE_STORE_ID" =~ ^vs_[a-zA-Z0-9_-]+$ ]] || exit 1
+            parameters+=("AssistantVectorStoreId=$KNOWLEDGE_STORE_ID")
+          fi
           sam deploy \
             --stack-name ${{ secrets.STACK_NAME }} \
-            --parameter-overrides Environment=dev \
+            --parameter-overrides "${parameters[@]}" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
             --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \

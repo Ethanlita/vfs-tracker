@@ -1,7 +1,7 @@
 /** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
 import { PitchDetector } from 'pitchy';
 
-export const ACOUSTIC_VERSION = 'mandarin-local-1.0.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.0.1';
 
 function reading(id, text, pinyin) {
   const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
@@ -128,11 +128,26 @@ function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.len
   if (activeSec < 0.08) flags.push('有效声音太短或电平过低');
   if (voicedSec < 0.07 || coverage < 0.28) flags.push('可信基频覆盖不足');
   const usable = flags.length === 0;
+  // 按信号活动时间等分三段，排除开头/结尾的静音；每帧按相交时长分摊。
+  const thirdDuration = activeSec / 3;
+  const voicedByThird = [0, 0, 0];
+  let elapsed = 0;
+  for (const frame of active) {
+    const next = elapsed + frame.end - frame.start;
+    if (frame.hz !== null) {
+      for (let bin = 0; bin < 3; bin++) {
+        voicedByThird[bin] += Math.max(0, Math.min(next, (bin + 1) * thirdDuration) - Math.max(elapsed, bin * thirdDuration));
+      }
+    }
+    elapsed = next;
+  }
+  const thirdCoverage = voicedByThird.map(t => thirdDuration ? Math.min(1, t / thirdDuration) : 0);
+  const pitchComparable = usable && coverage >= 0.75 && thirdCoverage.every(c => c >= 0.5);
   const pitches = usable ? reliable.map(f => f.hz) : [];
   const p10 = quantile(pitches, 0.1), p90 = quantile(pitches, 0.9);
   const { power } = level(raw, Math.round(start * rate), Math.min(raw.length, Math.round(stop * rate)));
   return { activeDb, usable, reliable,
-    quality: { usable, flags, voicedCoverage: round(coverage, 3), clippedFraction: round(clippedFraction, 4),
+    quality: { usable, flags, pitchComparable, pitchCoverageByThird: thirdCoverage.map(c => round(c, 3)), voicedCoverage: round(coverage, 3), clippedFraction: round(clippedFraction, 4),
       activeSec: round(activeSec, 3), recordingCoverage: round(voicedSec / (stop - start || 1), 3) },
     summary: { medianF0Hz: round(quantile(pitches, 0.5)), p10F0Hz: round(p10), p90F0Hz: round(p90),
       pitchRangeSt: p10 && p90 ? round(12 * Math.log2(p90 / p10)) : null,

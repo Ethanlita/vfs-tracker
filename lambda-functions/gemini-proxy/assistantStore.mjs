@@ -221,7 +221,7 @@ function historyDay(value, formatter) {
     return [parts.year, parts.month, parts.day].join('-');
 }
 const historyOrder = (a,b) => b.date.localeCompare(a.date) || b.eventId.localeCompare(a.eventId);
-async function queryHistory(store, owner, input) {
+async function queryHistory(store, owner, input, now) {
     shape(input, ['from','to','types','limit','sessionId','planId','cursor','timeZone']);
     for (const key of ['from','to']) if (present(input[key])) calendarDay(input[key]);
     if (input.from && input.to) requireValue(input.from <= input.to);
@@ -240,6 +240,7 @@ async function queryHistory(store, owner, input) {
         try { formatter = new Intl.DateTimeFormat('en-US', {timeZone: words(input.timeZone,80), year:'numeric',month:'2-digit',day:'2-digit'}); }
         catch { failure('invalid_time_zone'); }
     }
+    const through = input.to || historyDay(now, formatter);
     const picked = [];
     let total = 0;
     for await (const page of store.eventPages(owner)) {
@@ -247,7 +248,7 @@ async function queryHistory(store, owner, input) {
             if (row.userId !== owner || typeof row.eventId !== 'string') continue;
             const type = row.type?.replaceAll?.('-', '_');
             const date = historyDay(row.date, formatter);
-            if (!types.has(type) || !date || (filter && !filter.has(type)) || (input.from && date < input.from) || (input.to && date > input.to)) continue;
+            if (!types.has(type) || !date || (filter && !filter.has(type)) || (input.from && date < input.from) || date > through) continue;
             const related = row.details?.assistantLink;
             if ((input.sessionId && related?.sessionId !== input.sessionId) || (input.planId && related?.planId !== input.planId)) continue;
             total++;
@@ -351,8 +352,9 @@ export async function runAssistantStore(owner, action, input = {}, options = {})
         shape(input,[]);
         return store.readState(owner);
     }
-    if (action === 'events.query') return queryHistory(store,owner,input);
-    if (action === 'events.record') return recordEvent(store,owner,input,(options.now || (() => new Date()))().toISOString());
+    const now = options.now || (() => new Date());
+    if (action === 'events.query') return queryHistory(store,owner,input,now().toISOString());
+    if (action === 'events.record') return recordEvent(store,owner,input,now().toISOString());
     return changeState(store,owner,action,input);
 }
 

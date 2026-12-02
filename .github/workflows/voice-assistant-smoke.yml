@@ -1,0 +1,27 @@
+name: Voice assistant live tool check
+on:
+  workflow_dispatch:
+  push:
+    branches: [prototype/mandarin-practice-coach]
+    paths:
+      - '.github/workflows/voice-assistant-smoke.yml'
+      - 'scripts/voice-assistant-smoke.mjs'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.repository == 'Ethanlita/vfs-tracker' && (github.ref == 'refs/heads/prototype/mandarin-practice-coach' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - name: Verify a native tool call with a randomized synthetic plan
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node scripts/voice-assistant-smoke.mjs

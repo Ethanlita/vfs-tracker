@@ -88,6 +88,8 @@ describe('private assistant workspace', () => {
             store.events.set('alice/'+i,{userId:'alice',eventId:String(i),date,type:'self-test',
                 details:{fundamentalFrequency:200,full_metrics:{reading:{f0_mean:201},report_key:'SECRET'},attachments:['SECRET']}});
         const query = {types:['self_test'],from:'2026-12-01',to:'2026-12-01',timeZone:'Asia/Tokyo',limit:1};
+        expect((await call('events.query')).total).toBe(2);
+        expect((await call('events.query',{timeZone:'Asia/Tokyo'})).total).toBe(3);
         const first = await call('events.query',query);
         const second = await call('events.query',{...query,cursor:first.nextCursor});
         expect([first.total,second.total]).toEqual([2,2]);
