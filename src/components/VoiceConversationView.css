@@ -92,6 +92,7 @@
 .vc-turn-inner { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .vc-turn-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin-bottom: .2rem; font-size: .8rem; font-weight: 650; }
 .vc-turn-who small { color: var(--vc-muted); font-size: .71rem; font-weight: 450; }
+.vc-turn-who .vc-context-summary { color: #695565; border: 1px solid var(--vc-line); border-radius: .35rem; padding-inline: .35rem; }
 .vc-message { white-space: pre-wrap; line-height: 1.75; font-size: .96rem; }
 .vc-user { justify-content: flex-end; }
 .vc-user .vc-turn-inner { max-width: 84%; }

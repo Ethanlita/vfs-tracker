@@ -52,3 +52,18 @@ export function onsetRiseMs(samples, rate) {
   const hi = beginning.findIndex((v,i) => i >= lo && v >= reference * .9 && beginning[i+1] >= reference * .9);
   return lo < 0 || hi < lo ? null : Math.round((hi-lo) * hop / rate * 1000);
 }
+
+export const VIBRATION_LOCATIONS = {
+  none:'没有明显振感', lips:'唇边', nose:'鼻周', other:'其他位置',
+};
+
+export function selfReportText(report) {
+  if (!report) return '';
+  const fields = [];
+  const location = VIBRATION_LOCATIONS[report.vibrationLocation];
+  if (Object.hasOwn(VIBRATION_LOCATIONS,report.vibrationLocation))
+    fields.push(report.vibrationLocation === 'none' ? location : '感到振动的位置是'+location);
+  const note = typeof report.timbreNote === 'string' ? report.timbreNote.trim().slice(0,100) : '';
+  if (note) fields.push('想保留的音色或回听感受「'+note+'」');
+  return fields.length ? '本人自述：'+fields.join('，')+'。' : '';
+}

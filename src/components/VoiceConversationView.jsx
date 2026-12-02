@@ -57,11 +57,13 @@ function Turn({ message, onFeedback, renderActions }) {
     return <article className="vc-note"><span>练习记录</span><p>{message.content}</p></article>;
   }
   const fromUser = message.role === 'user';
+  const covered = message.contextUsage?.coveredMessages;
   return <article className={'vc-turn ' + (fromUser ? 'vc-user' : 'vc-assistant')} aria-label={fromUser ? '你的消息' : '助手回复'}>
     {!fromUser && <div className="vc-avatar" aria-hidden="true"><AudioLines size={18} /></div>}
     <div className="vc-turn-inner">
       <div className="vc-turn-who">{fromUser ? '你' : '练声助手'}
         {!fromUser && message.model && <small>{message.model}</small>}
+        {!fromUser && Number.isSafeInteger(covered) && covered > 0 && <small className="vc-context-summary">已用历史摘要 · {covered} 条消息</small>}
       </div>
       <div className="vc-message">{message.content}</div>
       <Sources citations={message.citations} />
@@ -76,7 +78,7 @@ function Turn({ message, onFeedback, renderActions }) {
 
 export default function VoiceConversationView({
   threads = [], activeId, onSelect, onNew, conversation = [], draft = '', onDraft, onSend,
-  model, onModel, catalog, disabled, busy, canSend, error, onRetry, onFeedback,
+  model, onModel, catalog, disabled, busy, compacting, canSend, error, onRetry, onFeedback,
   onLaunch, renderActions, skillPanel, skillKey, skillAfterId, storageWarning, pendingMessage, children
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -172,7 +174,7 @@ export default function VoiceConversationView({
       <header className="vc-header">
         <div className="vc-heading"><h1>交互式练声助手</h1><PreReleaseBadge /></div>
         <button type="button" className="vc-page-feedback" onClick={() => onFeedback(null)}>
-          <MessageSquare size={15} aria-hidden="true" />反馈使用体验
+          <MessageSquare size={15} aria-hidden="true" />我的反馈
         </button>
       </header>
       <div ref={scroll} className="vc-scroll" onScroll={event => {
@@ -203,7 +205,7 @@ export default function VoiceConversationView({
           following.current = true;
           setAwayFromBottom(false);
         }}><ChevronDown size={14} aria-hidden="true" />回到对话底部</button>}
-        {busy && <p className="vc-status" role="status">正在处理…</p>}
+        {busy && <p className="vc-status" role="status">{compacting ? '正在整理较早对话…' : '正在处理…'}</p>}
         {error && <div className="vc-warning" role="alert">{error}{onRetry &&
           <button type="button" disabled={disabled} onClick={onRetry}>重试加载账户数据</button>}</div>}
         {storageWarning && <p className="vc-warning" role="alert">{storageWarning}</p>}
@@ -231,7 +233,7 @@ export default function VoiceConversationView({
           </div>
         </form>
         <details className="vc-privacy"><summary>发送给模型的内容</summary>
-          <p>模型会收到本轮消息及回答所需的个人记录或测量摘要。发送录音时会单独征求你的同意。</p>
+          <p>所选模型会收到你的消息和本对话的历史。较长的对话会使用早期消息摘要。按需查询的个人记录、测量摘要和知识资料也会提供给模型。发送录音时会单独征求你的同意。</p>
         </details>
       </div>
     </section>

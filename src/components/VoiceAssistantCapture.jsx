@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BreathingPractice, OnsetObservation, PitchSteps } from './VoiceGuidedSteps.jsx';
-import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, stepPitch } from '../utils/guidedVoicePractice.js';
+import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, selfReportText, stepPitch, VIBRATION_LOCATIONS } from '../utils/guidedVoicePractice.js';
 import { Link } from 'react-router-dom';
 import Recorder from './Recorder.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
@@ -9,6 +9,9 @@ import { createTemporaryAudioContext } from '../utils/audioContextManager.js';
 import { numberText, measuredEvidence } from './VoiceAssistantSkills.js';
 
 const TEST = ['a','i','u','wuxi'];
+const vibrationCards = new Set(['resonance','word-contrast','vowel-a','vowel-u','cat-hum','resonance-pitch','phrase-focus']);
+const timbreCards = new Set(['lightness','self-review','anchor-ab','transfer-read','transfer-free']);
+
 const field = 'rounded border border-gray-300 px-2 py-1';
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 
@@ -159,6 +162,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
   const [recording,setRecording] = useState(false);
   const [effort,setEffort] = useState('unknown');
   const [preference,setPreference] = useState('unsure');
+  const [reports,setReports] = useState({});
   const [error,setError] = useState('');
   const alive = useRef(true);
   const pending = useRef(null);
@@ -173,6 +177,14 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
   const current = matching.at(-1);
   const previous = matching.filter(r=>r.analysis?.quality.usable && r.id !== current?.id).at(-1);
   const usable = current?.analysis?.quality.usable === true;
+  const askLocation = practice && vibrationCards.has(flow.exercise?.id);
+  const askTimbre = practice && (askLocation || timbreCards.has(flow.exercise?.id));
+  const selfReport = reports[current?.id];
+  const reported = selfReportText(selfReport);
+  function editReport(name,value) {
+    const id = current.id;
+    setReports(all => ({...all,[id]:{...all[id],[name]:value}}));
+  }
   const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
   const stop = ['high','pain'].includes(effort);
   const disabled = busy || working || recording || tonePlaying;
@@ -230,7 +242,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
       return;
     }
     onAsk({materialId,algorithmVersion:current.analysis.algorithmVersion,current:measuredEvidence(current.analysis),
-      ...(previous ? {previous:measuredEvidence(previous.analysis)} : {})},{effort,preference});
+      ...(previous ? {previous:measuredEvidence(previous.analysis)} : {})},{effort,preference,...(reported ? {selfReport} : {})});
   }
 
   function insight() {
@@ -251,7 +263,9 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
       onset ? {mode,version:GUIDED_VERSION,completedSteps:onsetRows.filter(r=>r?.analysis?.quality.usable).length,
         riseMs:onsetRows.map(r=>r?.guided?.riseMs ?? null),
         periodicity:onsetRows.map(r=>r?.analysis?.syllables?.[0]?.periodicity ?? null)} : undefined;
-    try {setError('');await onCommit({flow,rows,effort,preference,interrupted:stop,...(guided?{guided}:{})});}
+    const completedRows = rows.map(row => selfReportText(reports[row.id]) ? {...row,selfReport:reports[row.id]} : row);
+    try {setError('');await onCommit({flow,rows:completedRows,effort,preference,interrupted:stop,
+      ...(reported ? {selfReport} : {}),...(guided ? {guided} : {})});}
     catch(e){setError(e.message);}
   }
   if (!material) return <p role="alert">此演练材料暂不可用。<button onClick={onClose}>返回</button></p>;
@@ -276,10 +290,27 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
     </fieldset>}
     {working && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} comparison={previous}
-      onWordFeedback={onAskWord} canAsk={!disabled && !stop}/>}
+      onWordFeedback={onAskWord && (message=>onAskWord(reported ? message+' '+reported : message))} canAsk={!disabled && !stop}/>}
     {onset && usable && <OnsetObservation row={current} baseline={step===1?onsetRows[0]:null}/>}
     {onset && step===1 && onsetRows[0] && <details><summary>回听第一遍起音</summary><SampleReport row={onsetRows[0]} material={material} onEdit={edit}/></details>}
-    {previous && <details><summary>回听上一遍</summary><SampleReport key={previous.id} row={previous} material={material} onEdit={edit}/></details>}
+    {previous && <details><summary>回听上一遍</summary><SampleReport key={previous.id} row={previous} material={material} onEdit={edit}/>
+      {selfReportText(reports[previous.id]) && <p className="text-sm">{selfReportText(reports[previous.id])}</p>}
+    </details>}
+    {current?.analysis && askTimbre && <fieldset className="space-y-2" disabled={disabled}>
+      <legend className="text-sm font-semibold">这一遍的自评（选填）</legend>
+      {askLocation && <label className="block text-sm">发声时，哪里有振感？
+        <select className={field+' ml-2'} value={selfReport?.vibrationLocation || ''}
+          onChange={e=>editReport('vibrationLocation',e.target.value)}>
+          <option value="">跳过</option>
+          {Object.entries(VIBRATION_LOCATIONS).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>}
+      <label className="block text-sm">想保留的音色或回听感受
+        <input className={field+' mt-1 block w-full'} maxLength={100} value={selfReport?.timbreNote || ''}
+          placeholder={flow.exercise.id==='lightness' ? '例如，比上一遍轻一点，说起来也舒服' : '例如，希望换句话时也能保留这个明亮感'}
+          onChange={e=>editReport('timbreNote',e.target.value)}/>
+      </label>
+    </fieldset>}
     {current?.analysis && <div className="rounded-lg bg-gray-50 p-3 space-y-2"><strong>本轮反馈</strong><p>{insight()}</p>
       {usable && !stop && <button className={button} disabled={disabled} onClick={askCoach}>发送本轮实测，请模型给建议</button>}
       <p className="text-xs text-gray-600">{scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。'}</p>

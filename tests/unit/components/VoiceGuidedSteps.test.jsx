@@ -24,6 +24,32 @@ describe('guided practice tasks',()=>{
     expect(save).toHaveBeenCalledWith(expect.objectContaining({rows:[],effort:'easy',interrupted:false,
       guided:expect.objectContaining({source:'self_report',completedSteps:3})}));
   });
+  it('ties perceived vibration and timbre to the selected attempt and its model request',async()=>{
+    const onAsk=vi.fn(), onCommit=vi.fn(async()=>{});
+    const card={...flow,exercise:{id:'resonance-pitch',materialId:'i',title:'不同音高的振感'}};
+    const attempt=id=>({id,sessionId:'s',itemId:'i',materialId:'i',
+      analysis:{materialId:'i',algorithmVersion:'v1',quality:{usable:true,pitchComparable:true,voicedCoverage:.9,flags:[]},
+        summary:{medianF0Hz:190,rmsDbfs:-18,longestVoicedSec:.9},syllables:[],alignment:{reason:'单元音'}}});
+    const first=attempt('first'), second=attempt('second');
+    const draw=attempts=><MemoryRouter><VoiceAssistantCapture flow={card} attempts={attempts}
+      onCommit={onCommit} onAsk={onAsk} onAttempt={()=>{}} onClose={()=>{}} busy={false}/></MemoryRouter>;
+    const report={vibrationLocation:'none',timbreNote:'想保留这种轻松感'};
+    const {rerender}=render(draw([first]));
+    fireEvent.change(screen.getByLabelText('发声时，哪里有振感？'),{target:{value:'none'}});
+    fireEvent.change(screen.getByLabelText('想保留的音色或回听感受'),{target:{value:report.timbreNote}});
+    fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
+    expect(onAsk).toHaveBeenLastCalledWith(expect.any(Object),expect.objectContaining({selfReport:report}));
+    rerender(draw([first,second]));
+    expect(screen.getByLabelText('发声时，哪里有振感？')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
+    expect(onAsk.mock.lastCall[1]).not.toHaveProperty('selfReport');
+    expect(screen.getByText(/本人自述：没有明显振感/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('发声时，哪里有振感？'),{target:{value:'lips'}});
+    fireEvent.click(screen.getByRole('button',{name:'完成并保存本次事件'}));
+    await waitFor(()=>expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({
+      selfReport:{vibrationLocation:'lips'},rows:[{...first,selfReport:report},{...second,selfReport:{vibrationLocation:'lips'}}],
+    })));
+  });
   it('marks early breath interruption and does not count remaining steps',async()=>{
     const save=renderCard({id:'breathing',mode:'breathing',title:'基础呼吸'});
     fireEvent.change(screen.getByLabelText('呼吸时的费力度'),{target:{value:'high'}});

@@ -33,7 +33,7 @@ describe('VoiceAssistantWorkspace',()=>{
     const {request,chat}=setup();
     await screen.findByRole('option',{name:'开发模型 · 2 点'});
     expect(screen.queryByRole('region',{name:'产品反馈'})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button',{name:'反馈使用体验'}));
+    fireEvent.click(screen.getByRole('button',{name:'我的反馈',exact:true}));
     const feedback=await screen.findByRole('dialog',{name:'我的反馈'});
     expect(feedback).toBeVisible();
     fireEvent.click(within(feedback).getByRole('button',{name:'关闭反馈窗口'}));
@@ -43,7 +43,10 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
     await screen.findByText('请核对医院检查日期。');
     expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}));
-    expect(screen.getByRole('link',{name:'练习说明'})).toHaveAttribute('href','/docs?doc=说明');
+    const citation=new URL(screen.getByRole('link',{name:'练习说明'}).href);
+    expect(citation.origin).toBe(window.location.origin);
+    expect(citation.pathname).toBe('/docs');
+    expect(citation.searchParams.get('doc')).toBe('说明');
     expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button',{name:'确认保存'}));
     await screen.findByText(/记录编号 saved-event-1/);
@@ -57,7 +60,8 @@ describe('VoiceAssistantWorkspace',()=>{
     const send=screen.getByRole('button',{name:'发送',exact:true});
     const log=screen.getByRole('log');
     for(const [question,reply] of [['先练哪一句？','先读你昨天录的那一句。'],['这次轻松多了。','好，换一句试试。']]){
-      chat.mockResolvedValueOnce({success:true,reply,model:'开发模型'});
+      const coveredMessages=chat.mock.calls.length===0 ? 0 : 2;
+      chat.mockResolvedValueOnce({success:true,reply,model:'开发模型',contextUsage:{coveredMessages}});
       fireEvent.change(input,{target:{value:question}});
       fireEvent.click(send);
       await within(log).findByText(reply);
@@ -67,6 +71,8 @@ describe('VoiceAssistantWorkspace',()=>{
     ]);
     const replies=within(log).getAllByRole('article',{name:'助手回复'});
     expect(replies).toHaveLength(2);
+    expect(within(replies[0]).queryByText(/已用历史摘要/)).not.toBeInTheDocument();
+    expect(within(replies[1]).getByText('已用历史摘要 · 2 条消息')).toBeVisible();
     for(const reply of replies)expect(within(reply).getByRole('button',{name:'反馈这条回复'})).toBeEnabled();
     fireEvent.click(within(replies[0]).getByRole('button',{name:'反馈这条回复'}));
     const dialog=await screen.findByRole('dialog',{name:'反馈这条回复'});

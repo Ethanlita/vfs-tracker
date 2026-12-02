@@ -18,6 +18,10 @@ function fixture() {
       objects.set(key, { body: Buffer.from(body), etag: String(++sequence) });
     },
     remove: async key => { objects.delete(key); },
+    nextOwner: async (prefix, after) => {
+      const owners = [...new Set([...objects.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length).split('/')[0]))].sort();
+      return owners.find(owner => !after || owner > after) || null;
+    },
     list: async (prefix, cursor, max) => {
       const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort();
       const from = Number(cursor || 0);
@@ -152,6 +156,25 @@ describe('private team replies', () => {
     await call('feedback.delete', key);
     assert.equal((await storage.list('assistant-feedback/', undefined, 30)).keys.length, 1);
     await assert.rejects(adminFeedback(admin, request, options), { status: 410 });
+  });
+  it('pages through manifests without listing or reading audio chunk keys', async () => {
+    const { call, storage } = fixture();
+    for (let i=0; i<27; i++) {
+      const feedbackId = 'note-' + String(i).padStart(2,'0');
+      await call('feedback.begin', { ...begin, feedbackId, recordings: [] });
+      await call('feedback.submit', { feedbackId });
+    }
+    const listed = [];
+    const options = { storage: { ...storage, list: (...args) => {
+      listed.push(args[0]); return storage.list(...args);
+    } }, now: () => Date.UTC(2026,11,1) };
+    const first = await adminFeedback(admin,{ op:'list' },options);
+    const second = await adminFeedback(admin,{ op:'list', cursor:first.nextCursor },options);
+    assert.equal(first.items.length,24);
+    assert.equal(second.items.length,3);
+    assert.equal(second.nextCursor,null);
+    assert.equal(new Set([...first.items,...second.items].map(row => row.key)).size,27);
+    assert.ok(listed.every(prefix => prefix.endsWith('/manifests/')));
   });
   it('rejects Cognito traffic, foreign principals, forged body fields and the public proxy resource', async () => {
     const input = { op: 'list', role: 'admin', requestContext: admin.requestContext };
