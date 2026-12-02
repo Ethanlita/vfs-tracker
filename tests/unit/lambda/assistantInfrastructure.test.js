@@ -15,3 +15,15 @@ for (const file of ['infra/template.yaml', 'infra/template-production.yaml']) {
     expect(resources).not.toContain('s3:*');
   });
 }
+
+it('deploys the public index returned by the search check before publishing the frontend', async () => {
+  const backend = await readFile('.github/workflows/deploy-backend.yml', 'utf8');
+  const pages = await readFile('.github/workflows/deploy.yml', 'utf8');
+  const search = backend.indexOf('node scripts/index-assistant-knowledge.mjs --check --publish');
+  expect(search).toBeGreaterThan(0);
+  expect(backend.indexOf('sam deploy', search)).toBeGreaterThan(search);
+  expect(backend).toContain('AssistantVectorStoreId=$KNOWLEDGE_STORE_ID');
+  expect(backend).toContain('steps.knowledge.outputs.store');
+  expect(pages).toContain("workflows: ['Deploy Backend']");
+  expect(pages).toContain('ref: ${{ github.event.workflow_run.head_sha }}');
+});

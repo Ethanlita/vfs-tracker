@@ -15,7 +15,7 @@
 
 前后端使用同一提交。后端先启用私有事件过滤，再启用助手写入。Pages 等待对应提交的后端部署成功。生产拓扑需要 Cognito、现有 Users/Events 表、每供应商的服务端凭据和助手专用的私有 S3 桶。新建资源和角色的权限模板在 `infra/scripts/github-actions-policy.json`，提交模板不会修改现有 AWS 发布账号的权限。
 
-知识索引包含 `posts/` 的公开文章与 `knowledge/approved/` 中附来源的补充资料。文档变更运行 `node scripts/index-assistant-knowledge.mjs` 更新本地快照，`--check` 核对同步。发布 OpenAI 索引使用发布工作流或 `--publish`；配置经验证的 `VOICE_ASSISTANT_VECTOR_STORE_ID` 后，SAM 将它传给助手。页面回执保留实际使用的检索方式，向量服务不可用时可按本版本的关键词检索继续。账号历史由本人身份查询，从不作为发布索引的素材。
+知识索引包含 `posts/` 的公开文章与 `knowledge/approved/` 中附来源的补充资料。文档变更运行 `node scripts/index-assistant-knowledge.mjs` 更新本地快照，`--check` 核对同步。正式发布时，后端工作流从公开资料构建或复用相同内容版本的 OpenAI 索引，通过两项中文检索测试后才把索引 ID 传给 SAM。独立的开发验证索引与正式索引分开，开发索引的上传文件 30 天后到期。页面回执保留实际使用的检索方式，向量服务不可用时可按本版本的关键词检索继续。账号历史由本人身份查询，从不作为发布索引的素材。
 
 ## 根据反馈复查一次判断
 

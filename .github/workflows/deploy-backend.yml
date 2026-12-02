@@ -40,7 +40,7 @@ jobs:
               CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "${{ github.sha }}")
             fi
 
-            if grep -Eq '^(lambda-functions/|infra/|scripts/seed-reading-passages\.mjs$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
+            if grep -Eq '^(lambda-functions/|infra/|posts/|knowledge/approved/|scripts/(index-assistant-knowledge|publish-assistant-knowledge)\.mjs$|scripts/seed-reading-passages\.mjs$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
               echo "backend_changed=true" >> "$GITHUB_OUTPUT"
             else
               echo "backend_changed=false" >> "$GITHUB_OUTPUT"
@@ -144,19 +144,30 @@ jobs:
         working-directory: ./infra
         run: sam build --template template-production.yaml
 
+      - name: Publish or reuse the verified public knowledge index
+        id: knowledge
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VOICE_ASSISTANT_INDEX_RECEIPT: ${{ runner.temp }}/voice-assistant-index.json
+        run: |
+          set -euo pipefail
+          node scripts/index-assistant-knowledge.mjs --check --publish
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const { vectorStoreId, checks } = JSON.parse(readFileSync(process.env.VOICE_ASSISTANT_INDEX_RECEIPT, 'utf8'));
+          if (!/^vs_[a-zA-Z0-9_-]+$/.test(vectorStoreId) || checks.length < 2) throw Error('Unverified knowledge index');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'store=' + vectorStoreId + '\n');
+          NODE
+
       - name: Deploy to AWS
         env:
-          KNOWLEDGE_STORE_ID: ${{ vars.VOICE_ASSISTANT_VECTOR_STORE_ID }}
+          KNOWLEDGE_STORE_ID: ${{ steps.knowledge.outputs.store }}
         working-directory: ./infra
         run: |
-          parameters=(Environment=dev)
-          if [[ -n "$KNOWLEDGE_STORE_ID" ]]; then
-            [[ "$KNOWLEDGE_STORE_ID" =~ ^vs_[a-zA-Z0-9_-]+$ ]] || exit 1
-            parameters+=("AssistantVectorStoreId=$KNOWLEDGE_STORE_ID")
-          fi
+          test -n "$KNOWLEDGE_STORE_ID"
           sam deploy \
             --stack-name ${{ secrets.STACK_NAME }} \
-            --parameter-overrides "${parameters[@]}" \
+            --parameter-overrides Environment=dev "AssistantVectorStoreId=$KNOWLEDGE_STORE_ID" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
             --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
