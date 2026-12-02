@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
@@ -21,7 +21,7 @@ function setup() {
   }],citations:[{id:'doc:1',title:'练习说明',url:'/docs?doc=说明'}]}));
   const loadCatalog=vi.fn(async()=>({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining:8,limit:10}}));
   render(<MemoryRouter><VoiceAssistantWorkspace ownerId="tester" request={request} chat={chat} loadCatalog={loadCatalog}/></MemoryRouter>);
-  return {request,chat};
+  return {request,chat,loadCatalog};
 }
 beforeEach(()=>{
   sessionStorage.clear();vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:local-test',revokeObjectURL:()=>{}}));
@@ -32,10 +32,12 @@ describe('VoiceAssistantWorkspace',()=>{
   it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
     const {request,chat}=setup();
     await screen.findByRole('option',{name:'开发模型 · 2 点'});
-    const feedbackLink=screen.getByRole('link',{name:'反馈使用体验'});
-    const target=document.getElementById(feedbackLink.hash.slice(1));
-    expect(target).toContainElement(screen.getByRole('region',{name:'产品反馈'}));
-    expect(target).toHaveAttribute('tabindex','-1');
+    expect(screen.queryByRole('region',{name:'产品反馈'})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'反馈使用体验'}));
+    const feedback=await screen.findByRole('dialog',{name:'我的反馈'});
+    expect(feedback).toBeVisible();
+    fireEvent.click(within(feedback).getByRole('button',{name:'关闭反馈窗口'}));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('group',{name:/练习功能/})).toHaveTextContent('Pre-Release');
     fireEvent.change(screen.getByRole('textbox',{name:'给练声助手发消息'}),{target:{value:'帮我记录医院复诊'}});
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
@@ -47,6 +49,31 @@ describe('VoiceAssistantWorkspace',()=>{
     await screen.findByText(/记录编号 saved-event-1/);
     expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(1);
     expect(screen.getByRole('button',{name:'已提交'})).toBeDisabled();
+  });
+  it('opens feedback on a specific reply and keeps both turns in the model history',async()=>{
+    const {chat}=setup();
+    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    const input=screen.getByRole('textbox',{name:'给练声助手发消息'});
+    const send=screen.getByRole('button',{name:'发送',exact:true});
+    const log=screen.getByRole('log');
+    for(const [question,reply] of [['先练哪一句？','先读你昨天录的那一句。'],['这次轻松多了。','好，换一句试试。']]){
+      chat.mockResolvedValueOnce({success:true,reply,model:'开发模型'});
+      fireEvent.change(input,{target:{value:question}});
+      fireEvent.click(send);
+      await within(log).findByText(reply);
+    }
+    expect(chat.mock.calls[1][0].history).toEqual([
+      {role:'user',content:'先练哪一句？'},{role:'assistant',content:'先读你昨天录的那一句。'}
+    ]);
+    const replies=within(log).getAllByRole('article',{name:'助手回复'});
+    expect(replies).toHaveLength(2);
+    for(const reply of replies)expect(within(reply).getByRole('button',{name:'反馈这条回复'})).toBeEnabled();
+    fireEvent.click(within(replies[0]).getByRole('button',{name:'反馈这条回复'}));
+    const dialog=await screen.findByRole('dialog',{name:'反馈这条回复'});
+    for(const label of ['太好了','还可以','不太行/出错了'])
+      expect(within(dialog).getByRole('radio',{name:label,exact:true})).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button',{name:'关闭反馈窗口'}));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
   it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
     const {request,chat}=setup();

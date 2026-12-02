@@ -20,7 +20,7 @@ describe('user feedback to the training development team',()=>{
   it('previews the exact trace, preserves draft identity on retry and submits original clips only after both consents',async()=>{
     submitAssistantFeedback.mockRejectedValueOnce(new Error('请稍后重试')).mockResolvedValueOnce({feedbackId:'receipt-123'});
     const {request,context,clip}=mount();
-    fireEvent.change(screen.getByRole('combobox',{name:/有多大帮助/}),{target:{value:'4'}});
+    fireEvent.click(screen.getByRole('radio', { name: '还可以' }));
     fireEvent.click(screen.getByRole('checkbox',{name:/段原始录音/}));
     fireEvent.click(screen.getByRole('button',{name:'预览提交内容'}));
     await screen.findByRole('heading',{name:'确认提交给开发团队的内容'});
@@ -35,7 +35,7 @@ describe('user feedback to the training development team',()=>{
     const [first,second]=submitAssistantFeedback.mock.calls;
     expect(first[0]).toBe(request);
     expect(first[1].feedbackId).toBe(second[1].feedbackId);
-    expect(second[1]).toMatchObject({sessionId:'session-123',rating:4,consent:{version:1,context:true,audio:true},
+    expect(second[1]).toMatchObject({sessionId:'session-123',rating:3,consent:{version:1,context:true,audio:true},
       recordings:[{id:'clip-123',blob:clip}],context:{toolCalls:[{data:{result:{trace:{sources:[{id:'source-1'}]}}}}]}});
     expect(request).not.toHaveBeenCalled();
   });

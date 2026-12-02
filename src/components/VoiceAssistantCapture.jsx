@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { BreathingPractice, OnsetObservation, PitchSteps } from './VoiceGuidedSteps.jsx';
+import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, stepPitch } from '../utils/guidedVoicePractice.js';
 import { Link } from 'react-router-dom';
 import Recorder from './Recorder.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
@@ -123,11 +125,32 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk}) {
   </div>;
 }
 
-export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy,onClose}) {
+export default function VoiceAssistantCapture(props) {
+  if (props.flow.skill === 'interactive_practice' && modeOf(props.flow.exercise) === 'breathing') {
+    return <BreathingPractice {...props}/>;
+  }
+  return <RecordedPractice {...props}/>;
+}
+
+function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy,onClose}) {
   const test = flow.skill === 'interactive_test';
   const practice = flow.skill === 'interactive_practice';
   const rows = attempts.filter(r=>r.sessionId === flow.sessionId && r.itemId === flow.itemId);
+  const mode = practice ? modeOf(flow.exercise) : '';
+  const scale = mode === 'scale', onset = mode === 'onset';
+  const direction = flow.exercise?.direction || 'both';
+  const offsets = intervals(direction);
+  const scaleBaseRow = rows.filter(r => r.guided?.mode === 'scale' && r.guided.step === 0).at(-1);
+  const base = stepPitch(scaleBaseRow);
+  const scaleRows = offsets.map((_, i) => i === 0 ? scaleBaseRow : rows.filter(r => r.guided?.step === i &&
+    r.guided.mode === 'scale' && r.guided.anchor === scaleBaseRow?.id).at(-1));
+  const measured = scaleRows.map(stepPitch);
+  const targets = offsets.map(offset => pitchTarget(base, offset));
+  const onsetRows = [0,1].map(i=>rows.filter(r=>r.guided?.mode==='onset' && r.guided.step===i).at(-1));
+  const [tonePlaying,setTonePlaying] = useState(false);
   const [step,setStep] = useState(() => {
+    if (scale) { const i=measured.findIndex(hz=>hz===null); return i<0?offsets.length-1:i; }
+    if (onset) return onsetRows[0]?.analysis?.quality.usable ? 1 : 0;
     if (!test) return 0;
     const missing = TEST.findIndex(id => !rows.some(r=>r.materialId===id && r.analysis?.quality.usable));
     return missing < 0 ? TEST.length-1 : missing;
@@ -144,23 +167,27 @@ export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,
   useEffect(() => {alive.current = true;return () => {alive.current = false;pending.current?.abort();};},[]);
   const materialId = test ? TEST[step] : flow.exercise?.materialId || 'wuxi';
   const material = VOICE_MATERIALS.find(m=>m.id===materialId);
-  const matching = rows.filter(r=>r.materialId===materialId);
+  const matching = rows.filter(r=>r.materialId===materialId && (!scale && !onset ||
+    (r.guided?.step===step && r.guided.mode===mode && (!scale || step===0 || r.guided.anchor===scaleBaseRow?.id))));
+
   const current = matching.at(-1);
   const previous = matching.filter(r=>r.analysis?.quality.usable && r.id !== current?.id).at(-1);
   const usable = current?.analysis?.quality.usable === true;
-  const complete = test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
+  const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
   const stop = ['high','pain'].includes(effort);
-  const disabled = busy || working || recording;
+  const disabled = busy || working || recording || tonePlaying;
   async function accept(blob,source) {
-    if (!blob || locked.current || busy) return;
+    if (!blob || locked.current || busy || tonePlaying) return;
     const row = {id:crypto.randomUUID(),sessionId:flow.sessionId,itemId:flow.itemId,materialId,
-      createdAt:new Date().toISOString(),source,blob,status:'analyzing'};
+      createdAt:new Date().toISOString(),source,blob,status:'analyzing',
+      ...((scale || onset) ? { guided: { mode, version:GUIDED_VERSION, step, ...(scale && step>0 ? {anchor:scaleBaseRow.id, targetHz:targets[step]} : {}) } } : {})};
     locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);setError('');onAttempt(row);
     try {
       const {pcm,rate} = await decodeMono(blob);
       const reference = references.current.get(materialId);
       const analysis = await analyzeVoiceSampleInWorker(pcm,rate,materialId,reference ? {reference} : {},controller.signal);
-      if (alive.current) onAttempt({...row,analysis,status:analysis.quality.usable ? 'analyzed' : 'low_quality'});
+      const guided = onset ? {...row.guided, riseMs:analysis.quality.usable ? onsetRiseMs(pcm,rate) : null} : row.guided;
+      if (alive.current) onAttempt({...row,...(guided?{guided}:{}),analysis,status:analysis.quality.usable ? 'analyzed' : 'low_quality'});
     } catch(e) {
       if (alive.current) onAttempt({...row,status:'failed',error:e.message || '无法读取这份音频。'});
     } finally {locked.current=false;if(alive.current)setWorking(false);}
@@ -177,6 +204,35 @@ export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,
       onAttempt({...row,analysis,manualBounds:bounds,status:analysis.quality.usable?'analyzed':'low_quality'});
     }finally{locked.current=false;if(alive.current)setWorking(false);}
   }
+  function askCoach() {
+    if (!usable || disabled || stop) return;
+    if ((scale || onset) && onAskWord) {
+      const effortText={unknown:'未填写',easy:'轻松',some:'稍费力',high:'很费力',pain:'疼痛'}[effort];
+      const prefText={unsure:'未定',previous:'更喜欢上一遍',current:'更喜欢本遍',same:'差不多'}[preference];
+      let detail;
+      if (scale) {
+        const delta=pitchError(measured[step],targets[step]);
+        detail='第 '+(step+1)+' 音（相对起音 '+offsets[step]+' 半音）。';
+        if (Number.isFinite(base)) detail+='我的舒适起音 '+numberText(base,1)+' Hz。';
+        if (step>0 && Number.isFinite(targets[step])) detail+='本步目标 '+numberText(targets[step],1)+' Hz。';
+        detail+=Number.isFinite(measured[step])?'本步可信帧基频中位数 '+numberText(measured[step],1)+' Hz。':'本步缺少充分覆盖的可信音高。';
+        if (step>0 && Number.isFinite(delta)) detail+='实测减去目标为 '+numberText(delta,1)+' 半音。';
+      } else {
+        const rise=current.guided?.riseMs, first=onsetRows[0]?.guided?.riseMs;
+        detail=step===0?'第一遍自然起音。':'第二遍顺着气流轻松起音。';
+        detail+=Number.isFinite(rise)?'本遍元音开头电平从局部参照的 10% 升至 90% 约用 '+rise+' 毫秒。':'本遍起始电平上升段缺测。';
+        if (step===1 && Number.isFinite(first)) detail+='第一遍约 '+first+' 毫秒。';
+        const periodicity=current.analysis.syllables?.[0]?.periodicity;
+        if (Number.isFinite(periodicity)) detail+='元音可信帧的周期性中位数 '+numberText(periodicity,2)+'。';
+      }
+      onAskWord('我正在练「'+flow.exercise.title+'」。'+detail+'我的费力度：'+effortText+'；回听偏好：'+prefText+
+        '。测量版本 '+GUIDED_VERSION+' / '+current.analysis.algorithmVersion+'。请给一个下次可尝试的调整和回听办法。');
+      return;
+    }
+    onAsk({materialId,algorithmVersion:current.analysis.algorithmVersion,current:measuredEvidence(current.analysis),
+      ...(previous ? {previous:measuredEvidence(previous.analysis)} : {})},{effort,preference});
+  }
+
   function insight() {
     const s = current?.analysis;
     if (stop) return effort==='pain' ? '你标记了疼痛。请结束本轮并休息。' : '你标记了很费力。先结束这轮，可以记录这个感受。';
@@ -190,7 +246,12 @@ export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,
     return practice ? '已完成这一遍。回听目标音，下一遍只试卡片里的一个动作，再比较喜欢哪次。' : '回听并核对字界。可以选一个字查看音高和电平变化，也可以再录一次同样的材料。';
   }
   async function save() {
-    try {setError('');await onCommit({flow,rows,effort,preference,interrupted:stop});}
+    const guided = scale ? {mode, version:GUIDED_VERSION, direction, baseHz:base, targetsHz:targets, measuredHz:measured,
+      completedSteps:measured.filter(Number.isFinite).length, semitonesFromTarget:measured.map((v,i)=>pitchError(v,targets[i]))} :
+      onset ? {mode,version:GUIDED_VERSION,completedSteps:onsetRows.filter(r=>r?.analysis?.quality.usable).length,
+        riseMs:onsetRows.map(r=>r?.guided?.riseMs ?? null),
+        periodicity:onsetRows.map(r=>r?.analysis?.syllables?.[0]?.periodicity ?? null)} : undefined;
+    try {setError('');await onCommit({flow,rows,effort,preference,interrupted:stop,...(guided?{guided}:{})});}
     catch(e){setError(e.message);}
   }
   if (!material) return <p role="alert">此演练材料暂不可用。<button onClick={onClose}>返回</button></p>;
@@ -200,10 +261,15 @@ export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,
       <p className="text-sm text-gray-600">{test ? '第 '+(step+1)+' / '+TEST.length+' 项' : '录制或导入本轮声音'}</p></div>
       <button className={button} disabled={disabled} onClick={onClose}>返回对话</button></div>
     <p>{practice ? flow.exercise.cue : material.kind==='vowel' ? '用舒服的音高和音量持续发这个元音，然后停下。' : '请用日常的速度和音量读出这句话。'}</p>
-    <p className="rounded-lg bg-violet-50 px-4 py-3 text-lg font-medium">{material.text}</p>
+    <p className="rounded-xl bg-violet-50 px-4 py-5 text-center text-xl font-semibold leading-relaxed" aria-label="本步材料">{material.text}</p>
+    {scale && !stop && <PitchSteps offsets={offsets} step={step} base={base} targets={targets} measured={measured}
+      latest={current?.analysis} disabled={disabled} onStep={setStep} onPlaying={setTonePlaying}/>}
+    {onset && !stop && <p className="rounded-xl bg-violet-50 p-4 text-center">{step===0 ?
+      '第一遍：先留半秒安静，用平常说话的力度说一个「啊」。' :
+      '第二遍：先留半秒安静，轻轻呼气，顺着气流用舒服的音高说「啊」。保持录音距离和音量相近。'}</p>}
     {flow.exercise?.id==='scale' && <Link to="/scale-practice" target="_blank" rel="noreferrer" className="text-violet-700 underline">打开音阶工具与示范音 ↗</Link>}
-    {!stop && <fieldset disabled={busy || working} className="space-y-2">
-      <Recorder key={materialId} onRecordingComplete={blob=>accept(blob,'microphone')} onStartRecording={()=>setRecording(true)} onStopRecording={()=>setRecording(false)} onDiscardRecording={()=>setRecording(false)} maxDurationSec={30}/>
+    {!stop && <fieldset disabled={busy || working || tonePlaying} className="space-y-2">
+      <Recorder key={materialId+':'+step} onRecordingComplete={blob=>accept(blob,'microphone')} onStartRecording={()=>setRecording(true)} onStopRecording={()=>setRecording(false)} onDiscardRecording={()=>setRecording(false)} maxDurationSec={30}/>
       <label className="block text-sm">导入同一材料的录音 <input type="file" disabled={recording} accept="audio/*" onChange={e=>{
         const file=e.target.files?.[0]; e.target.value=''; void accept(file,'import');
       }}/></label>
@@ -211,21 +277,25 @@ export default function VoiceAssistantCapture({flow,attempts,onAttempt,onCommit,
     {working && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} comparison={previous}
       onWordFeedback={onAskWord} canAsk={!disabled && !stop}/>}
+    {onset && usable && <OnsetObservation row={current} baseline={step===1?onsetRows[0]:null}/>}
+    {onset && step===1 && onsetRows[0] && <details><summary>回听第一遍起音</summary><SampleReport row={onsetRows[0]} material={material} onEdit={edit}/></details>}
     {previous && <details><summary>回听上一遍</summary><SampleReport key={previous.id} row={previous} material={material} onEdit={edit}/></details>}
     {current?.analysis && <div className="rounded-lg bg-gray-50 p-3 space-y-2"><strong>本轮反馈</strong><p>{insight()}</p>
-      {usable && !stop && <button className={button} disabled={disabled} onClick={() => onAsk({
-        materialId,algorithmVersion:current.analysis.algorithmVersion,current:measuredEvidence(current.analysis),
-        ...(previous ? {previous:measuredEvidence(previous.analysis)} : {})
-      },{effort,preference})}>发送本轮实测，请模型给建议</button>}
-      <p className="text-xs text-gray-600">这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。</p>
+      {usable && !stop && <button className={button} disabled={disabled} onClick={askCoach}>发送本轮实测，请模型给建议</button>}
+      <p className="text-xs text-gray-600">{scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。'}</p>
     </div>}
     <div className="flex gap-3 flex-wrap">
       <label>费力度 <select className={field} value={effort} onChange={e=>setEffort(e.target.value)}>
         <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option><option value="high">很费力</option><option value="pain">疼痛</option></select></label>
-      {previous && <label>回听偏好 <select className={field} value={preference} onChange={e=>setPreference(e.target.value)}>
+      {(previous || (onset && step===1)) && <label>回听偏好 <select className={field} value={preference} onChange={e=>setPreference(e.target.value)}>
         <option value="unsure">不确定</option><option value="previous">上一遍</option><option value="current">这一遍</option><option value="same">差不多</option></select></label>}
     </div>
     {stop && <p role="status">{insight()}</p>}
+    {!stop && (scale || onset) && <div className="flex gap-2">
+      {step>0 && <button type="button" className={button} disabled={disabled} onClick={()=>setStep(step-1)}>上一步</button>}
+      {step<(scale?offsets.length-1:1) && <button type="button" className={button}
+        disabled={disabled || (scale ? measured[step]===null : !usable)} onClick={()=>setStep(step+1)}>继续下一步</button>}
+    </div>}
     {test && !stop && <div className="flex gap-2">
       <button className={button} disabled={!step || disabled} onClick={()=>setStep(step-1)}>上一项</button>
       {step<TEST.length-1 && <button className={button} disabled={!usable || disabled} onClick={()=>setStep(step+1)}>继续下一项</button>}

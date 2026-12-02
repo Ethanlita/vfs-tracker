@@ -52,6 +52,15 @@ describe('practice recorder and signed API boundary', () => {
       .toBe('unavailable');
   });
 
+  it.each(['gpt-6.1-terra', 'gpt-6.2-sol'])('preserves versioned OpenAI model %s from catalog to request', id => {
+    const row = { id, modelId: id, label: id, provider: 'openai', multiplier: 4, available: true };
+    const catalog = practiceCoachCatalog({success: true, models: [row], defaultModelId: id});
+    expect(catalog.models).toEqual([row]);
+    const priced = { ...round, provider: 'openai', modelId: id, expectedPoints: 4,
+      requestId: 'f1b004ac-5be1-46a1-8f10-e0a41edf1a8e' };
+    expect(practiceCoachPayload(priced)).toEqual(priced);
+  });
+
   it('retains exactly the quoted model, point price and original request UUID', () => {
     const priced = { ...round, provider: 'openai', modelId: 'gpt-6-luna', expectedPoints: 1,
       requestId: 'f1b004ac-5be1-46a1-8f10-e0a41edf1a8e' };

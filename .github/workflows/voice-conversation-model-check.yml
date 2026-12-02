@@ -1,0 +1,41 @@
+name: Voice conversation live model checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/voice-conversations-and-guided-practice]
+    paths:
+      - '.github/workflows/voice-conversation-model-check.yml'
+      - 'scripts/verify-conversation-models.mjs'
+      - 'lambda-functions/gemini-proxy/assistantContext.mjs'
+      - 'lambda-functions/gemini-proxy/voiceAssistantModels.mjs'
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.repository == 'Ethanlita/vfs-tracker' && github.ref == 'refs/heads/feature/voice-conversations-and-guided-practice'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: gpt-6.2-sol
+            secret: OPENAI_API_KEY
+          - model: claude-haiku
+            secret: ANTHROPIC_API_KEY
+          - model: gemini-4-hydrogen
+            secret: GOOGLE_GEMINI_API
+    name: Verify ${{ matrix.model }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Query synthetic history, summarize it and recall a compacted goal
+        env:
+          PROVIDER_KEY: ${{ secrets[matrix.secret] }}
+          CATALOG_MODEL: ${{ matrix.model }}
+        run: node scripts/verify-conversation-models.mjs "$CATALOG_MODEL"

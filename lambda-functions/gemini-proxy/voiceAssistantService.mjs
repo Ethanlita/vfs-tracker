@@ -18,7 +18,7 @@ const defaults={settings:readPracticeCoachSettings,config:providerConfig,makeId:
   commit:commitPracticeCoachPoints,release:releasePracticeCoachPoints};
 export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
   if(!owner || typeof owner!=='string')return fail(401,'authentication_required');
-  let hold,options;
+  let hold,options,newCheckpoint;
   const receipt=()=>({userId:owner,requestId:body.requestId,reservationToken:hold.reservationToken});
   try{
     if(body?.mode==='assistant_action'){
@@ -39,7 +39,7 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
     if(!hold.ok)return fail(hold.status,hold.reason||hold.error||'coach_quota_unavailable');
     const signal=AbortSignal.timeout(23500);
     const result=await runVoiceTurn(turn,{
-      makeId:deps.makeId,
+      makeId:deps.makeId, onCheckpoint:value=>{newCheckpoint=value;},
       createConversation:args=>deps.model({...config,provider:selected.provider,signal,...args}),
       read:(op,input)=>deps.store(owner,op,input),
       search:q=>deps.search(q,{vectorId:process.env.VOICE_ASSISTANT_VECTOR_STORE_ID,
@@ -54,7 +54,9 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
     logger?.warn?.('voice_assistant_request_failed',{stage:body?.mode==='assistant_action'?'action':'conversation'});
     const status=Number(error.status||error.statusCode);
     const safe=Number.isInteger(status)&&status>=400&&status<=599&&/^[a-z][a-z0-9_]{1,72}$/.test(error.code||'');
-    return fail(safe?status:502,safe?error.code:'assistant_unavailable');
+    const failure=fail(safe?status:502,safe?error.code:'assistant_unavailable');
+    if(newCheckpoint) failure.body.checkpoint=newCheckpoint;
+    return failure;
   } finally {
     if(hold?.ok){try{await deps.release(receipt(),options);}catch{logger?.warn?.('voice_assistant_release_failed',{stage:'quota'});}}
   }

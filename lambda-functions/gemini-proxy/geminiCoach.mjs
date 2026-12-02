@@ -73,9 +73,9 @@ export async function generateGemini({ apiKey, model, fetchImpl = globalThis.fet
             parts.push({ text: '片段 ' + name }, { inlineData: { mimeType: 'audio/wav', data: clips[name] } });
         }
     }
-    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: feedback ? 1024 : 512 };
-    // generateContent 的 REST enum 为 LOW；其他历史版本不一定支持 thinkingLevel。
-    if (gemini4.has(model)) generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: feedback ? 3072 : 1024 };
+    // generateContent 的 REST enum 使用大写；其他历史版本不一定支持 thinkingLevel。
+    if (gemini4.has(model)) generationConfig.thinkingConfig = { thinkingLevel: feedback ? 'MEDIUM' : 'LOW' };
     const deadline = AbortSignal.timeout(feedback ? 18000 : 10000);
     try {
         const response = await fetchImpl('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {

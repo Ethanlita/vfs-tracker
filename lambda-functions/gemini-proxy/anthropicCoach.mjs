@@ -86,7 +86,7 @@ export async function generateAnthropicCoach({ apiKey, model, prompt, fetchImpl 
     }
     let reply;
     try {
-        const deadline = AbortSignal.timeout(10000);
+        const deadline = AbortSignal.timeout(feedback ? 18000 : 10000);
         const response = await fetchImpl('https://api.anthropic.com/v1/messages', {
             method: 'POST',
             redirect: 'error',
@@ -96,7 +96,12 @@ export async function generateAnthropicCoach({ apiKey, model, prompt, fetchImpl 
                 'anthropic-version': '2026-10-21',
                 authorization: 'Bearer ' + apiKey.trim(),
             },
-            body: JSON.stringify({ model, max_tokens: feedback ? 1024 : 256, messages: [{ role: 'user', content: prompt }] }),
+            body: JSON.stringify({
+                model, max_tokens: feedback ? 3072 : 1024, messages: [{ role: 'user', content: prompt }],
+                ...(/^claude-(?:haiku|sonnet|opus)-5-5(?:-\d{8})?$/.test(model) && {
+                    thinking: { type: 'adaptive' }, output_config: { effort: feedback ? 'medium' : 'low' },
+                }),
+            }),
         });
         if (!response.ok) throw providerHttpError(response.status);
         reply = await response.json();

@@ -221,7 +221,7 @@ function historyDay(value, formatter) {
     return [parts.year, parts.month, parts.day].join('-');
 }
 const historyOrder = (a,b) => b.date.localeCompare(a.date) || b.eventId.localeCompare(a.eventId);
-async function queryHistory(store, owner, input, now) {
+async function queryHistory(store, owner, input, now, summarize = false) {
     shape(input, ['from','to','types','limit','sessionId','planId','cursor','timeZone']);
     for (const key of ['from','to']) if (present(input[key])) calendarDay(input[key]);
     if (input.from && input.to) requireValue(input.from <= input.to);
@@ -242,6 +242,8 @@ async function queryHistory(store, owner, input, now) {
     }
     const through = input.to || historyDay(now, formatter);
     const picked = [];
+    const counts = {}, activeDays = new Set(), pitch = new Map();
+    let ungroupedPitch = 0, missingPitch = 0;
     let total = 0;
     for await (const page of store.eventPages(owner)) {
         for (const row of page) {
@@ -252,6 +254,23 @@ async function queryHistory(store, owner, input, now) {
             const related = row.details?.assistantLink;
             if ((input.sessionId && related?.sessionId !== input.sessionId) || (input.planId && related?.planId !== input.planId)) continue;
             total++;
+            if (summarize) {
+                counts[type] = (counts[type] || 0) + 1;
+                activeDays.add(date);
+                const d = row.details || {};
+                const hz = d.metrics?.f0MedianHz;
+                if (!Number.isFinite(hz) || hz <= 0 || hz > 5000) { missingPitch++; continue; }
+                if (!d.materialId || !d.algorithmVersion) { ungroupedPitch++; continue; }
+                const key = JSON.stringify([type,d.exerciseId || null,d.materialId,d.algorithmVersion]);
+                const group = pitch.get(key) || {type,exerciseId:d.exerciseId || null,materialId:d.materialId,
+                    algorithmVersion:d.algorithmVersion,count:0,sum:0,first:null,last:null};
+                const point = {date,eventId:row.eventId,hz};
+                group.count++; group.sum += hz;
+                if (!group.first || historyOrder(point,group.first)>0) group.first=point;
+                if (!group.last || historyOrder(point,group.last)<0) group.last=point;
+                pitch.set(key,group);
+                continue;
+            }
             if (cursor && historyOrder({date,eventId:row.eventId},cursor) <= 0) continue;
             const raw = isObject(row.details) ? row.details : {};
             const details = { ...eventDetails(raw,type,false), ...measurementContext(raw) };
@@ -266,6 +285,12 @@ async function queryHistory(store, owner, input, now) {
         }
         picked.sort(historyOrder);
         if (picked.length > limit + 1) picked.length = limit + 1;
+    }
+    if (summarize) {
+        const sorted = [...pitch.values()].sort((a,b)=>historyOrder(a.last,b.last));
+        return {from:input.from || null,through,total,counts,activeDays:activeDays.size,
+            missingMedianF0:missingPitch,missingMeasurementMetadata:ungroupedPitch,groupCount:sorted.length,
+            pitchGroups:sorted.slice(0,12).map(({sum,...g})=>({...g,meanOfEventMediansHz:Math.round(sum/g.count*10)/10}))};
     }
     const events = picked.slice(0,limit);
     const last = events.at(-1);
@@ -353,6 +378,7 @@ export async function runAssistantStore(owner, action, input = {}, options = {})
         return store.readState(owner);
     }
     const now = options.now || (() => new Date());
+    if (action === 'events.summary') return queryHistory(store,owner,input,now().toISOString(),true);
     if (action === 'events.query') return queryHistory(store,owner,input,now().toISOString());
     if (action === 'events.record') return recordEvent(store,owner,input,now().toISOString());
     return changeState(store,owner,action,input);

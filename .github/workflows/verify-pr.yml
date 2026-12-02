@@ -80,6 +80,15 @@ jobs:
       - name: Exercise the private assistant workspace with two synthetic accounts
         run: npm run test:assistant:preview
 
+      - name: Upload desktop and mobile views from the loopback synthetic accounts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-assistant-synthetic-screenshots
+          path: '**/test-results/**/voice-chat-*.png'
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Run production PWA offline tests
         run: npm run test:e2e:pwa
 

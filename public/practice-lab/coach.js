@@ -249,7 +249,7 @@
 
   const providerNames = { anthropic: 'Claude', gemini: 'Gemini', openai: 'OpenAI' };
   const isUUID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-  const validKey = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value);
+  const validKey = value => typeof value === 'string' && /^[a-z0-9][a-z0-9.-]{0,79}$/.test(value);
   const validApiModel = value => typeof value === 'string' && /^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(value);
   const validCost = value => Number.isInteger(value) && value > 0 && value <= 1000;
   const connectionStates = ['signed-in', 'local-api', 'unconfigured', 'sign-in-required', 'offline', 'catalog-unavailable'];
