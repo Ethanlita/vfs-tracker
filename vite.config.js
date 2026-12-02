@@ -76,7 +76,8 @@ export default defineConfig(({ command }) => ({
         globIgnores: [
           // GitHub Pages serves its 404 redirect before the service worker controls a navigation.
           '404.html', 'vite.svg', 'icons/icon.png', 'icons/icon_origin.png', 'assets/AdminApp-*.js',
-          'assets/VoiceAssistant-*.js', 'assets/voice-assistant-analysis-worker-*.js',
+          // API diagnostics require a network connection and can load when the page opens.
+          'assets/APITestPage-*.js', 'assets/VoiceAssistant-*.js', 'assets/voice-assistant-analysis-worker-*.js',
           'assets/ProfilePracticeSettings-*.js', 'assets/VoiceAssistantPlans-*.js',
           'assets/VoiceAssistantSkills-*.js', 'assets/voiceAssistantClient-*.js',
           'practice-lab/listening-demo.js'
