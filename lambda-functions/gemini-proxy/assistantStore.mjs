@@ -220,6 +220,54 @@ function historyDay(value, formatter) {
     const parts = Object.fromEntries(formatter.formatToParts(timestamp).map(x => [x.type,x.value]));
     return [parts.year, parts.month, parts.day].join('-');
 }
+// History counts events. Each event contributes at most one explicit median per comparable group.
+function pitchMeasurements(details, type) {
+    const known = value => typeof value === 'string' && value.trim().length <= 120 &&
+        !['','unknown','unspecified','未指定','未知'].includes(value.trim().toLowerCase());
+    const points = new Map();
+    let hasMedian = false, lacksMetadata = false;
+    const add = (hz, task, materialId, algorithmVersion, exerciseId = null) => {
+        if (!Number.isFinite(hz) || hz <= 0 || hz > 5000) return;
+        hasMedian = true;
+        if (![task, materialId, algorithmVersion].every(known)) {
+            lacksMetadata = true;
+            return;
+        }
+        const key = JSON.stringify([type,task,exerciseId,materialId,algorithmVersion]);
+        points.set(key,{task,materialId,algorithmVersion,exerciseId,hz});
+    };
+
+    const full = details.full_metrics;
+    if (isObject(full)) {
+        // 2.1 is the first online report with a documented, common filtered-AC trajectory.
+        // Its MPT procedure specifies /a/. Reading can use different passages; the old event
+        // writer does not save the selected passage ID. Raw filenames do not identify materials.
+        const native = type === 'self_test' && details.appUsed === 'VFS Tracker Online Analysis';
+        const version = native && full.measurement_version === '2.1' ? 'praat-v2.1-filtered-ac' : null;
+        const meta = details.f0Measurement || {};
+        for (const task of ['reading','spontaneous','sustained']) {
+            const data = full[task];
+            if (!isObject(data) || data.error || data.voiced_frame_count === 0) continue;
+            let material;
+            if (task === 'reading') material = data.passageId ?? (meta.task === 'reading' ? meta.material : null);
+            if (task === 'spontaneous') material = meta.task === task ? meta.material : 'free-speech';
+            if (task === 'sustained') material = 'a';
+            add(data.f0_stats?.median,task,material,version);
+        }
+    } else {
+        const exerciseId = known(details.exerciseId) ? details.exerciseId : null;
+        const addAssistant = sample => add(sample.metrics?.f0MedianHz,exerciseId || type,
+            sample.materialId,sample.algorithmVersion,exerciseId);
+        // Rounds are append-ordered; take the last usable median per material, with the
+        // persisted event-level summary authoritative if it mirrors the last round.
+        if (Array.isArray(details.rounds)) {
+            for (const round of details.rounds) if (isObject(round) && round.usable === true) addAssistant(round);
+        }
+        addAssistant(details);
+    }
+    return {points,hasMedian,lacksMetadata};
+}
+
 const historyOrder = (a,b) => b.date.localeCompare(a.date) || b.eventId.localeCompare(a.eventId);
 async function queryHistory(store, owner, input, now, summarize = false) {
     shape(input, ['from','to','types','limit','sessionId','planId','cursor','timeZone']);
@@ -257,18 +305,17 @@ async function queryHistory(store, owner, input, now, summarize = false) {
             if (summarize) {
                 counts[type] = (counts[type] || 0) + 1;
                 activeDays.add(date);
-                const d = row.details || {};
-                const hz = d.metrics?.f0MedianHz;
-                if (!Number.isFinite(hz) || hz <= 0 || hz > 5000) { missingPitch++; continue; }
-                if (!d.materialId || !d.algorithmVersion) { ungroupedPitch++; continue; }
-                const key = JSON.stringify([type,d.exerciseId || null,d.materialId,d.algorithmVersion]);
-                const group = pitch.get(key) || {type,exerciseId:d.exerciseId || null,materialId:d.materialId,
-                    algorithmVersion:d.algorithmVersion,count:0,sum:0,first:null,last:null};
-                const point = {date,eventId:row.eventId,hz};
-                group.count++; group.sum += hz;
-                if (!group.first || historyOrder(point,group.first)>0) group.first=point;
-                if (!group.last || historyOrder(point,group.last)<0) group.last=point;
-                pitch.set(key,group);
+                const {points,hasMedian,lacksMetadata} = pitchMeasurements(row.details || {},type);
+                if (!hasMedian) missingPitch++;
+                if (lacksMetadata) ungroupedPitch++;
+                for (const [key,{hz,...dimensions}] of points) {
+                    const group = pitch.get(key) || {type,...dimensions,count:0,sum:0,first:null,last:null};
+                    const point = {date,eventId:row.eventId,hz};
+                    group.count++; group.sum += hz;
+                    if (!group.first || historyOrder(point,group.first)>0) group.first=point;
+                    if (!group.last || historyOrder(point,group.last)<0) group.last=point;
+                    pitch.set(key,group);
+                }
                 continue;
             }
             if (cursor && historyOrder({date,eventId:row.eventId},cursor) <= 0) continue;

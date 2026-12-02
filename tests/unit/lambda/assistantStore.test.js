@@ -145,6 +145,47 @@ describe('private assistant workspace', () => {
         });
     });
 
+    it('groups explicit medians from real online reports and leaves quick-test means in event detail', async () => {
+        const save = (eventId, details, type = 'self_test') => store.events.set('alice/' + eventId,
+            {userId:'alice',eventId,date:'2026-12-01',type,details});
+        const userReport = (freeMedian, ahMedian) => ({
+            appUsed:'VFS Tracker Online Analysis', fundamentalFrequency:231,
+            f0Measurement:{task:'spontaneous',material:'free-speech',algorithmVersion:'praat-v2.1-filtered-ac',statistic:'mean'},
+            full_metrics:{measurement_version:'2.1',
+                spontaneous:{f0_mean:231, f0_stats:{median:freeMedian},voiced_frame_count:120},
+                sustained:{f0_mean:207,f0_stats:{median:ahMedian},source_file:'take-2.wav'},
+                reading:{f0_mean:260,f0_stats:{median:252}}},
+        });
+        save('report-1',userReport(220,200));
+        save('report-2',userReport(240,210));
+        save('quick',{appUsed:'VFS Tracker Fast F0 Analysis Tool', fundamentalFrequency:233,
+            f0Measurement:{task:'quick',material:'unspecified',algorithmVersion:'pitchy-4.1.0-v2',statistic:'mean',reliable:true}});
+        save('old',{appUsed:'VFS Tracker Online Analysis',fundamentalFrequency:197,full_metrics:{
+            sustained:{f0_mean:199},spontaneous:{f0_mean:197,f0_stats:{median:188}}}});
+        const assistant={materialId:'a',algorithmVersion:'mandarin-local-1.0.1'};
+        save('assistant',{...assistant,metrics:{f0MedianHz:190},rounds:[
+            {...assistant,usable:true,metrics:{f0MedianHz:170}},
+            {...assistant,usable:true,metrics:{f0MedianHz:190}},
+            {materialId:'i',algorithmVersion:assistant.algorithmVersion,usable:true,metrics:{f0MedianHz:200}},
+            {materialId:'u',algorithmVersion:assistant.algorithmVersion,usable:false,metrics:{f0MedianHz:220}},
+        ]});
+        const result=await call('events.summary');
+        expect(result).toMatchObject({total:5,counts:{self_test:5},missingMedianF0:1,
+            missingMeasurementMetadata:3,groupCount:4});
+        expect(result.pitchGroups).toEqual(expect.arrayContaining([
+            expect.objectContaining({task:'spontaneous',materialId:'free-speech',algorithmVersion:'praat-v2.1-filtered-ac',
+                count:2,meanOfEventMediansHz:230}),
+            expect.objectContaining({task:'sustained',materialId:'a',count:2,meanOfEventMediansHz:205}),
+            expect.objectContaining({...assistant,count:1,meanOfEventMediansHz:190}),
+            expect.objectContaining({materialId:'i',algorithmVersion:assistant.algorithmVersion,count:1,meanOfEventMediansHz:200}),
+        ]));
+        const details=await call('events.query');
+        expect(details.events.find(e=>e.eventId==='quick').details).toMatchObject({
+            fundamentalFrequency:233,f0Measurement:{statistic:'mean'}});
+        expect(details.events.find(e=>e.eventId==='report-1').details.taskMeasures.reading).toMatchObject({
+            f0_mean:260,f0_stats:{median:252}});
+    });
+
     it('reports the full group count when the returned comparison list is capped', async () => {
         for (let i = 0; i < 15; i++) store.events.set('alice/' + i,{
             userId:'alice',eventId:String(i),type:'self_test',date:'2026-12-01',

@@ -19,10 +19,28 @@ jobs:
         include:
           - model: gpt-6.2-sol
             secret: OPENAI_API_KEY
+            mode: full
           - model: claude-haiku
             secret: ANTHROPIC_API_KEY
+            mode: full
           - model: gemini-4-hydrogen
             secret: GOOGLE_GEMINI_API
+            mode: full
+          - model: claude-opus
+            secret: ANTHROPIC_API_KEY
+            mode: quick
+          - model: claude-sonnet
+            secret: ANTHROPIC_API_KEY
+            mode: quick
+          - model: gemini-4-neon
+            secret: GOOGLE_GEMINI_API
+            mode: quick
+          - model: gpt-6-luna
+            secret: OPENAI_API_KEY
+            mode: quick
+          - model: gpt-6.1-terra
+            secret: OPENAI_API_KEY
+            mode: quick
     name: Verify ${{ matrix.model }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -34,8 +52,9 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Query synthetic history, summarize it and recall a compacted goal
+      - name: Verify native model calls using synthetic materials
         env:
           PROVIDER_KEY: ${{ secrets[matrix.secret] }}
           CATALOG_MODEL: ${{ matrix.model }}
-        run: node scripts/verify-conversation-models.mjs "$CATALOG_MODEL"
+          CHECK_MODE: ${{ matrix.mode }}
+        run: node scripts/verify-conversation-models.mjs "$CATALOG_MODEL" "$CHECK_MODE"
