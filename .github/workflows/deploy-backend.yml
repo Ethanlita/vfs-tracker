@@ -40,7 +40,7 @@ jobs:
               CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "${{ github.sha }}")
             fi
 
-            if grep -Eq '^(lambda-functions/|infra/|posts/|knowledge/approved/|scripts/(index-assistant-knowledge|publish-assistant-knowledge)\.mjs$|scripts/seed-reading-passages\.mjs$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
+            if grep -Eq '^(lambda-functions/|infra/|posts/|knowledge/approved/|scripts/(index-assistant-knowledge|publish-assistant-knowledge)\.mjs$|scripts/seed-reading-passages\.mjs$|scripts/(recover-voice-resources|test_recover_voice_resources)\.py$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
               echo "backend_changed=true" >> "$GITHUB_OUTPUT"
             else
               echo "backend_changed=false" >> "$GITHUB_OUTPUT"
@@ -75,6 +75,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify retained resource recovery guards
+        run: python3 scripts/test_recover_voice_resources.py
 
       - name: Lint backend and infrastructure sources
         run: npm run lint
@@ -177,6 +180,14 @@ jobs:
           if (!/^vs_[a-zA-Z0-9_-]+$/.test(vectorStoreId) || checks.length < 2) throw Error('Unverified knowledge index');
           appendFileSync(process.env.GITHUB_OUTPUT, 'store=' + vectorStoreId + '\n');
           NODE
+
+      # One-time recovery of the #192 rollback. Other releases use the normal SAM path.
+      - name: Reconcile retained voice resources from this stack
+        if: github.event_name == 'push' && github.event.before == '7e25f934bf93d33fb217fb29131e2882b858e008'
+        env:
+          STACK_NAME: ${{ secrets.STACK_NAME }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: python3 scripts/recover-voice-resources.py
 
       - name: Deploy to AWS
         env:
