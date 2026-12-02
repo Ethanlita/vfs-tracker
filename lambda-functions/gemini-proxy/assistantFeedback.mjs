@@ -4,6 +4,9 @@ import { feedbackStorage } from './assistantFeedbackStorage.mjs';
 
 const ROOT = 'assistant-feedback/v1/';
 const CHUNK = 512 * 1024;
+const MAX_CONTEXT = 4 * 1024 * 1024;
+// Leave room in synchronous Lambda request/response envelopes for UTF-8 escaping and metadata.
+const MAX_ESCAPED_CONTEXT = 5.5 * 1024 * 1024;
 const LIFE = 90 * 86400000;
 const MIME = /^(audio\/[a-z0-9.+-]+|video\/webm|application\/octet-stream)(?:\s*;[a-z0-9="'., +_-]+)*$/i;
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -41,7 +44,7 @@ function draft(input) {
       typeof input.text !== 'string' || input.text.length > 4000) fail('invalid_feedback_rating_or_text');
   if (!input.context || typeof input.context !== 'object' || Array.isArray(input.context)) fail('invalid_feedback_context');
   const context = JSON.stringify(input.context);
-  if (Buffer.byteLength(context) > 512 * 1024) fail('feedback_context_limit', 413);
+  if (Buffer.byteLength(context) > MAX_CONTEXT || Buffer.byteLength(JSON.stringify(context)) > MAX_ESCAPED_CONTEXT) fail('feedback_context_limit', 413);
   if (/"(?:authorization|access_?token|id_?token|refresh_?token|api_?key|cookie|audioBase64|signedUrl|uploadUrl)"\s*:/i.test(context) ||
       /data:(?:audio|video)\/[\w.+-]+;base64,|[?&]X-Amz-Signature=/i.test(context)) fail('feedback_context_contains_secrets_or_audio');
   const recordings = specs(input.recordings);
@@ -52,7 +55,7 @@ function draft(input) {
 export function feedbackSummary(item, teamReply = null) {
   return { feedbackId: item.feedbackId, sessionId: item.sessionId, status: item.status, rating: item.rating,
     submittedAt: item.submittedAt || null, createdAt: item.createdAt, text: item.text,
-    ratingScale: item.context?.ratingScale === 'three-choice-v1' ? 'three-choice-v1' : undefined,
+    ratingScale: (item.ratingScale || item.context?.ratingScale) === 'three-choice-v1' ? 'three-choice-v1' : undefined,
     teamReply,
     expiresAt: item.expiresAt, recordingCount: item.recordings.length };
 }
@@ -116,19 +119,44 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
   }
   const feedbackId = keyId(input.feedbackId);
   const key = manifestPrefix + feedbackId + '.json';
+  const contextKey = home + 'contexts/' + feedbackId + '.json';
   const folder = home + 'recordings/' + feedbackId + '/';
   const partKey = (id, index) => folder + id + '/' + index;
   const write = (item, match) => storage.write(key, Buffer.from(JSON.stringify(item)), 'application/json', match);
+  async function contextBytes(item) {
+    const object = await storage.read(contextKey);
+    if (!object) fail('feedback_upload_incomplete', 409);
+    if (hash(object.body) !== item.contextSha256) fail('feedback_context_digest_mismatch', 409);
+    return object.body;
+  }
   if (op === 'feedback.begin') {
     const values = draft(input);
     const signature = hash(JSON.stringify(values));
-    const item = { schemaVersion: 1, feedbackId, createdAt: time, expiresAt: expires, status: 'uploading', signature, ...values };
-    try { await write(item); return feedbackSummary(item); }
-    catch (e) { if (!isConflict(e)) throw e; }
-    const prior = (await readManifest(key))?.item;
-    if (gone(prior)) fail('feedback_gone', 410);
-    if (prior.signature !== signature) fail('feedback_id_reused', 409);
-    return feedbackSummary(prior);
+    const { context, ...metadata } = values;
+    const bytes = Buffer.from(JSON.stringify(context));
+    const item = { schemaVersion: 2, feedbackId, createdAt: time, expiresAt: expires, status: 'uploading',
+      signature, contextSha256: hash(bytes), ratingScale: context.ratingScale === 'three-choice-v1' ? context.ratingScale : undefined,
+      ...metadata };
+    try { await write(item); }
+    catch (e) {
+      if (!isConflict(e)) throw e;
+      const prior = (await readManifest(key))?.item;
+      if (gone(prior)) fail('feedback_gone', 410);
+      if (prior.signature !== signature) fail('feedback_id_reused', 409);
+      if (prior.schemaVersion === 1 || prior.status === 'submitted') return feedbackSummary(prior);
+    }
+    // Reserve the ID before writing context so a retry with a different payload cannot win.
+    try { await storage.write(contextKey, bytes, 'application/json'); }
+    catch (e) {
+      if (!isConflict(e)) throw e;
+      await contextBytes(item);
+    }
+    const active = (await readManifest(key))?.item;
+    if (gone(active)) {
+      await storage.remove(contextKey);
+      fail('feedback_gone', 410);
+    }
+    return feedbackSummary(active);
   }
   let current = await readManifest(key);
   if (op === 'feedback.delete') {
@@ -140,15 +168,20 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
       catch (e) { if (!isConflict(e)) throw e; current = await readManifest(key); }
     }
     await purge(storage, folder);
-    await storage.remove(replyKey(feedbackId));
+    await Promise.all([storage.remove(contextKey), storage.remove(replyKey(feedbackId))]);
     return { feedbackId, status: 'deleted' };
   }
   if (!current) fail('feedback_not_found', 404);
   const item = current.item;
   if (gone(item)) fail('feedback_gone', 410);
-  if (op === 'feedback.get') return { ...feedbackSummary(item, item.status === 'submitted' ? await readFeedbackReply(storage, replyKey(feedbackId)) : null), consent: item.consent, text: item.text, context: item.context, recordings: item.recordings };
+  if (op === 'feedback.get') {
+    const context = item.contextSha256 ? JSON.parse((await contextBytes(item)).toString('utf8')) : item.context;
+    const reply = item.status === 'submitted' ? await readFeedbackReply(storage, replyKey(feedbackId)) : null;
+    return { ...feedbackSummary(item, reply), consent: item.consent, context, recordings: item.recordings };
+  }
   if (op === 'feedback.submit') {
     if (item.status === 'submitted') return feedbackSummary(item);
+    if (item.contextSha256) await contextBytes(item);
     for (const spec of item.recordings) await verify(storage, partKey, spec);
     const submitted = { ...item, status: 'submitted', submittedAt: time };
     try { await write(submitted, current.etag); return feedbackSummary(submitted); }

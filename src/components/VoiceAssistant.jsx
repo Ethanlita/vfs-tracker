@@ -11,6 +11,8 @@ import VoiceFeedbackDialog from './VoiceFeedbackDialog.jsx';
 import VoiceConversationView from './VoiceConversationView.jsx';
 import { useVoiceThreads } from '../hooks/useVoiceThreads.js';
 import VoiceAssistantCapture from './VoiceAssistantCapture.jsx';
+import VoicePracticeReceipt from './VoicePracticeReceipt.jsx';
+import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 import { EXERCISES, SKILLS, localDay, measuredEvidence } from './VoiceAssistantSkills.js';
 
@@ -27,7 +29,7 @@ function stripAudio(row) {
 }
 function guidedSummary(guided) {
   const values = list => (list || []).map(value => Number.isFinite(value) ? Number(value.toFixed(2)) : '缺测').join('、');
-  if (guided.mode === 'breathing') return '本人确认完成 ' + guided.completedSteps + ' 步，体感 ' + guided.comfort + '。';
+  if (guided.mode === 'breathing') return '本人确认完成 ' + guided.completedSteps + ' 步，体感为' + ({easy:'轻松',some:'稍费力',high:'很费力或头晕',pain:'疼痛'}[guided.comfort] || '尚未填写') + '。';
   if (guided.mode === 'scale') return '逐级目标 Hz ' + values(guided.targetsHz) + '，实测 Hz ' + values(guided.measuredHz) + '。';
   if (guided.mode === 'onset') return '两遍电平上升时间（ms）' + values(guided.riseMs) + '，周期性 ' + values(guided.periodicity) + '。';
   return '';
@@ -40,6 +42,11 @@ function turnEvidence(response, observations) {
   if (!observations && !evidence.sources?.length && !calls.length) return '';
   const text = JSON.stringify(evidence);
   return text.length <= 8192 ? text : text.slice(0,8100) + '…（资料节选）';
+}
+function usableCheckpoint(value, historyLength) {
+  return value?.version === 1 && Number.isSafeInteger(value.coveredMessages) &&
+    value.coveredMessages > 0 && value.coveredMessages <= historyLength &&
+    typeof value.summary === 'string' && value.summary.trim().length > 0 && value.summary.length <= 12000;
 }
 function eventMetrics(analysis) {
   const {summary,quality,durationSec}=analysis;
@@ -91,7 +98,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const [compacting,setCompacting]=useState(false);
   const [retryLoad,setRetryLoad]=useState(false);
   const [feedback,setFeedback]=useState(null);
-  const [checkpoint,setCheckpoint]=useState(tab.checkpoint || null);
+  const [checkpoint,setCheckpoint]=useState(()=>usableCheckpoint(tab.checkpoint,history.length) ? tab.checkpoint : null);
   const [skillAfterId,setSkillAfterId]=useState(tab.skillAfterId || '');
   const [state,setState]=useState(null);
   const [catalog,setCatalog]=useState(null);
@@ -205,7 +212,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const {history:sentHistory,...meta}=payload;
       log('assistant.chat.request',{...meta,checkpoint:undefined,historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length});
       const response=await chat(payload,{onCheckpoint:next=>{
-        if(alive.current && next?.coveredMessages <= history.length){
+        if(alive.current && usableCheckpoint(next,history.length)){
           setCheckpoint(next);
           setCompacting(true);
         }
@@ -218,13 +225,13 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
         historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length}}:undefined;
       log('assistant.chat.result',{requestId,result:{...response,trace}});
       answer.boundary=boundary(response.model || model);
-      if(response.checkpoint?.coveredMessages <= history.length)setCheckpoint(response.checkpoint);
+      if(usableCheckpoint(response.checkpoint,history.length))setCheckpoint(response.checkpoint);
       answer.contextUsage=response.contextUsage;
       const evidence=turnEvidence(response,observations);
       setConversation(v=>[...v,user,answer]);setHistory(v=>[...v,{role:'user',content},{role:'assistant',content:response.reply,...(evidence?{evidence}:{})}]);
       if(response.quota)setCatalog(c=>({...c,quota:response.quota}));
       setDraft('');retryTurn.current=null;
-    }catch(e){if(alive.current && e.checkpoint?.coveredMessages <= history.length)setCheckpoint(e.checkpoint);log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
+    }catch(e){if(alive.current && usableCheckpoint(e.checkpoint,history.length))setCheckpoint(e.checkpoint);log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
     finally{lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);}}
   }
   function updateAttempt(row) {
@@ -286,7 +293,10 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
           catch {receiveState(current);note('事件已保存，计划进度将在打开「今天的练习」时按事件核对。');}
         }else receiveState(current);
       }
-      note('已保存本次'+(isPractice?'练习':'测试')+'事件。记录编号 '+receipt.eventId+(guided?'。'+guidedSummary(guided):''));
+      const completed = buildVoicePracticeReceipt({eventId:receipt.eventId,title,notes:details.notes,rows});
+      const report = {id:uid(),role:'assistant',model:'本机练习记录',content:'已保存本次'+(isPractice?'练习':'测试')+'事件。记录编号 '+receipt.eventId,
+        receipt:completed,boundary:boundary('local')};
+      setConversation(messages=>[...messages,report]);
       if(f.linked && interrupted)note('这项练习已暂停，可以在「今天的练习」里继续。');
       setFlow(null);setView(f.linked?'plans':'');
       if(f.linked)markCard('今天的练习');
@@ -340,7 +350,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     catalog={catalog} disabled={allBusy} busy={busy} canSend={Boolean(selected)} error={error} onRetry={retryLoad?loadWorkspace:undefined}
     onFeedback={m=>setFeedback({reply:m || null})} onLaunch={launch} skillAfterId={skillAfterId} skillPanel={view?skillPanel:null}
     skillKey={flow?.itemId || view} storageWarning={threads.storageIssue?'本标签页存储空间不足或不可用。刷新可能丢失新内容。':''}
-    pendingMessage={pending} compacting={compacting} renderActions={m=>m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
+    pendingMessage={pending} compacting={compacting} renderActions={m=>m.receipt ? <VoicePracticeReceipt receipt={m.receipt} attempts={attempts}/> : m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
             ? <button className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId)}>{action.label || '开始'}</button>
             : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
               onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}>

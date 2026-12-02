@@ -111,6 +111,63 @@ describe('private practice feedback', () => {
     assert.deepEqual((await call('feedback.list', {})).items, []);
     assert.equal((await call('feedback.delete', key)).status, 'deleted');
   });
+
+  it('round-trips a 200K-character thread with tool receipts while both inboxes read only metadata', async () => {
+    const { call, storage, objects } = fixture();
+    const longContext = { ratingScale: 'three-choice-v1',
+      messages: Array.from({ length: 200 }, (_,i) => ({ role: i % 2 ? 'assistant' : 'user', text: '练'.repeat(1000) })),
+      toolReceipts: Array.from({ length: 200 }, (_,i) => ({ index: i, result: { note: '复核'.repeat(500) } })),
+    };
+    const local = { ...draft, context: longContext, recordings: [], consent: { ...draft.consent, audio: false } };
+    assert.ok(Buffer.byteLength(JSON.stringify(longContext)) > 1024 * 1024);
+    await submitAssistantFeedback(call, local);
+    assert.deepEqual((await call('feedback.get', key)).context, longContext);
+    const manifest = [...objects.entries()].find(([path]) => path.includes('/manifests/'))[1];
+    assert.ok(manifest.body.length < 2048);
+    assert.equal((await submitAssistantFeedback(call, local)).status, 'submitted');
+    const read = storage.read;
+    storage.read = path => { assert.ok(!path.includes('/contexts/')); return read(path); };
+    const adminEvent = { resource: '/admin/assistant-feedback', httpMethod: 'POST', requestContext: {
+      accountId:'111111111111', identity:{ userArn:'arn:aws:iam::111111111111:user/reviewer' },
+    } };
+    const inbox = await adminFeedback(adminEvent,{ op:'list' },{ storage, now:() => Date.UTC(2026,11,1) });
+    assert.equal(inbox.items[0].ratingScale, 'three-choice-v1');
+    assert.equal((await call('feedback.list', {})).items[0].rating, local.rating);
+    assert.deepEqual((await call('feedback.list', {}, 'bob')).items, []);
+    storage.read = read;
+    await call('feedback.delete', key);
+    assert.equal(objects.size, 1);
+  });
+  it('resumes an interrupted context write and cleans up a context arriving after withdrawal', async () => {
+    const { call, storage, objects } = fixture();
+    const write = storage.write;
+    storage.write = async (path,...args) => {
+      if (path.includes('/contexts/')) throw new Error('network interruption');
+      return write(path,...args);
+    };
+    await assert.rejects(call('feedback.begin', { ...begin, recordings:[] }), /network interruption/);
+    await assert.rejects(call('feedback.submit', key), is('feedback_upload_incomplete'));
+    storage.write = write;
+    await call('feedback.begin', { ...begin, recordings:[] });
+    await call('feedback.submit', key);
+    const late = { feedbackId:'late-context' };
+    storage.write = async (path,...args) => {
+      if (path.includes('/contexts/')) await call('feedback.delete', late);
+      return write(path,...args);
+    };
+    await assert.rejects(call('feedback.begin', { ...begin, ...late }), is('feedback_gone'));
+    assert.ok(![...objects.keys()].some(k => k.includes('/contexts/late-context')));
+  });
+  it('reads inline v1 manifests and blocks oversize feedback before an upload starts', async () => {
+    const { call, objects } = fixture();
+    const path = 'assistant-feedback/v1/' + createHash('sha256').update('alice').digest('hex') + '/manifests/feedback-123.json';
+    objects.set(path, { etag:'1', body: Buffer.from(JSON.stringify({ ...draft, schemaVersion:1, recordings:[],
+      status:'submitted', createdAt:'2026-12-01', expiresAt:'2027-01-01' })) });
+    assert.deepEqual((await call('feedback.get',key)).context, draft.context);
+    await assert.rejects(submitAssistantFeedback(() => { throw Error('unexpected network'); },
+      { ...draft, context:{ message:'a'.repeat(4*1024*1024) }, recordings:[] }), /4 MiB/);
+  });
+
   it('client sends both portions of a large original blob and zero bytes when audio is declined', async () => {
     const { call, objects } = fixture();
     const file = new Uint8Array(512 * 1024 + 3).fill(195);

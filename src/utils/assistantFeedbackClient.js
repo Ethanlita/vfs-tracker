@@ -20,7 +20,10 @@ export async function submitAssistantFeedback(call, draft, { onProgress, signal 
   }
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error('请选择 1 至 5 分。');
   if (!context || typeof context !== 'object' || typeof text !== 'string' || text.length > 4000) throw new Error('请检查反馈内容。');
-  if (new Blob([JSON.stringify(context)]).size > 512 * 1024) throw new Error('本次上下文超过 512 KiB，完整反馈尚未提交。');
+  const serialized = JSON.stringify(context);
+  if (new Blob([serialized]).size > 4 * 1024 * 1024 || new Blob([JSON.stringify(serialized)]).size > 5.5 * 1024 * 1024) {
+    throw new Error('本次完整上下文超过可提交大小（正文最多 4 MiB）。可以改选较早的一条回复，预览后重新提交。');
+  }
   const sources = consent.audio ? draft.recordings : [];
   if (!Array.isArray(sources) || sources.length > 64 || sources.some(r => !r?.blob?.size || typeof r.blob.arrayBuffer !== 'function')) {
     throw new Error('原始录音不可用，请检查录音或选择仅分享文字与分析。');

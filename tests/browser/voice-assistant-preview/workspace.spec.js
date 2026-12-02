@@ -44,7 +44,11 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await page.getByLabel('示例账户').selectOption('a');
   await plans.getByRole('button', { name: '继续今天的练习', exact: true }).click();
   await expect(work.getByRole('heading', { name: '轻松起音' })).toBeVisible();
+  await expect(work.getByText(/第一遍：先留半秒安静/)).toBeVisible();
   await work.getByLabel('导入同一材料的录音').setInputFiles(wave(2));
+  await work.getByRole('button', { name:'继续下一步' }).click();
+  await expect(work.getByText(/第二遍：先留半秒安静/)).toBeVisible();
+  await work.getByLabel('导入同一材料的录音').setInputFiles(wave(3));
   await work.getByRole('button', { name: '完成并保存本次事件' }).click();
   await expect(plans.getByText('本组进度 2 / 2')).toBeVisible();
   const history = (await fixtureCall(page,'a','events.query')).data;
@@ -84,7 +88,8 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
 
   await measurementReply.getByRole('button', { name:'反馈这条回复' }).click();
   const feedback = dialog.getByRole('region', { name: '产品反馈' });
-  await feedback.getByRole('radio',{name:'还可以',exact:true}).check();
+  await feedback.getByText('还可以', { exact:true }).click();
+  await expect(feedback.getByRole('radio', { name:'还可以', exact:true })).toBeChecked();
   await feedback.getByLabel(/哪条建议有用/).fill('我想复查最后一个字的边界');
   await feedback.getByLabel(/附上这轮全部/).check();
   await feedback.getByRole('button', { name: '预览提交内容' }).click();
@@ -137,7 +142,8 @@ test('手机端可从历史列表切换对话，刷新后保留消息，键盘�
   const assistantText = await log.getByRole('article', { name:'助手回复' }).locator('.vc-message').boundingBox();
   expect(userText.x).toBeGreaterThan(assistantText.x);
   await page.getByRole('button', { name:'新对话', exact:true }).click();
-  await expect(log).not.toContainText('帮我整理今天的练习');
+  await expect(page.getByRole('heading', { name:'今天想练什么？' })).toBeVisible();
+  await expect(page.getByRole('article', { name:'你的消息' })).toHaveCount(0);
   await sendText(page, '我想换一组练习');
   await expect(log).toContainText('本机示范回复');
   await page.getByRole('button', { name:'对话列表', exact:true }).click();
