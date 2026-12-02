@@ -7,15 +7,16 @@ import { runVoiceTurn } from '../../../lambda-functions/gemini-proxy/voiceAssist
 async function choose(name, args) {
   let nextId = 0;
   let toolSchema;
+  const reads = [];
   const result = await runVoiceTurn({message:'开始练习',history:[],today:'2026-12-02',zone:'Asia/Tokyo'}, {
     createConversation: ({ tools }) => {
       toolSchema = tools.find(tool => tool.name === 'open_skill').parameters;
       const steps = [{calls:[{id:'action',name,args}]}, {text:'请查看这次练习。',calls:[]}];
       return {next:async()=>({...steps.shift(),model:'catalog-test'})};
     },
-    read: async () => ({revision:4,plans:[]}), search: async()=>({sources:[]}), makeId:()=>String(++nextId),
+    read: async (op, input) => { reads.push({op, input}); return {revision:4,plans:[]}; }, search: async()=>({sources:[]}), makeId:()=>String(++nextId),
   });
-  return {result, toolSchema};
+  return {result, toolSchema, reads};
 }
 
 describe('assistant exercise routing', () => {
@@ -36,6 +37,14 @@ describe('assistant exercise routing', () => {
     expect(result.actions[0].input.plan.items.map(x=>x.exerciseId)).toEqual(items.map(x=>x.exerciseId));
     const invalid = await choose('open_skill',{skill:'interactive_practice',cardId:'diagnose'});
     expect(invalid.result.actions).toEqual([]);
+  });
+  it('queries a bounded account history summary for historical analysis', async () => {
+    const args = {from:'2026-11-01',to:'2026-12-01',types:['self_practice']};
+    const { reads } = await choose('summarize_history',args);
+    expect(reads).toEqual([{op:'events.summary',input:{...args,timeZone:'Asia/Tokyo'}}]);
+    const invalid = await choose('summarize_history',{...args,from:'2026-12-02'});
+    expect(invalid.reads).toEqual([]);
+    expect(invalid.result.trace.calls[0].result).toEqual({error:'invalid_date_range'});
   });
   it('keeps the directional scales, breathing and onset protocols explicit', () => {
     const index = Object.fromEntries(EXERCISES.map(card => [card.id,card]));

@@ -49,10 +49,20 @@ function draft(input) {
   return { sessionId: keyId(input.sessionId), context: input.context, rating: input.rating, text: input.text,
     consent: { version: 1, context: true, audio: c.audio, purpose: 'assistant-quality-review', modelTraining: false }, recordings };
 }
-function summary(item) {
+export function feedbackSummary(item, teamReply = null) {
   return { feedbackId: item.feedbackId, sessionId: item.sessionId, status: item.status, rating: item.rating,
-    submittedAt: item.submittedAt || null, createdAt: item.createdAt, expiresAt: item.expiresAt, recordingCount: item.recordings.length };
+    submittedAt: item.submittedAt || null, createdAt: item.createdAt, text: item.text,
+    ratingScale: item.context?.ratingScale === 'three-choice-v1' ? 'three-choice-v1' : undefined,
+    teamReply,
+    expiresAt: item.expiresAt, recordingCount: item.recordings.length };
 }
+export async function readFeedbackReply(storage, key) {
+  const object = await storage.read(key);
+  if (!object) return null;
+  const { text, createdAt } = JSON.parse(object.body.toString('utf8'));
+  return { text, createdAt };
+}
+
 async function purge(storage, prefix) {
   for (;;) {
     const { keys } = await storage.list(prefix, undefined, 100);
@@ -89,6 +99,7 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
   const expires = new Date(now + LIFE).toISOString();
   const home = ROOT + hash(owner) + '/';
   const manifestPrefix = home + 'manifests/';
+  const replyKey = id => home + 'replies/' + id + '.json';
   async function readManifest(key) {
     const obj = await storage.read(key);
     return obj && { item: JSON.parse(obj.body.toString('utf8')), etag: obj.etag };
@@ -98,7 +109,9 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
     if (input.cursor != null && (typeof input.cursor !== 'string' || input.cursor.length > 4096)) fail('invalid_feedback_cursor');
     const page = await storage.list(manifestPrefix, input.cursor || undefined, 24);
     const objects = await Promise.all(page.keys.map(readManifest));
-    return { items: objects.filter(obj => !gone(obj?.item)).map(obj => summary(obj.item)).sort((a,b) => b.createdAt.localeCompare(a.createdAt)),
+    const items = await Promise.all(objects.filter(obj => !gone(obj?.item)).map(async ({ item }) =>
+      feedbackSummary(item, item.status === 'submitted' ? await readFeedbackReply(storage, replyKey(item.feedbackId)) : null)));
+    return { items: items.sort((a,b) => b.createdAt.localeCompare(a.createdAt)),
       nextCursor: page.nextCursor || null };
   }
   const feedbackId = keyId(input.feedbackId);
@@ -110,12 +123,12 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
     const values = draft(input);
     const signature = hash(JSON.stringify(values));
     const item = { schemaVersion: 1, feedbackId, createdAt: time, expiresAt: expires, status: 'uploading', signature, ...values };
-    try { await write(item); return summary(item); }
+    try { await write(item); return feedbackSummary(item); }
     catch (e) { if (!isConflict(e)) throw e; }
     const prior = (await readManifest(key))?.item;
     if (gone(prior)) fail('feedback_gone', 410);
     if (prior.signature !== signature) fail('feedback_id_reused', 409);
-    return summary(prior);
+    return feedbackSummary(prior);
   }
   let current = await readManifest(key);
   if (op === 'feedback.delete') {
@@ -127,21 +140,22 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
       catch (e) { if (!isConflict(e)) throw e; current = await readManifest(key); }
     }
     await purge(storage, folder);
+    await storage.remove(replyKey(feedbackId));
     return { feedbackId, status: 'deleted' };
   }
   if (!current) fail('feedback_not_found', 404);
   const item = current.item;
   if (gone(item)) fail('feedback_gone', 410);
-  if (op === 'feedback.get') return { ...summary(item), consent: item.consent, text: item.text, context: item.context, recordings: item.recordings };
+  if (op === 'feedback.get') return { ...feedbackSummary(item, item.status === 'submitted' ? await readFeedbackReply(storage, replyKey(feedbackId)) : null), consent: item.consent, text: item.text, context: item.context, recordings: item.recordings };
   if (op === 'feedback.submit') {
-    if (item.status === 'submitted') return summary(item);
+    if (item.status === 'submitted') return feedbackSummary(item);
     for (const spec of item.recordings) await verify(storage, partKey, spec);
     const submitted = { ...item, status: 'submitted', submittedAt: time };
-    try { await write(submitted, current.etag); return summary(submitted); }
+    try { await write(submitted, current.etag); return feedbackSummary(submitted); }
     catch (e) {
       if (!isConflict(e)) throw e;
       const raced = (await readManifest(key))?.item;
-      if (raced?.status === 'submitted') return summary(raced);
+      if (raced?.status === 'submitted') return feedbackSummary(raced);
       fail('feedback_changed', 409);
     }
   }

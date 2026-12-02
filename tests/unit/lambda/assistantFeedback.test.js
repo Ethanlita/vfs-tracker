@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { adminFeedback } from '../../../lambda-functions/gemini-proxy/adminFeedback.mjs';
 import { runAssistantFeedback } from '../../../lambda-functions/gemini-proxy/assistantFeedback.mjs';
 import { submitAssistantFeedback } from '../../../src/utils/assistantFeedbackClient.js';
 
@@ -123,5 +124,41 @@ describe('private practice feedback', () => {
     const textOnly = { ...local, feedbackId: 'text-only', consent: { ...local.consent, audio: false } };
     assert.equal((await submitAssistantFeedback(call, textOnly)).recordingCount, 0);
     assert.equal([...objects.keys()].filter(k => k.includes('/recordings/')).length, 2);
+  });
+});
+
+describe('private team replies', () => {
+  const admin = { resource: '/admin/assistant-feedback', httpMethod: 'POST', requestContext: {
+    accountId: '111111111111', identity: { userArn: 'arn:aws:iam::111111111111:user/reviewer' },
+  } };
+  it('publishes one reply for the submitting owner, preserves old ratings, and removes the reply on withdrawal', async () => {
+    const { call, storage } = fixture();
+    const options = { storage, now: () => Date.UTC(2026,11,1) };
+    const list = () => adminFeedback(admin, { op: 'list' }, options);
+    await call('feedback.begin', { ...begin, recordings: [], context: { ratingScale: 'three-choice-v1' } });
+    assert.deepEqual((await list()).items, []);
+    await call('feedback.submit', key);
+    const [entry] = (await list()).items;
+    assert.equal(entry.ratingScale, 'three-choice-v1');
+    const request = { op: 'reply', key: entry.key, text: '我们已经修正这个字的边界。' };
+    const response = await adminFeedback(admin, request, options);
+    assert.deepEqual(await adminFeedback(admin, request, options), response);
+    await assert.rejects(adminFeedback(admin, { ...request, text: '不同回复' }, options), { status: 409 });
+    assert.deepEqual((await call('feedback.list', {})).items[0].teamReply, response.teamReply);
+    assert.equal((await call('feedback.get', key)).teamReply.text, request.text);
+    assert.deepEqual((await call('feedback.list', {}, 'bob')).items, []);
+    assert.equal((await list()).items[0].teamReply.text, request.text);
+    assert.deepEqual((await adminFeedback(admin, { op: 'list' }, { storage, now: () => Date.UTC(2027,5,1) })).items, []);
+    await call('feedback.delete', key);
+    assert.equal((await storage.list('assistant-feedback/', undefined, 30)).keys.length, 1);
+    await assert.rejects(adminFeedback(admin, request, options), { status: 410 });
+  });
+  it('rejects Cognito traffic, foreign principals, forged body fields and the public proxy resource', async () => {
+    const input = { op: 'list', role: 'admin', requestContext: admin.requestContext };
+    for (const event of [{}, { ...admin, resource: '/gemini-proxy' },
+      { ...admin, requestContext: { ...admin.requestContext, accountId: '222222222222' } },
+      { ...admin, requestContext: { ...admin.requestContext, authorizer: { claims: { sub: 'alice' } } } }]) {
+      await assert.rejects(adminFeedback(event, input), { status: 403 });
+    }
   });
 });

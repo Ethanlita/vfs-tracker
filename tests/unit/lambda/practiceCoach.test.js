@@ -2,6 +2,7 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { CoachProviderError, resolveAnthropicConfig, generateAnthropicCoach } from '../../../lambda-functions/gemini-proxy/anthropicCoach.mjs';
+import { generateGemini } from '../../../lambda-functions/gemini-proxy/geminiCoach.mjs';
 import { generateOpenAICoach } from '../../../lambda-functions/gemini-proxy/openAICoach.mjs';
 import { resolvePracticeModel } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { runCoach, reserveAllowance } from '../../../lambda-functions/gemini-proxy/practiceCoach.mjs';
@@ -356,4 +357,33 @@ it('uses the first-party OpenAI Responses API without state or tools and rejects
     }
     await assert.rejects(generateOpenAICoach({ ...options, fetchImpl: async () => ({ ok: false, status: 429 }) }),
         { code: 'provider_rate_limited' });
+});
+
+it('sends low effort for practice selection and medium for voice feedback to each supported provider', async () => {
+    for (const model of ['claude-haiku', 'claude-opus', 'claude-sonnet', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol',
+        'gemini-4-hydrogen', 'gemini-4-neon'].map(id => resolvePracticeModel(id))) {
+        for (const feedback of [false, true]) {
+            let body;
+            const options = { model: model.modelId, apiKey: 'fixture', feedback, prompt: 'synthetic',
+                fetchImpl: async (url, init) => {
+                    body = JSON.parse(init.body);
+                    return { ok: false, status: 401, json: async () => ({}) };
+                } };
+            const generate = { anthropic: generateAnthropicCoach, openai: generateOpenAICoach, gemini: generateGemini }[model.provider];
+            await assert.rejects(generate(options, options.prompt), { code: 'provider_authentication_failed' });
+            const effort = feedback ? 'medium' : 'low';
+            const budget = feedback ? 3072 : 1024;
+            if (model.provider === 'anthropic') {
+                assert.equal(body.thinking.type, 'adaptive');
+                assert.equal(body.output_config.effort, effort);
+                assert.equal(body.max_tokens, budget);
+            } else if (model.provider === 'openai') {
+                assert.equal(body.reasoning.effort, effort);
+                assert.equal(body.max_output_tokens, budget);
+            } else {
+                assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, effort.toUpperCase());
+                assert.equal(body.generationConfig.maxOutputTokens, budget);
+            }
+        }
+    }
 });

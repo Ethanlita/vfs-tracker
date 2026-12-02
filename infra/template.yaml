@@ -1005,6 +1005,14 @@ Resources:
             RestApiId: !Ref VoiceFemApi
             Path: /gemini-proxy
             Method: POST
+        AdminFeedback:
+          Type: Api
+          Properties:
+            RestApiId: !Ref VoiceFemApi
+            Path: /admin/assistant-feedback
+            Method: POST
+            Auth:
+              Authorizer: AWS_IAM
 
   GetSongRecommendationsFunction:
     Type: AWS::Serverless::Function
