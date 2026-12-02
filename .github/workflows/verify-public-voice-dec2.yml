@@ -1,0 +1,52 @@
+name: Verify public voice Pre-Release
+on:
+  push:
+    branches: [verify/public-voice-release-dec2]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Open published menus, studio and protected route anonymously
+        run: |
+          node --input-type=module <<'NODE'
+          import { chromium, expect } from '@playwright/test';
+          const browser = await chromium.launch();
+          let failed = false;
+          for (const host of ['vfs-tracker.app', 'vfs-tracker.cn']) {
+            const context = await browser.newContext({ serviceWorkers: 'block' });
+            const page = await context.newPage();
+            try {
+              await page.goto('https://' + host + '/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+              await page.getByRole('button', { name: '打开菜单' }).click({ timeout: 25000 });
+              const menu = page.getByRole('navigation', { name: '功能导航' });
+              for (const route of ['/voice-assistant', '/practice-coach']) {
+                const link = menu.locator('a[href="' + route + '"]');
+                await expect(link).toContainText('Pre-Release');
+                console.log(host, route, await link.innerText());
+              }
+              await menu.locator('a[href="/practice-coach"]').click();
+              const studio = page.frameLocator('iframe[title="普通话练声室"]');
+              await expect(studio.getByRole('heading', { name: '普通话练声室' })).toBeVisible({ timeout: 25000 });
+              await expect(studio.locator('.page-intro .release-badge')).toHaveText('Pre-Release');
+              await page.goto('https://' + host + '/voice-assistant', { waitUntil:'domcontentloaded' });
+              await page.waitForURL(u => u.pathname === '/login' && u.searchParams.get('returnUrl') === '/voice-assistant', { timeout: 25000 });
+              console.log(host, 'studio opens and anonymous assistant deep link reaches login.');
+            } catch (error) {
+              console.error(host, String(error).slice(0, 900));
+              failed = true;
+            } finally { await context.close(); }
+          }
+          await browser.close();
+          if (failed) process.exitCode = 1;
+          NODE
