@@ -26,8 +26,11 @@ jobs:
           for (const host of ['vfs-tracker.app', 'vfs-tracker.cn']) {
             const context = await browser.newContext({ serviceWorkers: 'block' });
             const page = await context.newPage();
+            page.on('pageerror', e => console.log(host, 'page error', e.message.slice(0,240)));
+            page.on('requestfailed', r => console.log(host, 'load error', new URL(r.url()).pathname, r.failure()?.errorText));
             try {
-              await page.goto('https://' + host + '/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+              const home = await page.goto('https://' + host + '/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+              console.log(host, 'home status', home?.status(), 'challenge', home?.headers()['cf-mitigated'] || '-', 'title', await page.title());
               await page.getByRole('button', { name: '打开菜单' }).click({ timeout: 25000 });
               const menu = page.getByRole('navigation', { name: '功能导航' });
               for (const route of ['/voice-assistant', '/practice-coach']) {
@@ -43,7 +46,7 @@ jobs:
               await page.waitForURL(u => u.pathname === '/login' && u.searchParams.get('returnUrl') === '/voice-assistant', { timeout: 25000 });
               console.log(host, 'studio opens and anonymous assistant deep link reaches login.');
             } catch (error) {
-              console.error(host, String(error).slice(0, 900));
+              console.error(host, page.url(), await page.title(), (await page.locator('body').innerText().catch(() => '')).slice(0,300), String(error).slice(0, 900));
               failed = true;
             } finally { await context.close(); }
           }
