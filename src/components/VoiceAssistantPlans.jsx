@@ -117,7 +117,10 @@ const VoiceAssistantPlans = forwardRef(function VoiceAssistantPlans({
     } catch (error) {
       if (!mounted.current) return;
       let reason = error?.message || '请求失败，请再试一次。';
-      if (error?.status === 409 || /conflict|revision/i.test(reason)) {
+      if (error?.status === 409 || error?.statusCode === 409 || error?.code === 'revision_conflict' || /conflict|revision/i.test(reason)) {
+        // 新版本可能已删除或替换正在编辑的项目，须从最新计划重新打开编辑器。
+        setEditor(null);
+        setDeleting(null);
         try {
           const latest = await request('state.get', {});
           if (mounted.current) onStateChange(latest);
@@ -208,9 +211,9 @@ const VoiceAssistantPlans = forwardRef(function VoiceAssistantPlans({
       </header>
       {!state ? <p className="text-sm text-gray-600">连接账户后可以查看今天的练习进度。</p> : <>
         {today && <p className="text-sm text-gray-700">本组进度 {done.size} / {today.items.length}</p>}
-        {active && <button type="button" className="btn-primary" disabled={locked}
+        {active && onStart && <button type="button" className="btn-primary" disabled={locked}
           onClick={() => startToday()}>继续今天的练习</button>}
-        {!plans.length && <p className="text-sm text-gray-600">还没有练习计划。可以先练一次，也可以按星期安排练习。</p>}
+        {!plans.length && <p className="text-sm text-gray-600">{onStart ? '还没有练习计划。可以先练一次，也可以按星期安排练习。' : '还没有练习计划。'}</p>}
         {plans.length > 0 && !due.length && <p className="text-sm text-gray-600">今天没有排定练习。</p>}
         <ul className="space-y-3">
           {plans.map(plan => {
@@ -219,7 +222,7 @@ const VoiceAssistantPlans = forwardRef(function VoiceAssistantPlans({
               <div className="font-medium">{plan.title}</div>
               <p className="text-sm text-gray-600">{scheduleText(plan.days)} · {plan.items.map(item => item.title).join(' → ')}</p>
               <div className="flex flex-wrap gap-2">
-                {scheduled && !active && <button type="button" className={buttonStyle} disabled={locked}
+                {onStart && scheduled && !active && <button type="button" className={buttonStyle} disabled={locked}
                   onClick={() => startToday(plan.id)}>开始或继续「{plan.title}」</button>}
                 <button type="button" className={buttonStyle} disabled={locked || !exercises.length}
                   onClick={() => { setDeleting(null); setEditor({ plan }); }}>编辑<span className="sr-only">「{plan.title}」</span></button>
@@ -234,7 +237,7 @@ const VoiceAssistantPlans = forwardRef(function VoiceAssistantPlans({
             </li>;
           })}
         </ul>
-        {!active && exercises.length > 0 && <div className="flex flex-wrap items-end gap-2">
+        {onStart && !active && exercises.length > 0 && <div className="flex flex-wrap items-end gap-2">
           <label className="text-sm">单项练习
             <select className={fieldStyle} disabled={locked} value={extraId || exercises[0].id} onChange={e => setExtraId(e.target.value)}>
               {exercises.map(exercise => <option key={exercise.id} value={exercise.id}>{exercise.title}</option>)}

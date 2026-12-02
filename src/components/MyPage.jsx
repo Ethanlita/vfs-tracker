@@ -1,5 +1,5 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { lazy } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { getEventsByUserId } from '../api';
 import VoiceFrequencyChart from './VoiceFrequencyChart';
 import InteractiveTimeline from './InteractiveTimeline';
@@ -10,6 +10,8 @@ import PendingSyncButton from './PendingSyncButton.jsx';
 import { ApiErrorNotice } from './ApiErrorNotice.jsx';
 import { useDocumentMeta } from '../hooks/useDocumentMeta';
 
+const ProfilePracticeSettings = lazy(() => import('./ProfilePracticeSettings.jsx'));
+
 /**
  * @en The MyPage component serves as the user's personal dashboard. It fetches,
  * displays, and manages the user's voice events. It includes a form to add new
@@ -18,7 +20,7 @@ import { useDocumentMeta } from '../hooks/useDocumentMeta';
  * 它包括一个用于添加新事件的表单和一个用于查看现有事件的时间线。
  * @returns {JSX.Element} The rendered personal dashboard page.
  */
-const MyPage = () => {
+const PersonalDashboard = () => {
   // 设置页面 meta 标签
   useDocumentMeta({
     title: '我的页面',
@@ -164,6 +166,9 @@ const MyPage = () => {
         >
           🔊 VFS效果预览
         </button>
+        <Link to="/mypage?tab=practice" className="rounded-lg border border-violet-300 bg-white px-6 py-2 font-semibold text-violet-800 hover:bg-violet-50">
+          练习计划与提醒
+        </Link>
         <PendingSyncButton className="bg-gradient-to-r from-yellow-500 to-amber-600 text-white px-6 py-3 rounded-lg font-semibold shadow-lg hover:from-yellow-600 hover:to-amber-700 transition-all duration-300 transform hover:scale-105" />
       </div>
 
@@ -253,4 +258,7 @@ const MyPage = () => {
   );
 };
 
-export default MyPage;
+export default function MyPage() {
+  const [params] = useSearchParams();
+  return params.get('tab') === 'practice' ? <ProfilePracticeSettings /> : <PersonalDashboard />;
+}
