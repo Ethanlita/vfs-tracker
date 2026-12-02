@@ -14,7 +14,7 @@ async function local(path, body = {}) {
   return result;
 }
 
-function Preview({ fixtureId }) {
+export function Preview({ fixtureId }) {
   const key = 'vfs-demo-account:' + fixtureId;
   const [profile, setProfile] = useState(() => sessionStorage.getItem(key) === 'b' ? 'b' : 'a');
   const [fixtureAudio, setFixtureAudio] = useState('');

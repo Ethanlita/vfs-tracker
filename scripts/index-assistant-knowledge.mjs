@@ -51,52 +51,6 @@ export function indexDocument(path, content, externalUrl) {
   flush(); return rows;
 }
 
-async function publish(rows) {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw Error('Set OPENAI_API_KEY to publish the public corpus.');
-  async function api(path, method, payload) {
-    const form = payload instanceof FormData;
-    const res = await fetch('https://api.openai.com/v1/' + path, {
-      method, redirect: 'error', signal: AbortSignal.timeout(30000),
-      headers: { authorization: 'Bearer ' + key, ...(!payload || form ? {} : { 'content-type':'application/json' }) },
-      body: !payload || form ? payload : JSON.stringify(payload)
-    });
-    if (!res.ok) throw Error('OpenAI ' + method + ' ' + path.split('/')[0] + ' returned HTTP ' + res.status);
-    return res.json();
-  }
-  // A new immutable store lets deployment switch only after every section is searchable.
-  const store = await api('vector_stores', 'POST', { name: 'VFS public documents ' + new Date().toISOString() });
-  const uploads = [];
-  let cursor = 0, failure;
-  async function worker() {
-    while (!failure && cursor < rows.length) {
-      const row = rows[cursor++];
-      try {
-        const form = new FormData();
-        form.append('purpose','assistants');
-        form.append('file', new Blob([row.title + '\n' + row.heading + '\n' + row.text], { type:'text/plain' }), row.id + '.txt');
-        const file = await api('files','POST',form);
-        uploads.push(file.id);
-        const endpoint = 'vector_stores/' + store.id + '/files';
-        let status = await api(endpoint,'POST',{ file_id:file.id, attributes:{ section:row.id, revision:row.revision } });
-        const deadline = Date.now() + 120000;
-        while (status.status === 'in_progress' && Date.now() < deadline) {
-          await new Promise(done => setTimeout(done, 1500));
-          status = await api(endpoint + '/' + file.id, 'GET');
-        }
-        if (status.status !== 'completed') throw Error('Incomplete section ' + row.id);
-      } catch (err) { failure = err; }
-    }
-  }
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  if (failure) {
-    await api('vector_stores/' + store.id, 'DELETE').catch(() => {});
-    for (const id of uploads) await api('files/' + id, 'DELETE').catch(() => {});
-    throw failure;
-  }
-  console.log('VOICE_ASSISTANT_VECTOR_STORE_ID=' + store.id);
-}
-
 async function markdownFiles(dir) {
   const files = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -126,6 +80,17 @@ async function main() {
   if (process.argv.includes('--check')) {
     if (await readFile(output,'utf8') !== json) throw Error('Rebuild with node scripts/index-assistant-knowledge.mjs');
   } else { await writeFile(output,json); }
-  if (process.argv.includes('--publish')) await publish(rows);
+  if (process.argv.includes('--publish')) {
+    const preview = process.argv.includes('--preview-release');
+    const release = preview ? JSON.parse(await readFile(resolve(root,'knowledge/approved/vector-release.json'),'utf8')) : null;
+    if (preview && (release?.kind !== 'development-preview' || !/^[a-f0-9]{40}$/.test(release.publicSnapshotBlob))) {
+      throw Error('Invalid public preview release request');
+    }
+    const { publishKnowledge } = await import('./publish-assistant-knowledge.mjs');
+    const receipt = await publishKnowledge(rows,{key:process.env.OPENAI_API_KEY,preview,expectedBlob:release?.publicSnapshotBlob});
+    if (process.env.VOICE_ASSISTANT_INDEX_RECEIPT) await writeFile(process.env.VOICE_ASSISTANT_INDEX_RECEIPT,JSON.stringify(receipt,null,2)+'\n');
+    console.log(JSON.stringify(receipt));
+    console.log('VOICE_ASSISTANT_VECTOR_STORE_ID='+receipt.vectorStoreId);
+  }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

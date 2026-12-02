@@ -73,7 +73,7 @@ export default defineConfig(({ command }) => ({
         // 仅补充公开文档目录与正文，不扩大到其他JSON文件。
         globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff,woff2}', 'posts.json', 'posts/**/*.md'],
         // 大尺寸源图没有运行时引用；管理后台依赖在线 AWS 服务，不进入面向用户的离线安装包。
-        globIgnores: ['icons/icon.png', 'icons/icon_origin.png', 'assets/AdminApp-*.js', 'assets/VoiceAssistant-*.js', 'assets/voice-assistant-analysis-worker-*.js', 'practice-lab/listening-demo.js'],
+        globIgnores: ['vite.svg', 'icons/icon.png', 'icons/icon_origin.png', 'assets/AdminApp-*.js', 'assets/VoiceAssistant-*.js', 'assets/voice-assistant-analysis-worker-*.js', 'practice-lab/listening-demo.js'],
         // 首次打开练声室时缓存合成示例，供下次离线回听。
         runtimeCaching: [{
           urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname === '/practice-lab/listening-demo.js',
