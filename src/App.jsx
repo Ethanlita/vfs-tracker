@@ -24,6 +24,7 @@ const ProfileSetupWizard = lazy(() => import('./components/ProfileSetupWizard'))
 const UserProfileManager = lazy(() => import('./components/UserProfileManager'));
 const VoiceTestWizard = lazy(() => import('./components/VoiceTestWizard'));
 const QuickF0Test = lazy(() => import('./components/QuickF0Test'));
+const VoiceAssistant = lazy(() => import('./components/VoiceAssistant.jsx'));
 const PracticeLab = lazy(() => import('./components/PracticeLab.jsx'));
 const ScalePractice = lazy(() => import('./components/ScalePractice'));
 const VFSEffectPreview = lazy(() => import('./components/VFSEffectPreview'));
@@ -93,6 +94,7 @@ const AppContent = () => {
             </Route>
 
             <Route element={<RouteAccessGuard requiresAuth />}>
+              <Route path="/voice-assistant" element={<VoiceAssistant />} />
               <Route path="/mypage" element={<MyPage />} />
               <Route path="/add-event" element={<AddEvent />} />
               <Route path="/event-manager" element={<EventManagerPage />} />

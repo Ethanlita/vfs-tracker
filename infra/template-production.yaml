@@ -10,6 +10,10 @@ Description: >
 # 参数定义
 # ============================================
 Parameters:
+  AssistantVectorStoreId:
+    Type: String
+    Default: ''
+    Description: Published knowledge index ID for assistant retrieval
   Environment:
     Type: String
     Default: dev
@@ -595,8 +599,62 @@ Resources:
   # Lambda Functions - Utilities
   # ==========================================
 
+  AssistantFeedbackBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAssistantFeedback
+            Status: Enabled
+            Prefix: assistant-feedback/v1/
+            ExpirationInDays: 90
+
+  AssistantRuntimePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-assistant'
+      Roles:
+        - gemini-proxy-role-cegcoi6x
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+            Resource: !Sub '${AssistantFeedbackBucket.Arn}/assistant-feedback/v1/*'
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt AssistantFeedbackBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix: 'assistant-feedback/v1/*'
+          - Effect: Allow
+            Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+            Resource: !GetAtt VoiceFemUsersTable.Arn
+          - Effect: Allow
+            Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem]
+            Resource: !GetAtt VoiceFemEventsTable.Arn
+          - Effect: Allow
+            Action: ssm:GetParameter
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/openai-api-key'
+              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/anthropic-api-key'
+              - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/gemini-api-key'
+
   GeminiProxyFunction:
     Type: AWS::Serverless::Function
+    DependsOn: AssistantRuntimePolicy
     Metadata:
       BuildProperties:
         # 使用提交的锁文件进行可复现安装，避免部署时重新解析依赖版本。
@@ -614,7 +672,10 @@ Resources:
       Environment:
         Variables:
           GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'
-          USERS_TABLE: VoiceFemUsers
+          USERS_TABLE: !Ref VoiceFemUsersTable
+          EVENTS_TABLE: !Ref VoiceFemEventsTable
+          ASSISTANT_FEEDBACK_BUCKET: !Ref AssistantFeedbackBucket
+          VOICE_ASSISTANT_VECTOR_STORE_ID: !Ref AssistantVectorStoreId
       Events:
         ApiEvent:
           Type: Api

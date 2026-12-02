@@ -8,6 +8,7 @@ export const SIDEBAR_ROUTES = [
   { to: '/profile-manager', label: '📝 个人资料', requiresAuth: true, offlineSafe: false },
   { to: '/quick-f0-test', label: '⚡ 快速基频测试', offlineSafe: true },
   { to: '/voice-test', label: '🎤 启动嗓音测试', requiresAuth: true, offlineSafe: false },
+  { to: '/voice-assistant', label: '💬 交互式练声助手', requiresAuth: true, offlineSafe: false },
   { to: '/practice-coach', label: '🎧 普通话练声室', offlineSafe: true },
   { to: '/scale-practice', label: '🎹 音阶练习', offlineSafe: true },
   { to: '/profile-setup-wizard', label: '完善资料', requiresAuth: true, showInSidebar: false, offlineSafe: true },

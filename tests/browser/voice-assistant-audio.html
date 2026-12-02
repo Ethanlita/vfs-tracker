@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf-8"><title>练声录入浏览器测试</title></head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React, { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import VoiceAssistantCapture from '/src/components/VoiceAssistantCapture.jsx';
+
+      // 与线上流程使用同一个录入组件，只用页面内存接收本次动作，测试不需要账户。
+      function TestCapture() {
+        const [attempts, setAttempts] = useState([]);
+        const onAttempt = row => setAttempts(rows => [...rows.filter(x => x.id !== row.id), row]);
+        return React.createElement(VoiceAssistantCapture, {
+          flow: { skill: 'sentence_analysis', sessionId: 'sample-session', itemId: 'test-item' },
+          attempts, onAttempt, onCommit: async () => {}, onAsk: () => {}, busy: false, onClose: () => {}
+        });
+      }
+      createRoot(document.getElementById('root')).render(React.createElement(TestCapture));
+    </script>
+  </body>
+</html>

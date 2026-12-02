@@ -189,6 +189,8 @@ export const handler = async (event, context = {}) => {
       }
     };
 
+    delete responseProfile.assistantWorkspace;
+    delete responseProfile.assistantRevision;
     delete responseProfile.practiceCoachPoints;
     delete responseProfile.practiceCoachPointsRevision;
 

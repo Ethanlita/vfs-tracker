@@ -21,6 +21,7 @@ export const EVENT_TYPE_LABELS = {
  * 事件状态中文名称映射
  */
 export const STATUS_LABELS = {
+  private: '仅自己可见',
   pending: '待审核',
   approved: '已通过',
   rejected: '已拒绝',

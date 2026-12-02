@@ -9,6 +9,7 @@
  */
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { dispatchVoiceAssistant } from './voiceAssistantService.mjs';
 import { practiceCoachResponse } from './practiceCoachService.mjs';
 import { practiceCoachCatalogResponse } from './practiceCoachCatalogService.mjs';
 import {
@@ -161,11 +162,12 @@ export const handler = async (event, context = {}) => {
     }
 
     const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog' || body?.mode === 'practice_feedback';
-    if (body?.mode !== undefined && !isPractice) {
+    const isAssistant = body?.mode === 'voice_assistant' || body?.mode === 'assistant_action';
+    if (body?.mode !== undefined && !isPractice && !isAssistant) {
         return createResponse(400, { success: false, error: 'Unsupported mode.' });
     }
     const user_prompt = body?.prompt;
-    if (!isPractice && (!user_prompt || typeof user_prompt !== 'string')) {
+    if (!isPractice && !isAssistant && (!user_prompt || typeof user_prompt !== 'string')) {
         logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
         return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
     }
@@ -175,6 +177,10 @@ export const handler = async (event, context = {}) => {
     if (!userId) {
         logger.warn('identity_missing');
         return createResponse(401, { success: false, error: 'Unable to identify user.' });
+    }
+    if (isAssistant) {
+        const result = await dispatchVoiceAssistant(body, userId, logger);
+        return createResponse(result.status, result.body);
     }
     if (isPractice) {
         const result = body.mode === 'practice_coach_catalog'

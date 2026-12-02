@@ -222,6 +222,8 @@ export async function handler(event, context = {}) {
       setupSkipped: isSkip,
     });
     const publicUser = { ...responseUser };
+    delete publicUser.assistantWorkspace;
+    delete publicUser.assistantRevision;
     delete publicUser.practiceCoachPoints;
     delete publicUser.practiceCoachPointsRevision;
     return createResponse(statusCode, {

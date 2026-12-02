@@ -106,7 +106,7 @@ async function authenticatedGet(path, { signal, returnEnvelope = false } = {}) {
  * @throws {AuthenticationError} 如果用户未通过身份验证。
  * @throws {ApiError} 如果请求失败或超时。
  */
-async function authenticatedPost(path, bodyData, expectedUserId) {
+export async function authenticatedPost(path, bodyData, expectedUserId) {
 
   const session = await fetchAuthSession();
   const idTokenRaw = session.tokens?.idToken;
@@ -150,6 +150,21 @@ async function authenticatedPost(path, bodyData, expectedUserId) {
     // 使用自动超时配置
     return await withAutoTimeout(op, { method: 'POST', path });
   } catch (error) {
+    if (path === '/gemini-proxy' && ['voice_assistant', 'assistant_action'].includes(bodyData?.mode)) {
+      // Retained errors must never capture the submitted recording, conversation, or rating.
+      let body = error?.responseBody ?? error?.response?.body ?? error?.originalError?.response?.body;
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch { body = null; }
+      }
+      const code = isTimeoutError(error) ? 'assistant_timeout'
+        : typeof body?.error === 'string' && /^[a-z0-9_]{1,64}$/.test(body.error) ? body.error : 'assistant_request_failed';
+      const statusCode = error?.statusCode ?? error?.response?.statusCode ?? error?.response?.status;
+      const safe = new ApiError('本次练声助手请求未完成。', {
+        requestMethod: 'POST', requestPath: path, statusCode, responseBody: { error: code }
+      });
+      safe.code = code;
+      throw safe;
+    }
     if (path === '/gemini-proxy' && bodyData?.mode === 'practice_feedback') {
       // Keep audio, prompts, provider diagnostics and request objects out of retained errors.
       const responseBody = isTimeoutError(error) ? { error: 'provider_timeout' } : practiceCoachFailure(error);

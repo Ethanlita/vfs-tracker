@@ -25,7 +25,7 @@ async function readSecret(name) {
 }
 
 /** @param {object} selected 已由目录验证的型号。@returns {Promise<object>} 服务器凭证与上游模型名。 */
-function providerConfig(selected) {
+export function providerConfig(selected) {
     const config = PROVIDERS[selected.provider];
     return resolveProviderConfig({
         model: selected.modelId, apiKey: process.env[config.key],

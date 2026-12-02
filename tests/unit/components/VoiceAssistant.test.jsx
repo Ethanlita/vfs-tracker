@@ -1,0 +1,66 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
+
+vi.mock('../../../src/components/Recorder.jsx',()=>({
+  default:({onRecordingComplete})=><button onClick={()=>onRecordingComplete({size:32,type:'audio/wav',arrayBuffer:async()=>new ArrayBuffer(16)})}>录制测试音</button>
+}));
+vi.mock('../../../src/utils/audioContextManager.js',()=>({
+  createTemporaryAudioContext:()=>({context:{decodeAudioData:async()=>({length:4000,numberOfChannels:1,sampleRate:8000,duration:0.5,getChannelData:()=>new Float32Array(4000)})},close:async()=>{}})
+}));
+vi.mock('../../../src/utils/voiceAssistantAcoustics.js',()=>({
+  VOICE_MATERIALS:['a','i','u','wuxi','map'].map(id=>({id,text:id==='wuxi'?'他去无锡市，我到黑龙江':id,kind:id==='wuxi'?'sentence':'vowel',syllables:[]})),
+  analyzeVoiceSample:(_samples,_rate,materialId)=>({algorithmVersion:'test-1',materialId,durationSec:0.5,quality:{flags:[],usable:true,voicedCoverage:0.9},summary:{medianF0Hz:202,rmsDbfs:-12,longestVoicedSec:0.41},syllables:[],alignment:{status:'unavailable',reason:'仅分析整段'}})
+}));
+function setup() {
+  const db={revision:1,plans:[],session:null};
+  const request=vi.fn(async op=>op==='events.record'?{eventId:'saved-event-1'}:op==='feedback.list'?{items:[]}:db);
+  const chat=vi.fn(async()=>({success:true,model:'test-model',reply:'请核对医院检查日期。',actions:[{
+    type:'proposal',operation:'events.record',label:'记录本次检查',input:{type:'hospital_test',date:'2026-12-01',details:{notes:'复诊'}}
+  }],citations:[{id:'doc:1',title:'练习说明',url:'/docs?doc=说明'}]}));
+  const loadCatalog=vi.fn(async()=>({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining:8,limit:10}}));
+  render(<MemoryRouter><VoiceAssistantWorkspace ownerId="tester" request={request} chat={chat} loadCatalog={loadCatalog}/></MemoryRouter>);
+  return {request,chat};
+}
+beforeEach(()=>{
+  sessionStorage.clear();vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:local-test',revokeObjectURL:()=>{}}));
+});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();});
+
+describe('VoiceAssistantWorkspace',()=>{
+  it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
+    const {request,chat}=setup();
+    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    fireEvent.change(screen.getByRole('textbox',{name:'给练声助手发消息'}),{target:{value:'帮我记录医院复诊'}});
+    fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
+    await screen.findByText('请核对医院检查日期。');
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}));
+    expect(screen.getByRole('link',{name:'练习说明'})).toHaveAttribute('href','/docs?doc=说明');
+    expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button',{name:'确认保存'}));
+    await screen.findByText(/记录编号 saved-event-1/);
+    expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(1);
+    expect(screen.getByRole('button',{name:'已提交'})).toBeDisabled();
+  });
+  it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
+    const {request,chat}=setup();
+    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    fireEvent.click(screen.getByRole('button',{name:'交互式嗓音测试',exact:true}));
+    for(let step=0;step<4;step++){
+      await screen.findByText('第 '+(step+1)+' / 4 项');
+      fireEvent.click(screen.getByRole('button',{name:'录制测试音'}));
+      await screen.findByRole('heading',{name:'本轮实测'});
+      if(step<3)fireEvent.click(screen.getByRole('button',{name:'继续下一项'}));
+    }
+    expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button',{name:'完成并保存测试事件'}));
+    await waitFor(()=>expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(1));
+    const payload=request.mock.calls.find(([op])=>op==='events.record')[1];
+    expect(payload.type).toBe('self_test');
+    expect(payload.details.rounds.map(r=>r.materialId)).toEqual(['a','i','u','wuxi']);
+    expect(payload.details.rounds.every(r=>r.usable && r.algorithmVersion==='test-1')).toBe(true);
+    expect(JSON.stringify(payload)).not.toContain('audio/wav');
+    expect(chat).not.toHaveBeenCalled();
+  });
+});
