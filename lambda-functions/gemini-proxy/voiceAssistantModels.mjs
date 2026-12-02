@@ -60,13 +60,13 @@ export function createModelConversation({ provider, model, apiKey, system, histo
     return {calls,text:words.join('\n').trim(),model:actual};
   }
   let lastPayload, lastCount;
-  async function measure(payload) {
+  async function measure(payload, exact = false) {
     const json = JSON.stringify(payload);
-    if (json === lastPayload) return lastCount;
+    if (json === lastPayload && (!exact || lastCount.method === 'provider')) return lastCount;
     // A conservative text-byte envelope keeps short requests off the provider's counting endpoints.
     const upper = Buffer.byteLength(json) + turns.length * 32 + functions.length * 128 + 2048;
     let count = { tokens: upper, method: 'utf8_bound' };
-    if (upper > CONTEXT_WINDOW - ASSISTANT_MAX_OUTPUT_TOKENS - 4000) {
+    if (exact || upper > CONTEXT_WINDOW - ASSISTANT_MAX_OUTPUT_TOKENS - 4000) {
       let url, body, key;
       if (provider === 'openai') {
         url = endpoint + '/input_tokens'; key = 'input_tokens';
@@ -95,7 +95,7 @@ export function createModelConversation({ provider, model, apiKey, system, histo
     lastCount = count;
     return count;
   }
-  return { measure: () => measure(request([])), async next(results=[]) {
+  return { measure: ({ exact = false } = {}) => measure(request([]), exact), async next(results=[]) {
     const payload = request(results);
     const input = await measure(payload);
     if (input.tokens + ASSISTANT_MAX_OUTPUT_TOKENS > CONTEXT_WINDOW) throw contextError('assistant_context_limit');
