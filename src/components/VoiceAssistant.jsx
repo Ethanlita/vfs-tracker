@@ -296,7 +296,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const contextComplete=sessionRounds.every(row=>audioRows.has(row.recordingId || row.id));
   function makeSnapshot(){
     return {schemaVersion:1,sessionId:startId,recordedAt:cutoff?.recordedAt,localDate:cutoff?.day,timezone:dayFormatter,
-      conversation:messagesThroughReply.map(({boundary:_boundary,...message})=>message),toolCalls:toolsThroughReply,
+      conversation:messagesThroughReply.map(row=>{const message={...row};delete message.boundary;return message;}),toolCalls:toolsThroughReply,
       workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(stripAudio),
       modelId:cutoff?.modelId,contextScope:cutoff?'through-selected-reply':'conversation-only'};
   }
