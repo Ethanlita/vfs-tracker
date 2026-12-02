@@ -202,6 +202,34 @@
       "Resource": [
         "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/*"
       ]
+    },
+    {
+      "Sid": "VerifyReminderMailProductionAccess",
+      "Effect": "Allow",
+      "Action": "ses:GetAccount",
+      "Resource": "*"
+    },
+    {
+      "Sid": "VerifyReminderMailIdentity",
+      "Effect": "Allow",
+      "Action": "ses:GetEmailIdentity",
+      "Resource": "arn:aws:ses:us-east-1:296821242554:identity/*"
+    },
+    {
+      "Sid": "ProvisionPracticeReminderSchedule",
+      "Effect": "Allow",
+      "Action": [
+        "events:DescribeRule",
+        "events:PutRule",
+        "events:DeleteRule",
+        "events:PutTargets",
+        "events:RemoveTargets",
+        "events:ListTargetsByRule",
+        "events:ListTagsForResource",
+        "events:TagResource",
+        "events:UntagResource"
+      ],
+      "Resource": "arn:aws:events:us-east-1:296821242554:rule/vfs-tracker-reminders-*"
     }
   ]
 }

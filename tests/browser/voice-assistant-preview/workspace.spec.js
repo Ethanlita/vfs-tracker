@@ -81,3 +81,45 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   expect((await fixtureCall(page,'a','feedback.readChunk',{ feedbackId, recordingId: audio.id, index: 0 })).status).toBe(410);
   expect(cloudPosts).toEqual([]);
 });
+
+test('个人中心与助手共用练习计划，提醒按示例账户隔离并可关闭', async ({ page }) => {
+  const outside = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).origin !== 'http://127.0.0.1:4175') outside.push(request.url());
+  });
+  await page.goto(preview + '?view=profile');
+  const plans = page.getByRole('region', { name: '练习计划', exact: true });
+  await plans.getByRole('button', { name: /编辑.*每日两项短练/ }).click();
+  await plans.getByLabel('计划名称').fill('我的午间复习');
+  await plans.getByRole('button', { name: '保存计划' }).click();
+  await expect(plans.getByText('我的午间复习', { exact: true })).toBeVisible();
+  const reminder = page.getByRole('region', { name: '每日练习提醒' });
+  await reminder.getByRole('checkbox').check();
+  await reminder.getByLabel('提醒时间').fill('12:40');
+  await reminder.getByLabel('提醒时区').fill('Asia/Tokyo');
+  await reminder.getByRole('button', { name: '保存提醒设置' }).click();
+  await expect(reminder.getByText('每日练习提醒已保存。')).toBeVisible();
+  await page.reload();
+  await expect(reminder.getByRole('checkbox')).toBeChecked();
+  await expect(reminder.getByLabel('提醒时间')).toHaveValue('12:40');
+  await expect(reminder.getByText(/下次预计发送于/)).toHaveText(/12:40.*Asia\/Tokyo/);
+
+  await page.getByLabel('示例账户').selectOption('b');
+  await expect(plans.getByText(/还没有练习计划/)).toBeVisible();
+  await expect(reminder.getByRole('checkbox')).not.toBeChecked();
+  await page.getByLabel('示例账户').selectOption('a');
+  await expect(reminder.getByRole('checkbox')).toBeChecked();
+  await reminder.getByRole('checkbox').uncheck();
+  await reminder.getByRole('button', { name: '保存提醒设置' }).click();
+  await expect(reminder.getByText('每日练习提醒已关闭。')).toBeVisible();
+
+  await page.getByRole('button', { name: '本机练声助手' }).click();
+  await page.getByRole('button', { name: '管理练习计划' }).click();
+  await expect(plans.getByText('我的午间复习', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '本机个人中心' }).click();
+  await plans.getByRole('button', { name: /删除.*我的午间复习/ }).click();
+  await plans.getByRole('button', { name: '确认删除' }).click();
+  await expect(plans.getByText(/还没有练习计划/)).toBeVisible();
+  expect((await fixtureCall(page, 'a', 'state.get')).data.plans).toEqual([]);
+  expect(outside).toEqual([]);
+});

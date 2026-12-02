@@ -59,12 +59,28 @@ const catalog = { defaultModelId: 'fixture', models: [
 
 async function initialize() {
   const db = localDatabase();
-  const [{ runAssistantStore }, { runAssistantFeedback }] = await Promise.all([
+  const [{ runAssistantStore }, { runAssistantFeedback }, { runReminderSettings }] = await Promise.all([
     loadService('assistantStore'), loadService('assistantFeedback'),
+    import(pathToFileURL(resolve('lambda-functions/practice-reminders/settings.mjs')).href),
   ]);
-  const dispatch = (owner, op, input = {}) => op.startsWith('feedback.')
-    ? runAssistantFeedback(owner, op, input, { storage: db.storage })
-    : runAssistantStore(owner, op, input, { store: db.store });
+  const reminders = new Map();
+  const reminderStore = {
+    async read(owner) { return structuredClone(reminders.get(owner) || null); },
+    async save(owner, previous, next) {
+      if ((reminders.get(owner)?.revision || 0) !== (previous?.revision || 0)) return false;
+      reminders.set(owner, structuredClone(next));
+      return true;
+    },
+  };
+  function dispatch(owner, op, input = {}) {
+    if (op === 'reminder.preferences') {
+      const claims = { sub: owner, 'cognito:username': owner, email: owner + '@example.invalid', email_verified: 'true' };
+      return runReminderSettings(claims, input, { store: reminderStore, available: true, now: Date.now });
+    }
+    return op.startsWith('feedback.')
+      ? runAssistantFeedback(owner, op, input, { storage: db.storage })
+      : runAssistantStore(owner, op, input, { store: db.store });
+  }
   await dispatch('a', 'plan.create', { expectedRevision: 0, plan: {
     id: 'sample-daily', title: '每日两项短练', days, items: [
       { id: 'sample-vowel', exerciseId: 'resonance', title: '轻哼与元音共鸣' },

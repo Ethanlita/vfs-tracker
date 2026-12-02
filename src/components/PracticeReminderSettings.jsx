@@ -31,6 +31,14 @@ function errorStatus(error) {
   return error?.statusCode ?? error?.status ?? error?.originalError?.response?.statusCode;
 }
 
+function errorCode(error) {
+  let body = error?.responseBody ?? error?.originalError?.response?.body ?? error?.response?.body;
+  if (typeof body === 'string' && body.length < 2000) {
+    try { body = JSON.parse(body); } catch { return ''; }
+  }
+  return typeof body?.error === 'string' ? body.error : error?.code;
+}
+
 function isCurrentSetting(value) {
   return value && typeof value.enabled === 'boolean' && typeof value.verified === 'boolean' && typeof value.available === 'boolean' &&
     Number.isSafeInteger(value.revision) && value.revision >= 0 && clock.test(value.localTime) &&
@@ -103,9 +111,15 @@ function ReminderForm({ ownerId, request }) {
       setNotice(value.enabled ? '每日练习提醒已保存。' : '每日练习提醒已关闭。');
     } catch (failure) {
       if (!alive.current) return;
-      const conflict = errorStatus(failure) === 409;
-      setPhase(conflict ? 'conflict' : 'ready');
-      setError(conflict ? '提醒设置已在其他地方更新。请重新读取后再修改。' : '保存尚未确认。请重新读取以核对当前设置。');
+      const code = errorCode(failure);
+      if (code === 'verified_email_required' || code === 'reminder_unavailable') {
+        setPhase('needs-refresh');
+        setError(code === 'verified_email_required' ? '邮箱验证状态已变化。请验证账户邮箱后重新读取。' : '邮件提醒服务暂不可用，请稍后重新读取。');
+      } else {
+        const conflict = errorStatus(failure) === 409;
+        setPhase(conflict ? 'conflict' : 'ready');
+        setError(conflict ? '提醒设置已在其他地方更新。请重新读取后再修改。' : '保存尚未确认。请重新读取以核对当前设置。');
+      }
     } finally {
       saving.current = false;
     }

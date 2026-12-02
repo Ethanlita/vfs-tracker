@@ -133,6 +133,10 @@ jobs:
         working-directory: ./infra
         run: sam build --template template-production.yaml
 
+      - name: Verify packaged SES v2 mail without sending or using AWS credentials
+        run: node scripts/verify-practice-reminder-ses.mjs
+
+
   python-image:
     needs: changes
     if: needs.changes.outputs.python_changed == 'true'

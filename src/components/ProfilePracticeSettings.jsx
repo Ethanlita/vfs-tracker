@@ -8,8 +8,7 @@ import PracticeReminderSettings from './PracticeReminderSettings.jsx';
 import VoiceAssistantPlans from './VoiceAssistantPlans.jsx';
 import { EXERCISES, localDay } from './VoiceAssistantSkills.js';
 
-function AccountPlans({ ownerId }) {
-  const request = useCallback((op, input) => assistantRequest(op, input, ownerId), [ownerId]);
+function AccountPlans({ request }) {
   const initial = useAsync(() => request('state.get', {}), [request]);
   const [updated, setUpdated] = useState(null);
   if (initial.error) {
@@ -25,6 +24,16 @@ function AccountPlans({ ownerId }) {
     request={request} exercises={EXERCISES} />;
 }
 
+/** 同一组计划与邮件设置同时用于个人中心及回环端口的合成账号预览。 */
+export function ProfilePracticeWorkspace({ ownerId, request = assistantRequest, reminderRequest, assistantLink }) {
+  const accountRequest = useCallback((op, input) => request(op, input, ownerId), [request, ownerId]);
+  return <div className="space-y-5">
+    <AccountPlans key={ownerId} request={accountRequest} />
+    {assistantLink}
+    <div id="practice-reminder"><PracticeReminderSettings key={ownerId} ownerId={ownerId} request={reminderRequest} /></div>
+  </div>;
+}
+
 export default function ProfilePracticeSettings() {
   const { user } = useAuth();
   const ownerId = user?.userId || user?.attributes?.sub;
@@ -32,10 +41,7 @@ export default function ProfilePracticeSettings() {
   return <main className="mx-auto max-w-4xl space-y-5 px-3 py-6 sm:px-6">
     <Link to="/mypage" className="text-sm text-violet-700 underline">返回个人中心</Link>
     <h1 className="text-3xl font-bold text-gray-900">练习计划与提醒</h1>
-    {ownerId ? <div key={ownerId} className="space-y-5">
-      <AccountPlans ownerId={ownerId} />
-      <Link to="/voice-assistant" className="inline-block font-medium text-violet-700 underline">进入练声助手</Link>
-      <div id="practice-reminder"><PracticeReminderSettings ownerId={ownerId} /></div>
-    </div> : <p>登录后可以管理你的练习计划和提醒。</p>}
+    {ownerId ? <ProfilePracticeWorkspace ownerId={ownerId}
+      assistantLink={<Link to="/voice-assistant" className="inline-block font-medium text-violet-700 underline">进入练声助手</Link>} /> : <p>登录后可以管理你的练习计划和提醒。</p>}
   </main>;
 }
