@@ -1,0 +1,46 @@
+name: Verify public practice reminder dependencies
+on:
+  push:
+    branches: [verify/practice-reminder-dependencies]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - working-directory: lambda-functions/practice-reminders
+        name: Resolve, pin and verify the four public SDK modules
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const lock = JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+          for (const dep of Object.keys(pkg.dependencies)) {
+            pkg.dependencies[dep] = lock.packages['node_modules/'+dep].version;
+          }
+          fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const lock = JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          for (const entry of Object.values(lock.packages)) if (entry.resolved) {
+            const url = new URL(entry.resolved);
+            if (url.origin !== 'https://registry.npmjs.org' || url.username || url.password || url.search) throw Error('Unexpected source');
+            if (!entry.integrity?.startsWith('sha512-')) throw Error('Missing integrity');
+          }
+          for(const dep of Object.keys(lock.packages[''].dependencies)) await import(dep);
+          for (const [name, file] of [['pkg','package.json'],['lock','package-lock.json']]) {
+            const chunks = fs.readFileSync(file).toString('base64').match(/.{1,512}/g);
+            chunks.forEach((x,i)=>console.log('REMINDER_DEP '+name+' '+i+' '+x));
+          }
+          NODE
