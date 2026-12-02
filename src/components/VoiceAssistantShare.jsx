@@ -125,9 +125,9 @@ function FeedbackForm({
 
   return (
     <section aria-label="产品反馈" className="space-y-4 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6">
-      <h2 className="text-lg font-semibold">给开发团队反馈</h2>
+      <h2 className="text-lg font-semibold">你觉得这次练声助手做得怎么样？</h2>
       {sessionId ? <form onSubmit={prepare} className="space-y-3">
-        <p className="text-sm text-gray-600">开发团队可查看你选择提交的内容，用来复查助手的评价和建议。</p>
+        <p className="text-sm text-gray-600">开发团队用你选定的内容复查这次建议。反馈默认保留 90 天，可随时在「我的反馈」中撤回。授权范围仅限产品质量评估。</p>
         {!contextComplete && <p role="status" className="text-sm text-amber-800">这轮较早的对话或测量详情已不在本机。请从新一轮提交完整反馈。</p>}
         <fieldset disabled={locked || Boolean(draft) || !contextComplete} className="min-w-0 space-y-3">
           <label className="block text-sm">本轮反馈对你有多大帮助？

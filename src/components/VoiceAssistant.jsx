@@ -285,6 +285,7 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
               onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}
         </article>)}
       </div>
+      <p className="text-sm text-gray-600">发送后，所选模型会收到本轮消息，以及为回答问题所查询的本人记录或测量摘要。录音上传由你另行选择。</p>
       <form className="space-y-2" onSubmit={e=>{e.preventDefault();void send(draft);}}>
         <label className="block text-sm font-medium">给练声助手发消息
           <textarea className="mt-1 block w-full rounded-lg border p-3" rows="2" maxLength="2000" value={draft}

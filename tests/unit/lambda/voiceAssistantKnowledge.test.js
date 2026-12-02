@@ -10,6 +10,16 @@ describe('public assistant knowledge', () => {
     expect(result.sources.some(hit => hit.title.includes('音阶练习使用指南') && hit.url.startsWith('/docs?doc='))).toBe(true);
   });
 
+  it.each([
+    ['ASHA 性别肯定嗓音与个人目标', 'https://www.asha.org/practice-portal/professional-issues/gender-affirming-voice-and-communication/'],
+    ['哼鸣与共鸣练习怎么练', 'https://www.cuh.nhs.uk/patient-information/humming-exercises/'],
+  ])('cites an approved external publisher for %s', async (query, expectedUrl) => {
+    const result = await searchKnowledge(query);
+    expect(result.retrieval).toBe('local_keyword');
+    expect(result.sources[0].url).toBe(expectedUrl);
+    expect(result.sources[0].text.length).toBeGreaterThan(20);
+  });
+
   it('reads reviewed section text even if vendor data contains forged URLs or other owners content', async () => {
     const sections = indexDocument('教程.md', '# 固定标题\n这段介绍音阶练习。');
     const row = sections[0];

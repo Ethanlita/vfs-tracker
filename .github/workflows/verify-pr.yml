@@ -77,6 +77,9 @@ jobs:
       - name: Run current-route browser tests
         run: npx playwright test --project=chromium --workers=1 --reporter=list
 
+      - name: Exercise the private assistant workspace with two synthetic accounts
+        run: npm run test:assistant:preview
+
       - name: Run production PWA offline tests
         run: npm run test:e2e:pwa
 
