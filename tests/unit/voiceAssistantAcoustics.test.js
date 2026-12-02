@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { ACOUSTIC_VERSION, VOICE_MATERIALS, analyzeVoiceSample } from '../../src/utils/voiceAssistantAcoustics.js';
+
+function pulses(rate, spans) {
+ const pcm = new Float32Array(Math.ceil((spans.at(-1)[1] + 0.08) * rate));
+ for (const [a,b,hz] of spans) for (let i=Math.round(a*rate);i<Math.round(b*rate);i++) {
+   const t=i/rate-a;
+   const env=Math.min(1,t/0.025,(b-i/rate)/0.025);
+   pcm[i]=env*(0.2*Math.sin(2*Math.PI*hz*t)+0.04*Math.sin(4*Math.PI*hz*t));
+ }
+ return pcm;
+}
+function syntheticVowel(f0, formants, seconds = 0.45, rate = 16000) {
+  const n = Math.round(seconds * rate);
+  const samples = new Float32Array(n);
+  let amplitude = 0;
+  for (let h = 1; h * f0 < rate / 2 - 100; h++) {
+    const hz = h * f0;
+    let gain = 1 / (h * h);
+    for (const [freq, bw] of formants) {
+      const d = 1 - (hz / freq) ** 2;
+      gain /= Math.sqrt(d * d + (hz * bw / (freq * freq)) ** 2);
+    }
+    for (let i = 0; i < n; i++) samples[i] += gain * Math.sin(2 * Math.PI * hz * i / rate);
+  }
+  for (const value of samples) amplitude = Math.max(amplitude, Math.abs(value));
+  for (let i = 0; i < n; i++) samples[i] *= 0.40 / amplitude;
+  return samples;
+}
+
+function storedSentence() {
+  const world = { window: {} };
+  runInNewContext(readFileSync('public/practice-lab/listening-demo.js', 'utf8'), world);
+  const take = world.window.VFSListeningDemo.takes.B;
+  const wave = Buffer.from(take.src.split(',')[1], 'base64');
+  const rate = wave.readUInt32LE(24);
+  for (let pos = 12; pos + 8 <= wave.length;) {
+    const name = wave.toString('ascii', pos, pos + 4);
+    const bytes = wave.readUInt32LE(pos + 4);
+    if (name === 'data') {
+      const len = Math.min(bytes, wave.length - pos - 8) / 2;
+      return { rate, pcm: Float32Array.from({ length: len }, (_, i) => wave.readInt16LE(pos + 8 + 2*i) / 32768) };
+    }
+    pos += 8 + bytes + bytes % 2;
+  }
+  throw Error('Expected mono PCM16 WAVE data');
+}
+
+describe('local fixed-material voice measurements', () => {
+  it('aligns ten unequal-pitch synthesized syllables on the audio clock', () => {
+    const intervals = Array.from({ length: 10 }, (_, i) => [0.1 + i * 0.21, 0.25 + i * 0.21, 155 + 7*i]);
+    const r = analyzeVoiceSample(pulses(16000, intervals), 16000, 'wuxi');
+    expect(r.algorithmVersion).toBe(ACOUSTIC_VERSION);
+    expect(r.alignment).toMatchObject({ status: 'candidate', recognizedText: false });
+    expect(r.syllables.map(s => s.char).join('')).toBe('他去无锡市我到黑龙江');
+    r.syllables.forEach((s, i) => {
+      expect(Math.abs(s.startSec - intervals[i][0])).toBeLessThan(0.026);
+      expect(Math.abs(s.endSec - intervals[i][1])).toBeLessThan(0.026);
+      expect(Math.abs(s.medianF0Hz - intervals[i][2])).toBeLessThan(2);
+      expect(s.f0ContourHz).toHaveLength(5);
+    });
+  });
+
+  it('segments the actual stored Mandarin fixture and abstains on unresolved F0', () => {
+    const { rate, pcm } = storedSentence();
+    const r = analyzeVoiceSample(pcm, rate, 'map');
+    expect(r.syllables.map(s => s.char).join('')).toBe('我把地图递给你');
+    expect(r.syllables.at(-1).startSec).toBeLessThan(1.46);
+    expect(r.syllables.at(-1).endSec).toBeGreaterThan(1.69);
+    expect(r.syllables.some(s => s.medianF0Hz === null)).toBe(true);
+    expect(r.syllables.every(s => s.confidence === 'candidate')).toBe(true);
+  });
+
+  it('keeps audio-only phrase metrics when words do not match the observed count', () => {
+    const rate = 8000;
+    const r = analyzeVoiceSample(pulses(rate, [[0.1, 1.1, 190]]), rate, 'map');
+    expect(r.syllables).toEqual([]);
+    expect(r.alignment.status).toBe('unavailable');
+    expect(r.summary.medianF0Hz).toBeCloseTo(190, 0);
+    const free = analyzeVoiceSample(pulses(rate, [[0.1, 1.1, 190]]), rate, 'free');
+    expect(free.syllables).toEqual([]);
+    expect(free.alignment.reason).toContain('固定字序');
+  });
+
+  it('matches an explicitly marked reference across tempo and pitch change', () => {
+    const rate = 8000;
+    const marks = Array.from({ length: 7 }, (_, i) => [0.1 + i * 0.22, 0.27 + i * 0.22, 140 + i*28]);
+    const change = marks.map(([a,b,hz]) => [a*1.12+0.02, b*1.12+0.02, hz*1.06]);
+    const samples = pulses(rate, change);
+    const reference = { materialId: 'map', samples: pulses(rate, marks), sampleRate: rate, bounds: marks.map(x => x.slice(0, 2)) };
+    const r = analyzeVoiceSample(samples, rate, 'map', { reference });
+    expect(r.alignment).toMatchObject({ method: 'reference-acoustic-dtw-v1', status: 'candidate', recognizedText: false });
+    r.syllables.forEach((s, i) => {
+      expect(Math.abs(s.startSec - change[i][0])).toBeLessThan(0.032);
+      expect(Math.abs(s.endSec - change[i][1])).toBeLessThan(0.032);
+    });
+    const mismatch = analyzeVoiceSample(samples, rate, 'address', { reference });
+    expect(mismatch.alignment.method).not.toBe('reference-acoustic-dtw-v1');
+  });
+
+  it('preserves manually supplied timing without inventing pitch in a silent word', () => {
+    const rate = 8000;
+    const pcm = pulses(rate, [[0,0.3,150],[0.75,1,225]]);
+    const bounds = [[0,0.12],[0.12,0.26],[0.26,0.40],[0.40,0.52],[0.52,0.64],[0.64,0.80],[0.80,1]];
+    const r = analyzeVoiceSample(pcm, rate, 'map', { manualBounds: bounds });
+    expect(r.alignment.status).toBe('manual');
+    expect(r.syllables[3]).toMatchObject({ confidence: 'manual', startSec: 0.4, endSec: 0.52, medianF0Hz: null, rmsDbfs: null });
+    expect(() => analyzeVoiceSample(pcm, rate, 'map', { manualBounds: [...bounds].reverse() })).toThrow();
+    expect(() => analyzeVoiceSample(pcm, rate, 'map', { manualBounds: [[0,2]] })).toThrow();
+  });
+
+  it('keeps longest continuous phonation separate from total voiced seconds', () => {
+    const rate = 16000;
+    const r = analyzeVoiceSample(pulses(rate, [[0.1,0.7,175],[1.0,1.6,210]]), rate, 'a');
+    expect(r.summary.voicedSec).toBeGreaterThan(1.05);
+    expect(r.summary.longestVoicedSec).toBeLessThan(0.66);
+    expect(r.summary.longestVoicedSec).toBeGreaterThan(0.48);
+    expect(r.quality.recordingCoverage).toBeLessThan(r.quality.voicedCoverage);
+  });
+
+  it('reports digital-level differences and rejects silence, clipping and unvoiced noise', () => {
+    const rate = 8000, a = pulses(rate, [[0.1,0.8,180]]);
+    const b = Float32Array.from(a, x => x*0.5);
+    const loud = analyzeVoiceSample(a, rate, 'i'), soft = analyzeVoiceSample(b, rate, 'i');
+    expect(loud.summary.rmsDbfs-soft.summary.rmsDbfs).toBeCloseTo(6.0, 1);
+    expect(loud.syllables[0].f2Hz).toBeNull();
+    let state = 12345;
+    const noise = Float32Array.from({ length: rate }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state / 2**32 - 0.5) * 0.3;
+    });
+    for (const recording of [new Float32Array(rate), Float32Array.from(a,x=>x>0?1:-1), noise]) {
+      const r = analyzeVoiceSample(recording, rate, 'a');
+      expect(r.quality.usable).toBe(false);
+      expect(r.summary.medianF0Hz).toBeNull();
+      expect(r.syllables).toEqual([]);
+      expect(JSON.stringify(r)).not.toContain('NaN');
+    }
+  });
+
+  it('does not generalize F0 from one part of an otherwise active sentence', () => {
+    const rate = 8000;
+    let seed = 3321;
+    const pcm = Float32Array.from({ length: rate * 2 }, (_, n) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return n < 0.53 * rate ? (seed / 2**32 - 0.5) * 0.4 : 0.18 * Math.sin(n * 2 * Math.PI * 173 / rate);
+    });
+    const partial = analyzeVoiceSample(pcm, rate, 'free');
+    expect(partial.quality.usable).toBe(true);
+    expect(partial.summary.medianF0Hz).toBeCloseTo(173, 0);
+    expect(partial.quality.pitchComparable).toBe(false);
+    expect(partial.quality.pitchCoverageByThird[0]).toBeLessThan(0.5);
+    expect(partial.quality.pitchCoverageByThird[2]).toBeGreaterThan(0.9);
+    expect(analyzeVoiceSample(pcm.slice(rate), rate, 'free').quality.pitchComparable).toBe(true);
+  });
+
+  it('reports stable resonance candidates on a known synthetic source-filter vowel', () => {
+    const formants = [[640,80],[1480,105],[2440,130]];
+    const vowel = syntheticVowel(155, formants);
+    const [s] = analyzeVoiceSample(vowel, 16000, 'a').syllables;
+    expect(s.medianF0Hz).toBeCloseTo(155, 0);
+    for (const [i, key] of ['f1Hz','f2Hz','f3Hz'].entries()) {
+      expect(s[key]).not.toBeNull();
+      expect(Math.abs(s[key] - formants[i][0])).toBeLessThan(150);
+    }
+    expect(Number.isFinite(s.highLowBandDb)).toBe(true);
+    expect(s.periodicity).toBeGreaterThan(0.9);
+  });
+
+  it('keeps a fixed vocabulary and validates sample inputs across browser sample rates', () => {
+    expect(VOICE_MATERIALS.find(x=>x.id==='address').syllables[1].char).toBe('地');
+    const pcm = pulses(48000, [[0,0.3,215]]);
+    expect(analyzeVoiceSample(pcm, 48000, 'u').summary.medianF0Hz).toBeCloseTo(215, 0);
+    expect(() => analyzeVoiceSample(pcm, 4000, 'a')).toThrow();
+    expect(() => analyzeVoiceSample(Float32Array.of(NaN), 16000, 'a')).toThrow();
+    expect(() => analyzeVoiceSample(pcm, 48000, 'unrecognized')).toThrow();
+  });
+});

@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import PracticeCoachSettingsPanel from './PracticeCoachSettingsPanel';
 import { useAWSClients } from '../contexts/AWSClientContext';
 import { RATE_LIMIT_FIELDS, getRateLimitConfig, updateRateLimitConfig, validateRateLimitConfig } from '../services/ssm';
 
@@ -58,7 +59,7 @@ function ConfigCard({ title, description, children }) {
 /**
  * 速率限制配置页面
  */
-export default function RateLimitConfigPage() {
+function LegacyRateLimitSettings() {
   const { clients } = useAWSClients();
 
   // 状态
@@ -340,8 +341,8 @@ export default function RateLimitConfigPage() {
       <div className="mb-6 p-4 bg-gray-800 rounded-lg border border-gray-700">
         <h4 className="text-sm font-medium text-gray-300 mb-2">💡 说明</h4>
         <ul className="text-xs text-gray-500 space-y-1">
-          <li>• 管理员账户不受速率限制影响</li>
-          <li>• 配置更改后约 5 分钟内生效（Lambda 有缓存）</li>
+          <li>• 对上方 AI 建议和歌曲推荐，管理员账户不受速率限制影响</li>
+          <li>• 上方两项服务的配置更改约 5 分钟内生效（Lambda 有缓存）</li>
           <li>• 被限速的用户会看到友好提示，并可查看上次的结果</li>
         </ul>
       </div>
@@ -372,4 +373,9 @@ export default function RateLimitConfigPage() {
       </div>
     </div>
   );
+}
+
+/** Each settings group loads and recovers independently. */
+export default function RateLimitConfigPage() {
+  return <><LegacyRateLimitSettings /><PracticeCoachSettingsPanel /></>;
 }

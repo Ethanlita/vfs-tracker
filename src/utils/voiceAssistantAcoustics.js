@@ -1,0 +1,536 @@
+/** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
+import { PitchDetector } from 'pitchy';
+
+export const ACOUSTIC_VERSION = 'mandarin-local-1.0.1';
+
+function reading(id, text, pinyin) {
+  const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
+  return { id, text, kind: 'sentence', syllables: chars.map((char, index) => ({ char, pinyin: pinyin[index] })) };
+}
+
+export const VOICE_MATERIALS = [
+  reading('wuxi', '他去无锡市，我到黑龙江', ['tā', 'qù', 'wú', 'xī', 'shì', 'wǒ', 'dào', 'hēi', 'lóng', 'jiāng']),
+  reading('map', '我把地图递给你', ['wǒ', 'bǎ', 'dì', 'tú', 'dì', 'gěi', 'nǐ']),
+  reading('address', '把地址发给我吧', ['bǎ', 'dì', 'zhǐ', 'fā', 'gěi', 'wǒ', 'ba']),
+  ...[['a', '啊', 'a'], ['i', '衣', 'i'], ['u', '乌', 'u']].map(([id, char, pinyin]) =>
+    ({ id, text: char, kind: 'vowel', syllables: [{ char, pinyin }] })),
+  { id: 'free', text: '说一句自己的话', kind: 'free', syllables: [] },
+  { id: 'scale', text: '用舒服的声音哼一组音阶', kind: 'scale', syllables: [] },
+];
+
+const HOP = 0.01;
+const round = (value, places = 1) => Number.isFinite(value) ? Number(value.toFixed(places)) : null;
+const db = energy => energy > 0 ? 10 * Math.log10(energy) : -120;
+
+function quantile(values, q) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = (sorted.length - 1) * q;
+  return sorted[Math.floor(index)] + (index % 1) * (sorted[Math.ceil(index)] - sorted[Math.floor(index)]);
+}
+
+function level(pcm, lo, hi) {
+  let sum = 0, square = 0, clipped = 0;
+  const count = hi - lo;
+  for (let i = lo; i < hi; i++) {
+    const v = pcm[i];
+    sum += v;
+    square += v * v;
+    if (Math.abs(v) >= 0.995) clipped++;
+  }
+  const power = count ? Math.max(0, square / count - (sum / count) ** 2) : 0;
+  return { power, clipped };
+}
+
+// 先做低通，再用整数倍率抽取，所有区间仍对应原始录音时钟。
+function decimate(pcm, rate) {
+  const step = Math.max(1, Math.floor(rate / 10000));
+  if (step === 1) return { signal: pcm, rate };
+  const half = 8 * step;
+  const cutoff = 0.455 / step;
+  const kernel = new Float64Array(half * 2 + 1);
+  let total = 0;
+  for (let n = -half; n <= half; n++) {
+    const sinc = n === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * n * cutoff) / (Math.PI * n);
+    const c = sinc * (0.5 + 0.5 * Math.cos(Math.PI * n / half));
+    kernel[n + half] = c;
+    total += c;
+  }
+  const signal = new Float32Array(Math.ceil(pcm.length / step));
+  for (let j = 0; j < signal.length; j++) {
+    const center = j * step;
+    let sum = 0;
+    for (let i = Math.max(0, center - half); i <= Math.min(pcm.length - 1, center + half); i++) {
+      sum += kernel[i - center + half] * pcm[i];
+    }
+    signal[j] = sum / total;
+  }
+  return { signal, rate: rate / step };
+}
+
+// 用不重叠的 10 ms 区间计算覆盖率，另用以其为中心的 48 ms 窗估算基频。
+function measureFrames(raw, rate, narrow) {
+  const size = Math.round(narrow.rate * 0.048);
+  const input = new Float32Array(size);
+  const detector = PitchDetector.forFloat32Array(size);
+  const frames = [];
+  let clipped = 0;
+  for (let i = 0; Math.round(i * HOP * rate) < raw.length; i++) {
+    const lo = Math.round(i * HOP * rate);
+    const hi = Math.min(raw.length, Math.round((i + 1) * HOP * rate));
+    const { power, clipped: saturated } = level(raw, lo, hi);
+    clipped += saturated;
+    const t = (lo + hi) / (2 * rate);
+    const offset = Math.round(t * narrow.rate - size / 2);
+    const frame = { start: lo / rate, end: hi / rate, t, db: db(power), power,
+      clipped: saturated / (hi - lo) >= 0.003, hz: null, periodicity: null, nucleusCandidate: false };
+    if (!frame.clipped && frame.db >= -62 && offset >= 0 && offset + size <= narrow.signal.length) {
+      input.set(narrow.signal.subarray(offset, offset + size));
+      let mean = 0;
+      for (const value of input) mean += value / size;
+      for (let k = 0; k < size; k++) input[k] -= mean;
+      const [hz, clarity] = detector.findPitch(input, narrow.rate);
+      frame.nucleusCandidate = hz >= 60 && hz <= 650 && clarity >= 0.75;
+      if (frame.nucleusCandidate && clarity >= 0.86) {
+        frame.hz = hz;
+        frame.periodicity = clarity;
+      }
+    }
+    frames.push(frame);
+  }
+  // 削波会影响整个基频分析窗，即使中心区间本身没有削波。
+  const clippedCenters = frames.map(frame => frame.clipped);
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i].nucleusCandidate && clippedCenters.slice(Math.max(0, i - 2), i + 3).some(Boolean)) {
+      frames[i].nucleusCandidate = false;
+      frames[i].hz = null;
+      frames[i].periodicity = null;
+    }
+  }
+  return { frames, clippedFraction: raw.length ? clipped / raw.length : 0 };
+}
+
+function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.length / rate) {
+  const activeDb = Math.max(-62, (quantile(frames.map(f => f.db), 0.90) ?? -120) - 35);
+  const active = frames.filter(f => f.db >= activeDb);
+  const reliable = active.filter(f => f.hz !== null);
+  const activeSec = active.reduce((sum, f) => sum + f.end - f.start, 0);
+  const accepted = new Set(reliable);
+  let voicedSec = 0, longest = 0, run = 0;
+  for (const f of frames) {
+    if (accepted.has(f)) { voicedSec += f.end - f.start; run += f.end - f.start; } else run = 0;
+    longest = Math.max(longest, run);
+  }
+  const coverage = activeSec ? voicedSec / activeSec : 0;
+  const flags = [];
+  if (stop - start < 0.12) flags.push('片段过短');
+  if (clippedFraction >= 0.01) flags.push('录音削波');
+  if (activeSec < 0.08) flags.push('有效声音太短或电平过低');
+  if (voicedSec < 0.07 || coverage < 0.28) flags.push('可信基频覆盖不足');
+  const usable = flags.length === 0;
+  // 按信号活动时间等分三段，排除开头/结尾的静音；每帧按相交时长分摊。
+  const thirdDuration = activeSec / 3;
+  const voicedByThird = [0, 0, 0];
+  let elapsed = 0;
+  for (const frame of active) {
+    const next = elapsed + frame.end - frame.start;
+    if (frame.hz !== null) {
+      for (let bin = 0; bin < 3; bin++) {
+        voicedByThird[bin] += Math.max(0, Math.min(next, (bin + 1) * thirdDuration) - Math.max(elapsed, bin * thirdDuration));
+      }
+    }
+    elapsed = next;
+  }
+  const thirdCoverage = voicedByThird.map(t => thirdDuration ? Math.min(1, t / thirdDuration) : 0);
+  const pitchComparable = usable && coverage >= 0.75 && thirdCoverage.every(c => c >= 0.5);
+  const pitches = usable ? reliable.map(f => f.hz) : [];
+  const p10 = quantile(pitches, 0.1), p90 = quantile(pitches, 0.9);
+  const { power } = level(raw, Math.round(start * rate), Math.min(raw.length, Math.round(stop * rate)));
+  return { activeDb, usable, reliable,
+    quality: { usable, flags, pitchComparable, pitchCoverageByThird: thirdCoverage.map(c => round(c, 3)), voicedCoverage: round(coverage, 3), clippedFraction: round(clippedFraction, 4),
+      activeSec: round(activeSec, 3), recordingCoverage: round(voicedSec / (stop - start || 1), 3) },
+    summary: { medianF0Hz: round(quantile(pitches, 0.5)), p10F0Hz: round(p10), p90F0Hz: round(p90),
+      pitchRangeSt: p10 && p90 ? round(12 * Math.log2(p90 / p10)) : null,
+      rmsDbfs: power > 0 && clippedFraction < 0.01 ? round(db(power)) : null,
+      voicedSec: round(voicedSec, 3), longestVoicedSec: round(longest, 3) },
+  };
+}
+
+// 从能量包络中寻找实际的音节边界。原文只提供字序，不能据此认定用户读对了字。
+// 音节数不一致时交由用户标记，不把录音按字数等分。
+function inferBounds(frames, material, whole) {
+  const n = material.syllables.length;
+  if (!n) return { reason: '此任务没有固定字序' };
+  if (!whole.usable) return { reason: '录音质量不足以推测音节边界' };
+  const first = frames.findIndex(f => f.db >= whole.activeDb);
+  let last = frames.length - 1;
+  while (last > first && frames[last].db < whole.activeDb) last--;
+  if (n === 1) return { bounds: [[frames[first].start, frames[last].end]] };
+
+  const envelope = frames.map((_, i) => {
+    let sum = 0, weight = 0;
+    for (let d = -2; d <= 2; d++) {
+      const f = frames[i + d];
+      if (!f) continue;
+      const w = 3 - Math.abs(d);
+      sum += w * f.power * (f.nucleusCandidate ? 1 : 0.4);
+      weight += w;
+    }
+    return Math.max(-80, db(sum / weight));
+  });
+  const candidates = [];
+  for (let i = first + 5; i <= last - 5; i++) {
+    if (envelope[i] > envelope[i - 1] || envelope[i] > envelope[i + 1]) continue;
+    let left = -Infinity, right = -Infinity;
+    for (let j = Math.max(first, i - 32); j < i - 1; j++) {
+      if (frames[j].nucleusCandidate) left = Math.max(left, envelope[j]);
+    }
+    for (let j = i + 2; j <= Math.min(last, i + 32); j++) {
+      if (frames[j].nucleusCandidate) right = Math.max(right, envelope[j]);
+    }
+    const depth = Math.min(left, right) - envelope[i];
+    if (depth >= 4.5) candidates.push({ i, depth });
+  }
+  // 一个停顿的谷底可能有多个等值点，合并后以中点作为边界候选。
+  const groups = [];
+  for (const c of candidates) {
+    const group = groups[groups.length - 1];
+    if (group && c.i - group[group.length - 1].i <= 3) group.push(c);
+    else groups.push([c]);
+  }
+  const bottoms = groups.map(group => {
+    const depth = Math.max(...group.map(c => c.depth));
+    const best = group.filter(c => c.depth >= depth - 0.5);
+    return { i: best[Math.floor(best.length / 2)].i, depth };
+  }).sort((a, b) => b.depth - a.depth);
+  const splits = [];
+  for (const { i } of bottoms) {
+    if (splits.every(other => Math.abs(i - other) >= 8)) splits.push(i);
+  }
+  if (splits.length !== n - 1) {
+    return { reason: '检测到的音节边界数与语料不符，请回听并标记' };
+  }
+  const starts = [first, ...splits.sort((a, b) => a - b), last + 1];
+  const bounds = [];
+  for (let i = 0; i < n; i++) {
+    let lo = starts[i], hi = starts[i + 1] - 1;
+    while (lo < hi && frames[lo].db < whole.activeDb) lo++;
+    while (hi > lo && frames[hi].db < whole.activeDb) hi--;
+    const region = frames.slice(lo, hi + 1);
+    if (region.length < 7 || region.filter(f => f.nucleusCandidate).length < 3) {
+      return { reason: '部分音节缺少周期性声音，请手动确认' };
+    }
+    bounds.push([frames[lo].start, frames[hi].end]);
+  }
+  return { bounds };
+}
+
+function validateManual(bounds, material, duration) {
+  if (!material.syllables.length || !Array.isArray(bounds) || bounds.length !== material.syllables.length) {
+    throw new RangeError('请为每个目标音节标记一个区间');
+  }
+  let end = 0;
+  for (const pair of bounds) {
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite) ||
+        pair[0] < end || pair[1] <= pair[0] || pair[1] > duration + 1e-8) {
+      throw new RangeError('音节区间需在录音之内，按发音顺序排列且互不重叠');
+    }
+    end = pair[1];
+  }
+}
+
+function prepareWindow(signal, rate, center) {
+  const n = Math.round(0.030 * rate);
+  const offset = Math.round(center * rate - n / 2);
+  if (offset < 1 || offset + n > signal.length) return null;
+  const x = new Float64Array(n), pre = new Float64Array(n);
+  const alpha = Math.exp(-2 * Math.PI * 60 / rate);
+  for (let k = 0; k < n; k++) {
+    const w = 0.54 - 0.46 * Math.cos(2 * Math.PI * k / (n - 1));
+    x[k] = w * signal[offset + k];
+    pre[k] = w * (signal[offset + k] - alpha * signal[offset + k - 1]);
+  }
+  return { x, pre };
+}
+
+// 在两个相近阶数下拟合 LPC 谱包络，保留元音帧内都能复现的谱峰。
+function lpcPeaks(x, rate, order) {
+  const r = new Float64Array(order + 1);
+  for (let lag = 0; lag <= order; lag++) {
+    for (let i = lag; i < x.length; i++) r[lag] += x[i] * x[i - lag];
+  }
+  let error = r[0];
+  if (!(error > 1e-10)) return [];
+  let a = new Float64Array(order + 1);
+  a[0] = 1;
+  for (let k = 1; k <= order; k++) {
+    let sum = r[k];
+    for (let j = 1; j < k; j++) sum += a[j] * r[k - j];
+    const reflection = -sum / error;
+    if (!Number.isFinite(reflection) || Math.abs(reflection) >= 1) return [];
+    const next = a.slice();
+    for (let j = 1; j < k; j++) next[j] = a[j] + reflection * a[k - j];
+    next[k] = reflection;
+    a = next;
+    error *= 1 - reflection * reflection;
+  }
+  // Nearly deterministic sinusoids fit a very low-order resonator; do not report vowel peaks.
+  if (error / r[0] < 1e-6) return [];
+  const bins = [];
+  const upper = Math.min(4900, rate / 2 - 140);
+  for (let f = 80; f <= upper; f += 20) {
+    const angle = 2 * Math.PI * f / rate;
+    let re = 1, im = 0;
+    for (let j = 1; j <= order; j++) {
+      re += a[j] * Math.cos(j * angle);
+      im -= a[j] * Math.sin(j * angle);
+    }
+    bins.push(-db(re * re + im * im));
+  }
+  const peaks = [];
+  for (let i = 2; i < bins.length - 2; i++) {
+    if (bins[i] <= bins[i - 1] || bins[i] < bins[i + 1]) continue;
+    const leftFloor = Math.min(...bins.slice(Math.max(0, i - 8), i));
+    const rightFloor = Math.min(...bins.slice(i + 1, i + 9));
+    if (bins[i] - Math.max(leftFloor, rightFloor) >= 2.3) peaks.push(80 + 20 * i);
+  }
+  return peaks;
+}
+
+function bandBalance(x, rate) {
+  // 对原始 Hamming 窗信号用 Goertzel 求 DFT 频点，再求高低频带能量比。
+  let low = 0, high = 0, totalPeak = 0;
+  for (let k = Math.ceil(200 * x.length / rate); k * rate / x.length <= 3500; k++) {
+    const coeff = 2 * Math.cos(2 * Math.PI * k / x.length);
+    let s1 = 0, s2 = 0;
+    for (const sample of x) {
+      const s = sample + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s;
+    }
+    const power = Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+    if (k * rate / x.length < 1500) low += power;
+    else high += power;
+    totalPeak = Math.max(totalPeak, power);
+  }
+  return { db: low > 1e-12 && high > 1e-12 ? db(high / low) : null,
+    distributed: totalPeak < (low + high) * 0.68 && high > low * 0.00012 };
+}
+
+function spectralEvidence(narrow, reliable, start, end) {
+  const inner = reliable.filter(f => f.t >= start + 0.024 && f.t <= end - 0.024);
+  const output = { f1Hz: null, f2Hz: null, f3Hz: null, highLowBandDb: null };
+  if (inner.length < 5) return output;
+  const rows = [[], [], []], bands = [];
+  // 限制采样中心数，并排除挤在一起的中心，避免密集重叠帧虚增支持度。
+  const centers = [0.20, 0.50, 0.80].map(q => inner[Math.round(q * (inner.length - 1))]);
+  const sample = centers.filter((f, i) => i === 0 || f.t - centers[i - 1].t >= 0.018);
+  for (const frame of sample) {
+    const win = prepareWindow(narrow.signal, narrow.rate, frame.t);
+    if (!win) continue;
+    const band = bandBalance(win.x, narrow.rate);
+    if (band.db !== null) bands.push(band.db);
+    if (!band.distributed || frame.hz > 355) continue;
+    const order = Math.round(narrow.rate / 1000) + 2;
+    const a = lpcPeaks(win.pre, narrow.rate, order);
+    const b = lpcPeaks(win.pre, narrow.rate, order + 2);
+    // Retain resonance identity by order, so losing F1 cannot silently relabel F2 as F1.
+    if (a.length < 2 || b.length < 2 || a[0] < Math.max(210, 1.45 * frame.hz) ||
+        a[0] > 1150 || a[1] < Math.max(600, a[0] + 230) || a[1] > 3450) continue;
+    for (let i = 0; i < Math.min(3, a.length, b.length); i++) {
+      if (i === 2 && (a[i] < Math.max(1400, a[1] + 220) || a[i] > 4500)) continue;
+      if (Math.abs(a[i] - b[i]) <= [110, 180, 240][i]) rows[i].push((a[i] + b[i]) / 2);
+    }
+  }
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].length >= 2 && Math.max(...rows[i]) - Math.min(...rows[i]) <= [180, 300, 380][i]) {
+      output[['f1Hz', 'f2Hz', 'f3Hz'][i]] = round(quantile(rows[i], 0.5), 0);
+    }
+  }
+  output.highLowBandDb = round(quantile(bands, 0.5));
+  return output;
+}
+
+const ALIGN_HOP = 0.02;
+
+// 八个带通频段的短时对数能量。整句归一化电平，每帧归一化频谱形状，使练习音量变化仍可比较。
+function alignmentFeatures(narrow, start, end) {
+  const bins = Math.max(1, Math.ceil((end - start) / ALIGN_HOP));
+  const rows = Array.from({ length: bins }, () => new Float64Array(9));
+  const rate = narrow.rate;
+  const lo = Math.max(0, Math.floor(start * rate));
+  const hi = Math.min(narrow.signal.length, Math.ceil(end * rate));
+  const spanSamples = rate * ALIGN_HOP;
+  const bands = [200, 350, 550, 850, 1250, 1800, 2600, 3500];
+  for (const [b, center] of bands.entries()) {
+    const omega = 2 * Math.PI * center / rate;
+    const alpha = Math.sin(omega) / 2.8;
+    const feed = alpha / (1 + alpha);
+    const a1 = -2 * Math.cos(omega) / (1 + alpha);
+    const a2 = (1 - alpha) / (1 + alpha);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let s = lo; s < hi; s++) {
+      const x = narrow.signal[s];
+      const y = feed * (x - x2) - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      const row = rows[Math.min(bins - 1, Math.floor((s - lo) / spanSamples))];
+      row[b] += y * y;
+      if (b === 0) row[8] += x * x;
+    }
+  }
+  const levelRef = quantile(rows.map(row => db(row[8])), 0.85);
+  for (const row of rows) {
+    const max = db(Math.max(...row.subarray(0, 8)));
+    const levelDb = db(row[8]) - levelRef;
+    for (let b = 0; b < 8; b++) row[b] = levelDb < -40 ? 0 : Math.max(-32, db(row[b]) - max) / 20;
+    row[8] = Math.max(-40, Math.min(8, levelDb)) / 16;
+  }
+  return rows;
+}
+
+function featureDistance(a, b) {
+  let sum = 0;
+  for (let k = 0; k < 8; k++) sum += (a[k] - b[k]) ** 2;
+  return Math.sqrt(sum / 8 + 0.24 * (a[8] - b[8]) ** 2);
+}
+
+function warpPath(source, target) {
+  const n = source.length, m = target.length;
+  if (n < 4 || m < 4 || n / m > 1.95 || m / n > 1.95) return null;
+  const best = new Float64Array(n * m).fill(Infinity);
+  const trace = new Uint8Array(n * m);
+  // 只允许相邻帧以 1:1、1:2 或 2:1 对齐，避免多个连续音节塌缩到同一帧。
+  for (let i = 0; i < n; i++) {
+    const predicted = i * (m - 1) / (n - 1);
+    const width = Math.max(8, Math.ceil(0.24 * m));
+    for (let j = Math.max(0, Math.floor(predicted - width)); j <= Math.min(m - 1, Math.ceil(predicted + width)); j++) {
+      const index = i * m + j;
+      const distance = featureDistance(source[i], target[j]);
+      if (!i && !j) { best[index] = distance; continue; }
+      let cost = i && j ? best[(i - 1) * m + j - 1] + 2 * distance : Infinity;
+      let step = 1;
+      if (i >= 2 && j >= 1) {
+        const alt = best[(i - 2) * m + j - 1] + 2 * distance + featureDistance(source[i - 1], target[j]) + 0.04;
+        if (alt < cost) { cost = alt; step = 2; }
+      }
+      if (i >= 1 && j >= 2) {
+        const alt = best[(i - 1) * m + j - 2] + 2 * distance + featureDistance(source[i], target[j - 1]) + 0.04;
+        if (alt < cost) { cost = alt; step = 3; }
+      }
+      best[index] = cost;
+      trace[index] = step;
+    }
+  }
+  const cost = best[n * m - 1] / (n + m);
+  if (!Number.isFinite(cost) || cost > 0.48) return null;
+  let i = n - 1, j = m - 1;
+  const mapped = new Float64Array(n);
+  while (i > 0 && j > 0) {
+    mapped[i] = j;
+    const step = trace[i * m + j];
+    if (step === 2) { mapped[i - 1] = j - 0.5; i -= 2; j--; }
+    else if (step === 3) { i--; j -= 2; }
+    else { i--; j--; }
+  }
+  return { mapped, cost };
+}
+
+function matchReference(reference, ctx, material, whole) {
+  if (!reference || reference.materialId !== material.id || material.syllables.length < 2 || !whole.usable) return null;
+  const { samples, sampleRate, bounds } = reference;
+  if (!(samples instanceof Float32Array) || !Number.isFinite(sampleRate) || sampleRate < 8000 ||
+      sampleRate > 192000 || samples.length / sampleRate > 60) return null;
+  validateManual(bounds, material, samples.length / sampleRate);
+  const first = bounds[0][0], last = bounds[bounds.length - 1][1];
+  const active = ctx.frames.filter(f => f.db >= whole.activeDb);
+  if (!active.length) return null;
+  const start = active[0].start, end = active[active.length - 1].end;
+  // Bound the search and its memory on mobile. Longer tests retain their whole-sample metrics.
+  if (last - first > 16 || end - start > 16) return null;
+  const lo = Math.floor(first * sampleRate), hi = Math.ceil(last * sampleRate);
+  const refPCM = samples.subarray(lo, hi);
+  if (refPCM.some(x => !Number.isFinite(x))) return null;
+  const src = alignmentFeatures(decimate(refPCM, sampleRate), 0, refPCM.length / sampleRate);
+  const dst = alignmentFeatures(ctx.narrow, start, end);
+  const distinctive = Math.max(...src.map(row => featureDistance(src[Math.floor(src.length / 2)], row)));
+  if (distinctive < 0.24) return null;
+  const match = warpPath(src, dst);
+  if (!match) return null;
+  const mapTime = t => {
+    if (t <= first) return start;
+    if (t >= last) return end;
+    const idx = Math.max(0, Math.min(src.length - 1, (t - first) / ALIGN_HOP - 0.5));
+    const left = match.mapped[Math.floor(idx)], right = match.mapped[Math.ceil(idx)];
+    return Math.min(end, start + (left + (right - left) * (idx % 1) + 0.5) * ALIGN_HOP);
+  };
+  const spans = bounds.map(([a, b]) => [mapTime(a), mapTime(b)]);
+  for (let i = 0; i < spans.length; i++) {
+    const [a, b] = spans[i];
+    if (b - a < 0.065 || !ctx.frames.some(f => f.t >= a && f.t < b && f.nucleusCandidate)) return null;
+    const residuals = [];
+    for (let k = 0; k < src.length; k++) {
+      const time = first + (k + 0.5) * ALIGN_HOP;
+      if (time >= bounds[i][0] && time < bounds[i][1]) {
+        residuals.push(featureDistance(src[k], dst[Math.round(match.mapped[k])]));
+      }
+    }
+    if (!residuals.length || quantile(residuals, 0.65) > 0.63) return null;
+  }
+  return { bounds: spans, method: 'reference-acoustic-dtw-v1', distance: round(match.cost, 3),
+    reason: '参照你上次回听标记的同一句，按频带能量匹配字序，请核对本次分界' };
+}
+
+function describeSyllable(label, span, status, ctx) {
+  const [start, end] = span;
+  const frames = ctx.frames.filter(f => f.t >= start && f.t < end);
+  // 基频分析窗须完整位于本音节内，避免误把相邻字的基频算进来。
+  const within = frames.map(f => (f.t - 0.024 >= start && f.t + 0.024 <= end) ? f : { ...f, hz: null });
+  const lo = Math.round(start * ctx.rate), hi = Math.min(ctx.pcm.length, Math.round(end * ctx.rate));
+  const clipped = level(ctx.pcm, lo, hi).clipped / (hi - lo || 1);
+  const part = summarize(within, ctx.rate, ctx.pcm, clipped, start, end);
+  const reliable = part.usable ? part.reliable : [];
+  const contour = Array.from({ length: 5 }, (_, i) => {
+    const values = reliable.filter(f => Math.min(4, Math.floor(5 * (f.t - start) / (end - start))) === i);
+    return round(quantile(values.map(f => f.hz), 0.5));
+  });
+  return { ...label, startSec: round(start, 5), endSec: round(end, 5), durationSec: round(end - start, 3),
+    confidence: status, voicedCoverage: part.quality.voicedCoverage, medianF0Hz: part.summary.medianF0Hz,
+    rmsDbfs: part.summary.rmsDbfs, f0ContourHz: contour,
+    periodicity: round(quantile(reliable.map(f => f.periodicity), 0.5), 3),
+    ...spectralEvidence(ctx.narrow, reliable, start, end) };
+}
+
+/**
+ * 分析一条本机单声道录音，返回带版本、缺测原因及时间区间的声学结果。
+ * @param {Float32Array} samples 归一化单声道 PCM
+ * @param {number} sampleRate 原始采样率（Hz）
+ * @param {string} materialId VOICE_MATERIALS 中的语料标识
+ * @param {object} options 可选的人工区间 manualBounds 或已标记同句的 reference 录音
+ * @returns {object} 电平单位为 dBFS。voicedCoverage 分母为有效活动区，recordingCoverage 分母为整条录音。
+ */
+export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}) {
+  if (!(samples instanceof Float32Array) || !Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
+    throw new TypeError('需要 8–192 kHz 的单声道 Float32 PCM');
+  }
+  const duration = samples.length / sampleRate;
+  if (duration > 60.000001) throw new RangeError('单次录音最长 60 秒');
+  const material = VOICE_MATERIALS.find(m => m.id === materialId);
+  if (!material) throw new RangeError('未知的练习材料');
+  for (const sample of samples) if (!Number.isFinite(sample)) throw new TypeError('录音中含无效采样');
+  const manual = options.manualBounds !== undefined;
+  if (manual) validateManual(options.manualBounds, material, duration);
+  const narrow = decimate(samples, sampleRate);
+  const { frames, clippedFraction } = measureFrames(samples, sampleRate, narrow);
+  const whole = summarize(frames, sampleRate, samples, clippedFraction);
+  const ctx = { pcm: samples, rate: sampleRate, narrow, frames };
+  const ref = !manual && options.reference ? matchReference(options.reference, ctx, material, whole) : null;
+  const proposed = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole));
+  const status = proposed.bounds ? (manual ? 'manual' : 'candidate') : 'unavailable';
+  return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
+    quality: whole.quality, summary: whole.summary,
+    alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
+      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v1'), status,
+      reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
+      referenceDistance: ref?.distance ?? null, recognizedText: false },
+    syllables: (proposed.bounds || []).map((span, i) => describeSyllable(material.syllables[i], span, status, ctx)) };
+}

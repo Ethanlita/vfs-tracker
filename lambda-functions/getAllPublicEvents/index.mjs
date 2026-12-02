@@ -12,6 +12,8 @@ const lightFields = ['fundamentalFrequency', 'doctor', 'customDoctor', 'surgeryM
 const detailFields = [...lightFields, 'sound', 'customSoundDetail', 'voicing', 'customVoicingDetail',
   'trainingContent', 'practiceContent', 'location', 'customLocation', 'instructor',
   'voiceStatus', 'feelings', 'content', 'notes', 'formants', 'pitch', 'jitter', 'shimmer', 'hnr'];
+// Missing visibility preserves the publication rules for historical events.
+const hasPublicVisibility = item => item.visibility === undefined || item.visibility === 'public';
 const headers = {
   'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,OPTIONS',
@@ -89,14 +91,14 @@ export function createHandler({ db = docClient, now = Date.now,
     let readCapacity = 0;
     do {
       const result = await db.send(new ScanCommand({ TableName: eventsTable, ConsistentRead: true, ReturnConsumedCapacity: 'TOTAL',
-        FilterExpression: '#st = :approved',
-        ExpressionAttributeNames: { '#st': 'status', '#type': 'type', '#date': 'date' },
-        ExpressionAttributeValues: { ':approved': 'approved' },
-        ProjectionExpression: `userId, eventId, #type, #date, ${light
+        FilterExpression: '#st = :approved AND (attribute_not_exists(#visibility) OR #visibility = :public)',
+        ExpressionAttributeNames: { '#st': 'status', '#type': 'type', '#date': 'date', '#visibility': 'visibility' },
+        ExpressionAttributeValues: { ':approved': 'approved', ':public': 'public' },
+        ProjectionExpression: `userId, eventId, #type, #date, #visibility, ${light
           ? lightFields.map(key => `details.${key}`).join(', ') : 'details, createdAt'}`,
         ...(cursor ? { ExclusiveStartKey: cursor } : {})
       }));
-      items.push(...(result.Items || []));
+      items.push(...(result.Items || []).filter(hasPublicVisibility));
       pages++;
       scanned += result.ScannedCount || 0;
       readCapacity += result.ConsumedCapacity?.CapacityUnits || 0;
@@ -138,7 +140,7 @@ export function createHandler({ db = docClient, now = Date.now,
           return respond(400, { message: 'Provide 1 to 20 unique event IDs' });
         }
         const items = await batchRead(eventsTable, ids.map(eventId => ({ userId, eventId })), undefined, logger);
-        const byId = new Map(items.filter(item => item.status === 'approved').map(item => [item.eventId, project(item, false)]));
+        const byId = new Map(items.filter(item => item.status === 'approved' && hasPublicVisibility(item)).map(item => [item.eventId, project(item, false)]));
         return respond(200, ids.filter(id => byId.has(id)).map(id => byId.get(id)));
       }
       if (route.endsWith('/public/dashboard')) {

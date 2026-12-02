@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f7f7fb">
+  <meta name="description" content="VFS Tracker 练声室。录制或导入两段声音，在同一句话里比较基频、回听差异，并记录练习感受。">
+  <title>练声室 · VFS Tracker</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./pitch.js" defer></script>
+  <script src="./coach.js" defer></script>
+  <script src="./listening-demo.js" defer></script>
+  <script src="./feedback.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#practice">跳到练习区</a>
+  <header class="site-bar">
+    <div class="site-bar-inner">
+      <div class="brand" aria-label="VFS Tracker">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span>VFS <span class="brand-sub">Tracker</span></span>
+      </div>
+    </div>
+  </header>
+  <div class="page-shell">
+    <div class="page-intro">
+      <div class="control-row"><h1>普通话练声室</h1><span class="release-badge">Pre-Release</span></div>
+      <p>用同一句话录下两次尝试，回听差异，再结合基频和自己的感受比较。</p>
+    </div>
+    <main id="practice" tabindex="-1"></main>
+    <noscript><p class="notice">请启用 JavaScript 以录音、导入音频和查看练习结果。</p></noscript>
+  </div>
+</body>
+</html>

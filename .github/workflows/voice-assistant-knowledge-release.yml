@@ -1,0 +1,37 @@
+name: Publish verified public voice knowledge
+on:
+  workflow_dispatch:
+  push:
+    branches: [prototype/mandarin-practice-coach]
+    paths: ['knowledge/approved/vector-release.json']
+permissions:
+  contents: read
+concurrency:
+  group: vfs-public-voice-index
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Ethanlita/vfs-tracker' && (github.ref == 'refs/heads/prototype/mandarin-practice-coach' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check snapshot against reviewed public source files
+        run: node scripts/index-assistant-knowledge.mjs --check
+      - name: Publish once and verify two real Chinese retrievals
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VOICE_ASSISTANT_INDEX_RECEIPT: ${{ runner.temp }}/voice-assistant-vector-receipt.json
+        run: node scripts/index-assistant-knowledge.mjs --check --publish --preview-release
+      - name: Store verified release receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: voice-assistant-public-knowledge-receipt
+          path: ${{ runner.temp }}/voice-assistant-vector-receipt.json
+          if-no-files-found: error
+          retention-days: 30

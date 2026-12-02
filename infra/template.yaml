@@ -10,6 +10,30 @@ Description: >
 # 参数定义
 # ============================================
 Parameters:
+  PracticeReminderDelivery:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'on']
+    Description: Enable scheduled reminder mail after verifying the SES identity
+  PracticeReminderFrom:
+    Type: String
+    Default: ''
+    Description: Exact verified SES sender email address in this region
+    AllowedPattern: '^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$'
+  PracticeReminderIdentity:
+    Type: String
+    Default: ''
+    Description: Verified SES mailbox or sending domain for this address
+    AllowedPattern: '^$|^[A-Za-z0-9._%+@-]+$'
+  PracticeReminderAppUrl:
+    Type: String
+    Default: 'https://vfs-tracker.app/mypage?tab=practice#practice-reminder'
+    AllowedPattern: '^https://[^\s]+$'
+    Description: Personal-center link used in reminder messages
+  AssistantVectorStoreId:
+    Type: String
+    Default: ''
+    Description: Published knowledge index ID for assistant retrieval
   Environment:
     Type: String
     Default: dev
@@ -77,7 +101,191 @@ Globals:
 # ============================================
 # 资源定义
 # ============================================
+Conditions:
+  PracticeRemindersConfigured: !And
+    - !Equals [!Ref PracticeReminderDelivery, 'on']
+    - !Not [!Equals [!Ref PracticeReminderFrom, '']]
+    - !Not [!Equals [!Ref PracticeReminderIdentity, '']]
+
 Resources:
+  PracticeRemindersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'VoiceFemPracticeReminders-${Environment}-dev'
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - { AttributeName: ownerId, AttributeType: S }
+        - { AttributeName: dueBucket, AttributeType: S }
+        - { AttributeName: nextAt, AttributeType: N }
+      KeySchema:
+        - { AttributeName: ownerId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: DueIndex
+          KeySchema:
+            - { AttributeName: dueBucket, KeyType: HASH }
+            - { AttributeName: nextAt, KeyType: RANGE }
+          Projection: { ProjectionType: KEYS_ONLY }
+
+  PracticeReminderSettingsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'vfs-tracker-reminder-settings-${AWS::Region}-${Environment}-dev'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ReminderSettings
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt PracticeRemindersTable.Arn
+
+  PracticeReminderDeliveryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'vfs-tracker-reminder-delivery-${AWS::Region}-${Environment}-dev'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ReminderDelivery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt PracticeRemindersTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub '${PracticeRemindersTable.Arn}/index/DueIndex'
+              - Effect: Allow
+                Action: cognito-idp:AdminGetUser
+                Resource: !Ref CognitoUserPoolArn
+              - !If
+                - PracticeRemindersConfigured
+                - Effect: Allow
+                  Action: ses:SendEmail
+                  Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${PracticeReminderIdentity}'
+                  Condition:
+                    StringEquals:
+                      ses:FromAddress: !Ref PracticeReminderFrom
+                - !Ref 'AWS::NoValue'
+
+  PracticeReminderSettingsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildProperties:
+        UseNpmCi: true
+    Properties:
+      CodeUri: ../lambda-functions/practice-reminders/
+      Handler: settings.handler
+      Runtime: nodejs24.x
+      MemorySize: 256
+      Timeout: 12
+      Role: !GetAtt PracticeReminderSettingsRole.Arn
+      Environment:
+        Variables:
+          PRACTICE_REMINDERS_TABLE: !Ref PracticeRemindersTable
+          PRACTICE_REMINDERS_AVAILABLE: !If [PracticeRemindersConfigured, 'true', 'false']
+          PRACTICE_REMINDERS_FROM: !If [PracticeRemindersConfigured, !Ref PracticeReminderFrom, '']
+      Events:
+        Preferences:
+          Type: Api
+          Properties:
+            RestApiId: !Ref VoiceFemApi
+            Path: /practice-reminders
+            Method: POST
+
+  PracticeReminderUnsubscribeFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildProperties:
+        UseNpmCi: true
+    Properties:
+      CodeUri: ../lambda-functions/practice-reminders/
+      Handler: unsubscribe.handler
+      Runtime: nodejs24.x
+      MemorySize: 256
+      Timeout: 12
+      Role: !GetAtt PracticeReminderSettingsRole.Arn
+      Environment:
+        Variables:
+          PRACTICE_REMINDERS_TABLE: !Ref PracticeRemindersTable
+      Events:
+        Confirmation:
+          Type: Api
+          Properties:
+            RestApiId: !Ref VoiceFemApi
+            Path: /practice-reminders/unsubscribe
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        Withdraw:
+          Type: Api
+          Properties:
+            RestApiId: !Ref VoiceFemApi
+            Path: /practice-reminders/unsubscribe
+            Method: POST
+            Auth:
+              Authorizer: NONE
+
+  PracticeReminderDeliveryFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildProperties:
+        UseNpmCi: true
+    Properties:
+      CodeUri: ../lambda-functions/practice-reminders/
+      Handler: delivery.handler
+      Runtime: nodejs24.x
+      MemorySize: 256
+      Timeout: 50
+      Role: !GetAtt PracticeReminderDeliveryRole.Arn
+      Environment:
+        Variables:
+          PRACTICE_REMINDERS_TABLE: !Ref PracticeRemindersTable
+          PRACTICE_REMINDERS_FROM: !If [PracticeRemindersConfigured, !Ref PracticeReminderFrom, '']
+          PRACTICE_REMINDERS_POOL_ID: !Ref CognitoUserPoolId
+          PRACTICE_REMINDERS_APP_URL: !Ref PracticeReminderAppUrl
+          PRACTICE_REMINDERS_UNSUBSCRIBE_URL: !Sub 'https://${VoiceFemApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${Environment}/practice-reminders/unsubscribe'
+
+  PracticeRemindersTick:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'vfs-tracker-reminders-${Environment}-dev'
+      ScheduleExpression: rate(1 minute)
+      State: !If [PracticeRemindersConfigured, ENABLED, DISABLED]
+      Targets:
+        - Id: DeliverDueReminders
+          Arn: !GetAtt PracticeReminderDeliveryFunction.Arn
+          RetryPolicy:
+            MaximumRetryAttempts: 1
+            MaximumEventAgeInSeconds: 120
+
+  PracticeRemindersInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PracticeReminderDeliveryFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt PracticeRemindersTick.Arn
+
 
   # ==========================================
   # DynamoDB Tables
@@ -702,8 +910,73 @@ Resources:
   # Lambda Functions - Utilities
   # ==========================================
 
+  AssistantFeedbackBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'vfs-tracker-feedback-${AWS::AccountId}-${AWS::Region}-${Environment}-dev'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAssistantFeedback
+            Status: Enabled
+            Prefix: assistant-feedback/v1/
+            ExpirationInDays: 90
+
+  AssistantRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'vfs-tracker-assistant-${AWS::Region}-${Environment}-dev'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: AssistantRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub '${AssistantFeedbackBucket.Arn}/assistant-feedback/v1/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt AssistantFeedbackBucket.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt VoiceFemUsersTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt VoiceFemEventsTable.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/openai-api-key'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/anthropic-api-key'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/gemini-api-key'
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/rate-limit/*'
+
   GeminiProxyFunction:
     Type: AWS::Serverless::Function
+    DependsOn: [GetAllPublicEventsFunction, AutoApproveEventFunction, GetUserProfileFunction]
     Metadata:
       BuildProperties:
         # 使用提交的锁文件进行可复现安装，避免部署时重新解析依赖版本。
@@ -717,10 +990,13 @@ Resources:
       Architectures:
         - x86_64
       Timeout: 30
-      Role: !GetAtt LambdaExecutionRole.Arn
+      Role: !GetAtt AssistantRuntimeRole.Arn
       Environment:
         Variables:
-          # SSM Parameter Store reference - value resolved at deploy time
+          USERS_TABLE: !Ref VoiceFemUsersTable
+          EVENTS_TABLE: !Ref VoiceFemEventsTable
+          ASSISTANT_FEEDBACK_BUCKET: !Ref AssistantFeedbackBucket
+          VOICE_ASSISTANT_VECTOR_STORE_ID: !Ref AssistantVectorStoreId
           GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'
       Events:
         ApiEvent:

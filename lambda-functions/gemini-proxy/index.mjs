@@ -9,6 +9,9 @@
  */
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { dispatchVoiceAssistant } from './voiceAssistantService.mjs';
+import { practiceCoachResponse } from './practiceCoachService.mjs';
+import { practiceCoachCatalogResponse } from './practiceCoachCatalogService.mjs';
 import {
     createStructuredLogger,
     describeError,
@@ -134,7 +137,7 @@ const KNOWLEDGE_BASE = `
 /**
  * [CN] 一个 AWS Lambda 处理程序，接收用户声音数据，使用大型知识库进行扩充，
  * 并调用 Google Gemini API 生成专家分析。
- * @param {object} event - API Gateway Lambda 事件对象。它应包含一个带有“prompt”字段的 JSON 正文。
+ * @param {object} event - API Gateway Lambda 事件对象。传统建议使用 prompt，练习教练模式只接受定义好的状态和候选卡。
  * @returns {Promise<object>} 一个 API Gateway 响应，其中包含 Gemini 的分析或错误消息。
  */
 export const handler = async (event, context = {}) => {
@@ -149,25 +152,24 @@ export const handler = async (event, context = {}) => {
         return createResponse(200, {});
     }
 
-    // 1. Get API Key from environment variables
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-        logger.error('configuration_missing', { variable: 'GEMINI_API_KEY' });
-        return createResponse(500, { success: false, error: 'Server configuration error.' });
-    }
-
     // 2. Parse and validate the prompt from the request body
-    let user_prompt;
+    let body;
     try {
-        const body = JSON.parse(event.body);
-        user_prompt = body.prompt;
-        if (!user_prompt || typeof user_prompt !== 'string') {
-            logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
-            return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
-        }
+        body = JSON.parse(event.body);
     } catch (error) {
         logger.warn('request_json_invalid', describeError(error));
         return createResponse(400, { success: false, error: 'Invalid JSON in request body.' });
+    }
+
+    const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog' || body?.mode === 'practice_feedback';
+    const isAssistant = body?.mode === 'voice_assistant' || body?.mode === 'assistant_action';
+    if (body?.mode !== undefined && !isPractice && !isAssistant) {
+        return createResponse(400, { success: false, error: 'Unsupported mode.' });
+    }
+    const user_prompt = body?.prompt;
+    if (!isPractice && !isAssistant && (!user_prompt || typeof user_prompt !== 'string')) {
+        logger.warn('request_validation_failed', { field: 'prompt', receivedType: typeof user_prompt });
+        return createResponse(400, { success: false, error: "Invalid 'prompt' in request body. It must be a non-empty string." });
     }
 
     // 3. Extract user ID from the event (from Cognito authorizer)
@@ -175,6 +177,22 @@ export const handler = async (event, context = {}) => {
     if (!userId) {
         logger.warn('identity_missing');
         return createResponse(401, { success: false, error: 'Unable to identify user.' });
+    }
+    if (isAssistant) {
+        const result = await dispatchVoiceAssistant(body, userId, logger);
+        return createResponse(result.status, result.body);
+    }
+    if (isPractice) {
+        const result = body.mode === 'practice_coach_catalog'
+            ? await practiceCoachCatalogResponse(body, userId, logger)
+            : await practiceCoachResponse(body, userId, logger, event.requestContext?.requestId);
+        return createResponse(result.status, result.body);
+    }
+    // 普通建议继续使用 Gemini 原有配置与处理流程。
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+        logger.error('configuration_missing', { variable: 'GEMINI_API_KEY' });
+        return createResponse(500, { success: false, error: 'Server configuration error.' });
     }
     const userHash = fingerprintIdentifier(userId);
 

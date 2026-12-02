@@ -172,7 +172,7 @@ export const eventTypeEnum = Joi.string()
  * 事件状态枚举
  */
 export const eventStatusEnum = Joi.string()
-  .valid('pending', 'approved', 'rejected')
+  .valid('pending', 'approved', 'rejected', 'private')
   .description('事件状态');
 
 // ==================== Event Details Schemas ====================
@@ -481,6 +481,7 @@ const eventBaseSchema = Joi.object({
  * 私有事件 Schema（包含 attachments）
  */
 export const eventSchemaPrivate = eventBaseSchema.keys({
+  visibility: Joi.string().valid('private', 'public').optional(),
   details: Joi.alternatives().conditional('type', [
     { is: 'self_test', then: selfTestDetailsSchema },
     { is: 'hospital_test', then: hospitalTestDetailsSchema },

@@ -21,6 +21,17 @@ function setup(implementation, extra = {}) {
 }
 
 describe('公共事件读取', () => {
+  it('即使私有记录的审核状态为 approved，三个公开接口都不会返回它', async () => {
+    const item = { ...records[0], visibility: 'private' };
+    const { handler, send } = setup(command => command.input.TableName ? { Items: [item] }
+      : { Responses: { VoiceFemEvents: [item] } });
+    for (const resource of ['/all-events', '/public/dashboard', '/public/users/{userId}/events']) {
+      const result = await handler({ ...request, resource, pathParameters: { userId: item.userId },
+        queryStringParameters: { ids: JSON.stringify([item.eventId]) } });
+      expect(JSON.parse(result.body)).toEqual([]);
+    }
+    expect(send.mock.calls[0][0].input.FilterExpression).toContain('attribute_not_exists(#visibility)');
+  });
   it('没有公开事件时返回空数组，不读取用户表', async () => {
     const { handler, send } = setup(() => ({ Items: [] }));
     expect(JSON.parse((await handler(request)).body)).toEqual([]);

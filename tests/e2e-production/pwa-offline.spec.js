@@ -70,3 +70,24 @@ test('Hz 与音名转换在生产构建中保持可操作', async ({ page }) => 
   await noteInput.press('Enter');
   await expect(page.getByText('C4 = 261.63 Hz', { exact: false })).toBeVisible();
 });
+
+test('普通话示例首次使用后可以离线回听和查看点评', async ({ page, context }) => {
+  const examplePath = '/practice-lab/listening-demo.js';
+  await page.goto('/');
+  await waitForServiceWorkerControl(page);
+  const exampleCached = () => page.evaluate(async path => Boolean(await caches.match(path)), examplePath);
+  expect(await exampleCached()).toBe(false);
+  await page.goto('/practice-coach');
+  await expect.poll(exampleCached).toBe(true);
+  await context.setOffline(true);
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const lab = page.frameLocator('iframe[title="普通话练声室"]');
+    await lab.getByRole('button', { name: '点评这一遍', exact: true }).click();
+    await lab.getByRole('button', { name: '试听普通话示例', exact: true }).click();
+    await lab.getByRole('button', { name: '查看已保存的示例点评', exact: true }).click();
+    await expect(lab.getByTestId('feedback-observation')).toContainText('18');
+  } finally {
+    await context.setOffline(false);
+  }
+});

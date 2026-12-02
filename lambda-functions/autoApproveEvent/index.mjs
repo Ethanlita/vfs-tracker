@@ -190,6 +190,8 @@ export const handler = async (event, context = {}) => {
     }
 
     const newEvent = unmarshall(record.dynamodb.NewImage);
+    // Private assistant entries stay in the owner's timeline and skip third-party review.
+    if (newEvent.visibility !== undefined && newEvent.visibility !== 'public') continue;
     const identifiers = {
       userHash: fingerprintIdentifier(newEvent.userId),
       eventHash: fingerprintIdentifier(newEvent.eventId),

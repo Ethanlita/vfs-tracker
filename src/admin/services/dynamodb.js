@@ -101,6 +101,19 @@ export async function describeTable(client, tableName) {
  * @param {object} [options.expressionNames] - 表达式属性名
  * @returns {Promise<{items: Array, lastEvaluatedKey: object|null, scannedCount: number}>}
  */
+// Private assistant sessions are available only through the account-bound assistant endpoint.
+function reviewable(table, item) {
+  if (!item) return null;
+  if (table === TABLES.EVENTS && item.visibility !== undefined && item.visibility !== 'public') return null;
+  if (table !== TABLES.USERS) return item;
+  const result = { ...item };
+  delete result.assistantWorkspace;
+  delete result.assistantRevision;
+  return result;
+}
+
+const eventVisibility = '(attribute_not_exists(#visibility) OR #visibility = :public)';
+
 export async function scanTable(client, tableName, options = {}) {
   const { 
     limit = 50, 
@@ -121,10 +134,15 @@ export async function scanTable(client, tableName, options = {}) {
     ...(expressionNames && { ExpressionAttributeNames: expressionNames }),
   };
 
+  if (tableName === TABLES.EVENTS) {
+    params.FilterExpression = params.FilterExpression ? '(' + params.FilterExpression + ') AND ' + eventVisibility : eventVisibility;
+    params.ExpressionAttributeNames = { ...params.ExpressionAttributeNames, '#visibility': 'visibility' };
+    params.ExpressionAttributeValues = { ...params.ExpressionAttributeValues, ':public': 'public' };
+  }
   const result = await client.send(new ScanCommand(params));
 
   return {
-    items: result.Items || [],
+    items: (result.Items || []).map(item => reviewable(tableName, item)).filter(Boolean),
     lastEvaluatedKey: result.LastEvaluatedKey || null,
     scannedCount: result.ScannedCount || 0,
   };
@@ -176,8 +194,13 @@ export async function queryByUserId(client, tableName, userId, options = {}) {
     ...(lastEvaluatedKey && { ExclusiveStartKey: lastEvaluatedKey }),
   };
 
+  if (tableName === TABLES.EVENTS) {
+    params.FilterExpression = eventVisibility;
+    params.ExpressionAttributeNames = { '#visibility': 'visibility' };
+    params.ExpressionAttributeValues[':public'] = 'public';
+  }
   const result = await client.send(new QueryCommand(params));
-  return result.Items || [];
+  return (result.Items || []).map(item => reviewable(tableName, item)).filter(Boolean);
 }
 
 /**
@@ -193,7 +216,7 @@ export async function getUser(client, userId) {
   };
 
   const result = await client.send(new GetCommand(params));
-  return result.Item || null;
+  return reviewable(TABLES.USERS, result.Item);
 }
 
 /**
@@ -210,7 +233,7 @@ export async function getEvent(client, userId, eventId) {
   };
 
   const result = await client.send(new GetCommand(params));
-  return result.Item || null;
+  return reviewable(TABLES.EVENTS, result.Item);
 }
 
 /**
@@ -249,7 +272,7 @@ export async function updateUserAdminStatus(client, userId, isAdmin) {
   };
 
   const result = await client.send(new UpdateCommand(params));
-  return result.Attributes;
+  return reviewable(TABLES.USERS, result.Attributes);
 }
 
 /**
@@ -268,12 +291,13 @@ export async function updateEventStatus(client, userId, eventId, newStatus) {
   const params = {
     TableName: TABLES.EVENTS,
     Key: { userId, eventId },
+    ConditionExpression: 'attribute_exists(userId) AND ' + eventVisibility,
     UpdateExpression: 'SET #status = :status, updatedAt = :updatedAt',
     ExpressionAttributeNames: {
-      '#status': 'status',
+      '#status': 'status', '#visibility': 'visibility',
     },
     ExpressionAttributeValues: {
-      ':status': newStatus,
+      ':status': newStatus, ':public': 'public',
       ':updatedAt': new Date().toISOString(),
     },
     ReturnValues: 'ALL_NEW',
@@ -293,7 +317,8 @@ export async function updateEventStatus(client, userId, eventId, newStatus) {
 export async function deleteEvent(client, userId, eventId) {
   const params = {
     TableName: TABLES.EVENTS,
-    Key: { userId, eventId },
+    Key: { userId, eventId }, ConditionExpression: eventVisibility,
+    ExpressionAttributeNames: { '#visibility': 'visibility' }, ExpressionAttributeValues: { ':public': 'public' },
   };
 
   await client.send(new DeleteCommand(params));

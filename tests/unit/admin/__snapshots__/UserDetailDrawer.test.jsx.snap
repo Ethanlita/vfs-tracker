@@ -168,7 +168,7 @@ exports[`UserDetailDrawer 组件测试 > 应该渲染权限设置区域（视觉
               <div
                 class="text-sm text-gray-500"
               >
-                管理员不受 AI 请求频率限制
+                管理员可豁免常规 AI 建议的请求频率限制
               </div>
             </div>
             <button
@@ -188,6 +188,73 @@ exports[`UserDetailDrawer 组件测试 > 应该渲染权限设置区域（视觉
             </button>
           </div>
         </div>
+      </section>
+      <section
+        aria-label="练习教练账户额度"
+        class="space-y-2 rounded-lg bg-gray-800 p-4"
+      >
+        <div
+          class="flex flex-wrap items-center gap-2"
+        >
+          <h3
+            class="font-medium text-white"
+          >
+            练习教练每日额度
+          </h3>
+          <span
+            class="ml-2 inline-block whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 align-middle text-xs font-semibold leading-none text-amber-900"
+            lang="en"
+          >
+            Pre-Release
+          </span>
+        </div>
+        <p
+          class="text-sm text-gray-300"
+        >
+          当前继承全局额度
+        </p>
+        <form
+          class="space-y-2"
+        >
+          <label
+            class="block text-sm text-gray-300"
+            for="practice-daily-points-user-123"
+          >
+            账户额度（点/日）
+          </label>
+          <input
+            class="rounded bg-gray-900 px-3 py-2 text-white"
+            id="practice-daily-points-user-123"
+            max="1000"
+            min="0"
+            step="1"
+            type="number"
+            value=""
+          />
+          <p
+            class="text-sm text-gray-400"
+          >
+            可设 0 至 1000 点。设为 0 后，此账号不能发起新的云端练习教练请求。
+          </p>
+          <div
+            class="flex flex-wrap gap-3"
+          >
+            <button
+              class="rounded bg-purple-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+              disabled=""
+              type="submit"
+            >
+              保存账户额度
+            </button>
+            <button
+              class="rounded border border-gray-600 px-3 py-2 text-sm text-gray-200 disabled:opacity-50"
+              disabled=""
+              type="button"
+            >
+              恢复全局额度
+            </button>
+          </div>
+        </form>
       </section>
       <section>
         <h3

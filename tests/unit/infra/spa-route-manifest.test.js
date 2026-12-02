@@ -70,11 +70,16 @@ describe('SPA route manifests', () => {
       javascriptFiles('tests/e2e'),
       javascriptFiles('tests/e2e-production'),
     ])).flat();
+    const fixtureRoot = 'tests/browser/';
     const invalidReferences = [];
 
     for (const file of files) {
       const source = await readFile(file, 'utf8');
       for (const route of playwrightRoutes(source)) {
+        if (route.startsWith('/' + fixtureRoot) && /^\/tests\/browser\/[\w/-]+\.html$/.test(route)) {
+          await readFile(route.slice(1), 'utf8');
+          continue;
+        }
         if (!allowedRoutes.has(route) && route !== '/admin' && !route.startsWith('/admin/')) {
           invalidReferences.push(`${file}: ${route}`);
         }

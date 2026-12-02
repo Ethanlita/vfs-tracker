@@ -1,9 +1,10 @@
+import PreReleaseBadge from './PreReleaseBadge.jsx';
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { SIDEBAR_ROUTES } from '../routes/nav';
 import { generateAvatarFromName, getUserDisplayName } from '../utils/avatar.js';
 
-function NavItem({ to, label, onClick }) {
+function NavItem({ to, label, onClick, preRelease }) {
   if (!to) {
     return null;
   }
@@ -35,7 +36,7 @@ function NavItem({ to, label, onClick }) {
       }
       end
     >
-      {label}
+      {label}{preRelease && <PreReleaseBadge />}
     </NavLink>
   );
 }
@@ -241,7 +242,7 @@ const Sidebar = ({ open, onClose, user, avatarUrl, docLink, AuthComponent }) => 
           {!isOnline && <p className="px-3 text-sm text-gray-500">当前离线，仅显示离线可用入口。</p>}
           <div className="space-y-1">
             {navItems.map((item) => (
-              <NavItem key={item.to} to={item.to} label={`${item.label}${item.requiresAuth && !user ? '（需登录）' : ''}`} onClick={onClose} />
+              <NavItem key={item.to} to={item.to} preRelease={item.preRelease} label={`${item.label}${item.requiresAuth && !user ? '（需登录）' : ''}`} onClick={onClose} />
             ))}
           </div>
 

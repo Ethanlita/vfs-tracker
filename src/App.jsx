@@ -24,6 +24,8 @@ const ProfileSetupWizard = lazy(() => import('./components/ProfileSetupWizard'))
 const UserProfileManager = lazy(() => import('./components/UserProfileManager'));
 const VoiceTestWizard = lazy(() => import('./components/VoiceTestWizard'));
 const QuickF0Test = lazy(() => import('./components/QuickF0Test'));
+const VoiceAssistant = lazy(() => import('./components/VoiceAssistant.jsx'));
+const PracticeLab = lazy(() => import('./components/PracticeLab.jsx'));
 const ScalePractice = lazy(() => import('./components/ScalePractice'));
 const VFSEffectPreview = lazy(() => import('./components/VFSEffectPreview'));
 const NoteFrequencyTool = lazy(() => import('./components/NoteFrequencyTool.jsx'));
@@ -86,11 +88,13 @@ const AppContent = () => {
               <Route path="/note-frequency-tool" element={<NoteFrequencyTool />} />
               <Route path="/vfs-effect-preview" element={<VFSEffectPreview />} />
               <Route path="/quick-f0-test" element={<QuickF0Test />} />
+              <Route path="/practice-coach" element={<PracticeLab />} />
               <Route path="/scale-practice" element={<ScalePractice />} />
               <Route path="/login" element={<LoginPage />} />
             </Route>
 
             <Route element={<RouteAccessGuard requiresAuth />}>
+              <Route path="/voice-assistant" element={<VoiceAssistant />} />
               <Route path="/mypage" element={<MyPage />} />
               <Route path="/add-event" element={<AddEvent />} />
               <Route path="/event-manager" element={<EventManagerPage />} />

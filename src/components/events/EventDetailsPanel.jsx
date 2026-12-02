@@ -18,6 +18,7 @@ import { formatDateTime } from './utils/formatters';
  */
 const StatusBadge = ({ status }) => {
   const statusConfig = {
+    private: { bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-700 dark:text-slate-300', icon: '🔒' },
     pending: {
       bg: 'bg-yellow-100 dark:bg-yellow-900/30',
       text: 'text-yellow-700 dark:text-yellow-300',

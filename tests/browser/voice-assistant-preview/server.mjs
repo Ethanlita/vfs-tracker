@@ -1,0 +1,167 @@
+/** 仅供显式本机预览配置加载。计划、事件、授权与录音均走正式服务，存储限制在当前进程。 */
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const mount = '/__voice_assistant_preview';
+const cookieName = 'vfs_assistant_local_fixture';
+const days = [1, 2, 3, 4, 5, 6, 7];
+const loadService = name => import(pathToFileURL(resolve('lambda-functions/gemini-proxy', name + '.mjs')).href);
+
+function localDatabase() {
+  const accounts = new Map(), events = new Map(), objects = new Map();
+  let version = 0;
+  const store = {
+    async readState(owner) {
+      return structuredClone(accounts.get(owner) || { revision: 0, plans: [], session: null });
+    },
+    async saveState(owner, revision, next) {
+      if ((accounts.get(owner)?.revision || 0) !== revision) return false;
+      accounts.set(owner, structuredClone(next));
+      return true;
+    },
+    async *eventPages(owner) {
+      yield [...events.values()].filter(row => row.userId === owner);
+    },
+    async readEvent(owner, id) { return events.get(owner + '/' + id) || null; },
+    async insertEvent(row) {
+      const key = row.userId + '/' + row.eventId;
+      const existing = events.get(key);
+      if (existing) return existing;
+      events.set(key, structuredClone(row));
+      return null;
+    },
+  };
+  const storage = {
+    async read(key) { return objects.get(key) || null; },
+    async write(key, body, type, match) {
+      const current = objects.get(key);
+      if (match ? current?.etag !== match : Boolean(current)) {
+        throw Object.assign(new Error('revision_conflict'), { name: 'PreconditionFailed' });
+      }
+      objects.set(key, { body: Buffer.from(body), type, etag: String(++version) });
+    },
+    async remove(key) { objects.delete(key); },
+    async list(prefix, cursor, limit) {
+      const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort();
+      const idx = cursor ? keys.findIndex(k => k > cursor) : 0;
+      const page = idx < 0 ? [] : keys.slice(idx, idx + limit);
+      return { keys: page, nextCursor: page.length && idx + limit < keys.length ? page.at(-1) : undefined };
+    },
+  };
+  return { store, storage };
+}
+
+const quota = { limit: 24, remaining: 24 };
+const catalog = { defaultModelId: 'fixture', models: [
+  { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
+], quota };
+
+async function initialize() {
+  const db = localDatabase();
+  const [{ runAssistantStore }, { runAssistantFeedback }, { runReminderSettings }, { messageFor }] = await Promise.all([
+    loadService('assistantStore'), loadService('assistantFeedback'),
+    import(pathToFileURL(resolve('lambda-functions/practice-reminders/settings.mjs')).href),
+    import(pathToFileURL(resolve('lambda-functions/practice-reminders/delivery.mjs')).href),
+  ]);
+  const reminders = new Map();
+  const reminderStore = {
+    async read(owner) { return structuredClone(reminders.get(owner) || null); },
+    async save(owner, previous, next) {
+      if ((reminders.get(owner)?.revision || 0) !== (previous?.revision || 0)) return false;
+      reminders.set(owner, structuredClone(next));
+      return true;
+    },
+  };
+  function dispatch(owner, op, input = {}) {
+    if (op === 'reminder.preferences') {
+      const claims = { sub: owner, 'cognito:username': owner, email: owner + '@example.invalid', email_verified: 'true' };
+      return runReminderSettings(claims, input, { store: reminderStore, available: true, now: Date.now });
+    }
+    return op.startsWith('feedback.')
+      ? runAssistantFeedback(owner, op, input, { storage: db.storage })
+      : runAssistantStore(owner, op, input, { store: db.store });
+  }
+  await dispatch('a', 'plan.create', { expectedRevision: 0, plan: {
+    id: 'sample-daily', title: '每日两项短练', days, items: [
+      { id: 'sample-vowel', exerciseId: 'resonance', title: '轻哼与元音共鸣' },
+      { id: 'sample-onset', exerciseId: 'closure', title: '轻松起音' },
+    ],
+  } });
+  const mail = messageFor({ ownerId: 'sample', unsubscribeToken: 'A'.repeat(43) }, 'reader@example.invalid', {
+    PRACTICE_REMINDERS_FROM: 'sender@example.invalid',
+    PRACTICE_REMINDERS_APP_URL: 'https://example.invalid/mypage?tab=practice#practice-reminder',
+    PRACTICE_REMINDERS_UNSUBSCRIBE_URL: 'https://example.invalid/practice-reminders/unsubscribe',
+  }).Content.Simple;
+  return { id: randomUUID(), dispatch, sampleMail: { subject: mail.Subject.Data, body: mail.Body.Text.Data } };
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let len = 0;
+  for await (const chunk of req) {
+    len += chunk.length;
+    if (len > 1024 * 1024) throw Object.assign(new Error('本次传输超出预览限制'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
+  catch { throw Object.assign(new Error('无效的预览输入'), { status: 400 }); }
+}
+
+function send(res, status, data) {
+  res.statusCode = status;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
+}
+
+/** 专用本地入口中使用，正式 Vite 和生产应用均不注册该路由。 */
+export function voiceAssistantPreview() {
+  const fixtures = new Map();
+  return { name: 'voice-assistant-local-preview', apply: 'serve', configureServer(server) {
+    server.middlewares.use(mount, async (req, res) => {
+      // 既要求回环地址，也要求浏览器的 Origin 精确指向本机预览。
+      const host = req.headers.host;
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      const validHost = /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(host || '');
+      if (!local || !validHost || req.method !== 'POST' || req.headers.origin !== 'http://' + host) {
+        send(res, 403, { error: '此接口仅用于本机浏览器预览' }); return;
+      }
+      try {
+        const key = (req.headers.cookie || '').split(';').map(x => x.trim())
+          .find(x => x.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+        let fixture = key ? fixtures.get(key) : null;
+        if (req.url === '/open') {
+          if (!fixture) {
+            fixture = await initialize();
+            const token = randomUUID();
+            fixtures.set(token, fixture);
+            res.setHeader('Set-Cookie', cookieName + '=' + token + '; HttpOnly; SameSite=Strict; Path=' + mount);
+          }
+          send(res, 200, { id: fixture.id, sampleMail: fixture.sampleMail }); return;
+        }
+        if (!fixture) { send(res, 401, { error: '本机预览已结束，请刷新' }); return; }
+        if (req.url !== '/call') { send(res, 404, { error: '未知入口' }); return; }
+        const { profile, op, input } = await readBody(req);
+        if (!['a','b'].includes(profile) || typeof op !== 'string' || typeof input !== 'object' || !input) {
+          send(res, 400, { error: '无效的示例账户或操作' }); return;
+        }
+        if (op === 'catalog') { send(res, 200, catalog); return; }
+        if (op === 'chat') {
+          const [state, history] = await Promise.all([
+            fixture.dispatch(profile,'state.get'), fixture.dispatch(profile,'events.query', { limit: 5 }),
+          ]);
+          const answer = input.observations
+            ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
+            : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
+          send(res, 200, { success: true, reply: answer, model: '本机示范回复', quota, citations: [],
+            actions: [{ type: 'skill', skill: 'today_practice', label: '继续示例计划' }],
+            toolActivity: ['state.get', 'events.query'], trace: { fixture: true, state, history } }); return;
+        }
+        send(res, 200, await fixture.dispatch(profile, op, input));
+      } catch (error) {
+        send(res, error.status || error.statusCode || 500, { error: error.code || error.message || '预览操作失败' });
+      }
+    });
+  } };
+}

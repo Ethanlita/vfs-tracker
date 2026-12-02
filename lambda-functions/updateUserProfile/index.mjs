@@ -189,6 +189,11 @@ export const handler = async (event, context = {}) => {
       }
     };
 
+    delete responseProfile.assistantWorkspace;
+    delete responseProfile.assistantRevision;
+    delete responseProfile.practiceCoachPoints;
+    delete responseProfile.practiceCoachPointsRevision;
+
     logger.info('profile_update_completed', {
       userHash: fingerprintIdentifier(authenticatedUser.userId),
       fieldCount: Object.keys(requestBody.profilePatch ?? requestBody.profile).length,

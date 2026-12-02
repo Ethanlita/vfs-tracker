@@ -41,6 +41,9 @@ describe('功能导航',()=>{
   expect(trigger.closest('nav')).not.toHaveClass('container','mx-auto');
   fireEvent.click(trigger);
   expect(screen.getByRole('dialog',{name:'全部功能'})).toBeInTheDocument();
+  expect(screen.getByRole('link',{name:/交互式练声助手.*Pre-Release/})).toHaveAttribute('href','/voice-assistant');
+  expect(screen.getByRole('link',{name:/普通话练声室.*Pre-Release/})).toHaveAttribute('href','/practice-coach');
+  expect(screen.getByRole('link',{name:/音阶练习/})).not.toHaveTextContent('Pre-Release');
   expect(screen.getByRole('button',{name:'关闭菜单'})).toHaveFocus();
   expect(trigger).toHaveAttribute('aria-expanded','true');
   fireEvent.click(screen.getByRole('button',{name:'关闭菜单'}));

@@ -77,6 +77,9 @@ jobs:
       - name: Run current-route browser tests
         run: npx playwright test --project=chromium --workers=1 --reporter=list
 
+      - name: Exercise the private assistant workspace with two synthetic accounts
+        run: npm run test:assistant:preview
+
       - name: Run production PWA offline tests
         run: npm run test:e2e:pwa
 
@@ -119,6 +122,9 @@ jobs:
           tests/unit/storage-cleanup-infra.test.js
           tests/integration/api
 
+      - name: Check the versioned public knowledge snapshot
+        run: node scripts/index-assistant-knowledge.mjs --check
+
       - name: Validate production SAM template
         working-directory: ./infra
         run: sam validate --template template-production.yaml
@@ -126,6 +132,10 @@ jobs:
       - name: Build production SAM application
         working-directory: ./infra
         run: sam build --template template-production.yaml
+
+      - name: Verify packaged SES v2 mail without sending or using AWS credentials
+        run: node scripts/verify-practice-reminder-ses.mjs
+
 
   python-image:
     needs: changes

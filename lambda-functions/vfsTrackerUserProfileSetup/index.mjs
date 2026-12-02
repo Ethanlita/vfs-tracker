@@ -160,23 +160,29 @@ export async function handler(event, context = {}) {
         }));
         statusCode = 201;
       } else if (!existing.Item.profile) {
-        // 损坏的旧记录没有 profile map；保留所有顶层字段并受 updatedAt 条件保护。
+        // 只修复资料字段，避免把并发更新的账户额度从旧快照写回。
         const condition = versionCondition(baseVersion);
-        responseUser = {
-          ...existing.Item,
-          email: existing.Item.email || authenticatedUser.email,
-          profile: isSkip
-            ? { nickname: authenticatedUser.nickname, setupSkipped: true }
-            : { nickname: authenticatedUser.nickname, ...profile, setupSkipped: false },
-          updatedAt: now,
-        };
-        await dynamodb.send(new PutCommand({
+        const restoreEmail = !existing.Item.email && Boolean(authenticatedUser.email);
+        const repairedProfile = isSkip
+          ? { nickname: authenticatedUser.nickname, setupSkipped: true }
+          : { nickname: authenticatedUser.nickname, ...profile, setupSkipped: false };
+        const updated = await dynamodb.send(new UpdateCommand({
           TableName: USERS_TABLE,
-          Item: responseUser,
+          Key: { userId: authenticatedUser.userId },
           ConditionExpression: condition.expression,
-          ExpressionAttributeNames: { '#userId': 'userId', '#updatedAt': 'updatedAt' },
-          ExpressionAttributeValues: condition.values,
+          UpdateExpression: 'SET #profile = :profile, #updatedAt = :now' +
+            (restoreEmail ? ', #email = :email' : ''),
+          ExpressionAttributeNames: {
+            '#userId': 'userId', '#updatedAt': 'updatedAt', '#profile': 'profile',
+            ...(restoreEmail && { '#email': 'email' }),
+          },
+          ExpressionAttributeValues: {
+            ...condition.values, ':profile': repairedProfile, ':now': now,
+            ...(restoreEmail && { ':email': authenticatedUser.email }),
+          },
+          ReturnValues: 'ALL_NEW',
         }));
+        responseUser = updated.Attributes;
         statusCode = 200;
       } else {
         const condition = versionCondition(baseVersion);
@@ -215,9 +221,14 @@ export async function handler(event, context = {}) {
       isNewUser: !existing.Item,
       setupSkipped: isSkip,
     });
+    const publicUser = { ...responseUser };
+    delete publicUser.assistantWorkspace;
+    delete publicUser.assistantRevision;
+    delete publicUser.practiceCoachPoints;
+    delete publicUser.practiceCoachPointsRevision;
     return createResponse(statusCode, {
       message: 'User profile setup completed successfully',
-      user: responseUser,
+      user: publicUser,
       isNewUser: !existing.Item,
     });
   } catch (error) {
