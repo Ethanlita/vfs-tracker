@@ -15,7 +15,7 @@ async function local(path, body = {}) {
   return result;
 }
 
-export function Preview({ fixtureId }) {
+export function Preview({ fixtureId, sampleMail }) {
   const key = 'vfs-demo-account:' + fixtureId;
   const [profile, setProfile] = useState(() => sessionStorage.getItem(key) === 'b' ? 'b' : 'a');
   const [fixtureAudio, setFixtureAudio] = useState('');
@@ -54,7 +54,12 @@ export function Preview({ fixtureId }) {
         <button className="rounded-lg border bg-white px-3 py-1" aria-pressed={section === 'assistant'} onClick={() => showSection('assistant')}>本机练声助手</button>
         <button className="rounded-lg border bg-white px-3 py-1" aria-pressed={section === 'profile'} onClick={() => showSection('profile')}>本机个人中心</button>
       </nav>
-      {section === 'profile' && <p className="text-sm">此处只模拟提醒设置和下次发送时间。示例邮箱不会收到邮件。</p>}
+      {section === 'profile' && <details className="text-sm">
+        <summary className="cursor-pointer">预览提醒邮件</summary>
+        <p className="my-2">示例地址用于本机预览，保存提醒设置不会发送邮件。</p>
+        <strong>{sampleMail.subject}</strong>
+        <p className="mt-2 whitespace-pre-wrap break-words">{sampleMail.body}</p>
+      </details>}
       <p className="flex flex-wrap gap-4">
         {fixtureAudio && <a className="text-violet-700 underline" href={fixtureAudio} download="ten-test-tones.wav">下载十段测试音，检查分字边界</a>}
         {window.VFSListeningDemo?.takes?.B?.src && <a className="text-violet-700 underline"
@@ -69,5 +74,5 @@ export function Preview({ fixtureId }) {
   </BrowserRouter>;
 }
 const root = createRoot(document.getElementById('root'));
-local('open').then(({ id }) => root.render(<Preview fixtureId={id}/>)).catch(() =>
+local('open').then(({ id, sampleMail }) => root.render(<Preview fixtureId={id} sampleMail={sampleMail}/>)).catch(() =>
   root.render(<p role="alert">本机试玩服务尚未启动。请在项目根目录运行 npm run assistant:preview。</p>));

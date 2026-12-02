@@ -97,4 +97,18 @@ describe('个人中心每日练习提醒', () => {
     expect(screen.getByText(/b\*\*\*@mail.test/)).toBeInTheDocument();
     expect(screen.queryByText(/l\*\*\*@example.com/)).not.toBeInTheDocument();
   });
+
+  it('服务端发现邮箱验证已失效时，读回状态后才能重新开启', async () => {
+    const request = vi.fn().mockResolvedValueOnce(empty)
+      .mockRejectedValueOnce(Object.assign(new Error('not verified'), { statusCode: 409, responseBody: { error: 'verified_email_required' } }))
+      .mockResolvedValueOnce({ ...empty, verified: false, maskedEmail: null });
+    render(<PracticeReminderSettings ownerId="a" request={request} />);
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '保存提醒设置' }));
+    await screen.findByText(/邮箱验证状态已变化/);
+    expect(screen.getByRole('button', { name: '保存提醒设置' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取提醒设置' }));
+    await screen.findByText(/请先验证账户邮箱/);
+    expect(screen.getByRole('checkbox')).toBeDisabled();
+  });
 });

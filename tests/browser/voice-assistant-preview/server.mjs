@@ -59,9 +59,10 @@ const catalog = { defaultModelId: 'fixture', models: [
 
 async function initialize() {
   const db = localDatabase();
-  const [{ runAssistantStore }, { runAssistantFeedback }, { runReminderSettings }] = await Promise.all([
+  const [{ runAssistantStore }, { runAssistantFeedback }, { runReminderSettings }, { messageFor }] = await Promise.all([
     loadService('assistantStore'), loadService('assistantFeedback'),
     import(pathToFileURL(resolve('lambda-functions/practice-reminders/settings.mjs')).href),
+    import(pathToFileURL(resolve('lambda-functions/practice-reminders/delivery.mjs')).href),
   ]);
   const reminders = new Map();
   const reminderStore = {
@@ -87,7 +88,12 @@ async function initialize() {
       { id: 'sample-onset', exerciseId: 'closure', title: '轻松起音' },
     ],
   } });
-  return { id: randomUUID(), dispatch };
+  const mail = messageFor({ ownerId: 'sample', unsubscribeToken: 'A'.repeat(43) }, 'reader@example.invalid', {
+    PRACTICE_REMINDERS_FROM: 'sender@example.invalid',
+    PRACTICE_REMINDERS_APP_URL: 'https://example.invalid/mypage?tab=practice#practice-reminder',
+    PRACTICE_REMINDERS_UNSUBSCRIBE_URL: 'https://example.invalid/practice-reminders/unsubscribe',
+  }).Content.Simple;
+  return { id: randomUUID(), dispatch, sampleMail: { subject: mail.Subject.Data, body: mail.Body.Text.Data } };
 }
 
 async function readBody(req) {
@@ -132,7 +138,7 @@ export function voiceAssistantPreview() {
             fixtures.set(token, fixture);
             res.setHeader('Set-Cookie', cookieName + '=' + token + '; HttpOnly; SameSite=Strict; Path=' + mount);
           }
-          send(res, 200, { id: fixture.id }); return;
+          send(res, 200, { id: fixture.id, sampleMail: fixture.sampleMail }); return;
         }
         if (!fixture) { send(res, 401, { error: '本机预览已结束，请刷新' }); return; }
         if (req.url !== '/call') { send(res, 404, { error: '未知入口' }); return; }

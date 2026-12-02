@@ -88,6 +88,9 @@ test('个人中心与助手共用练习计划，提醒按示例账户隔离并�
     if (request.method() === 'POST' && new URL(request.url()).origin !== 'http://127.0.0.1:4175') outside.push(request.url());
   });
   await page.goto(preview + '?view=profile');
+  await page.getByText('预览提醒邮件', { exact: true }).click();
+  await expect(page.getByText('你的每日练习提醒', { exact: true })).toBeVisible();
+  await expect(page.getByText(/https:\/\/example\.invalid\/mypage/)).toBeVisible();
   const plans = page.getByRole('region', { name: '练习计划', exact: true });
   await plans.getByRole('button', { name: /编辑.*每日两项短练/ }).click();
   await plans.getByLabel('计划名称').fill('我的午间复习');
