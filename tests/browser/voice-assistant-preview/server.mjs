@@ -101,11 +101,16 @@ async function readBody(req) {
   let len = 0;
   for await (const chunk of req) {
     len += chunk.length;
-    if (len > 1024 * 1024) throw Object.assign(new Error('本次传输超出预览限制'), { status: 413 });
+    if (len > 4.5 * 1024 * 1024) throw Object.assign(new Error('本次传输超出预览限制'), { status: 413 });
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
   catch { throw Object.assign(new Error('无效的预览输入'), { status: 400 }); }
+  if (len > 1024 * 1024 && body?.op !== 'feedback.begin') {
+    throw Object.assign(new Error('本次传输超出预览限制'), { status: 413 });
+  }
+  return body;
 }
 
 function send(res, status, data) {

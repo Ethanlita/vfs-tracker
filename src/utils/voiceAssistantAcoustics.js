@@ -11,6 +11,7 @@ function reading(id, text, pinyin) {
 export const VOICE_MATERIALS = [
   reading('wuxi', '他去无锡市，我到黑龙江', ['tā', 'qù', 'wú', 'xī', 'shì', 'wǒ', 'dào', 'hēi', 'lóng', 'jiāng']),
   reading('map', '我把地图递给你', ['wǒ', 'bǎ', 'dì', 'tú', 'dì', 'gěi', 'nǐ']),
+  reading('cat', '猫咪', ['māo', 'mī']),
   reading('address', '把地址发给我吧', ['bǎ', 'dì', 'zhǐ', 'fā', 'gěi', 'wǒ', 'ba']),
   ...[['a', '啊', 'a'], ['i', '衣', 'i'], ['u', '乌', 'u']].map(([id, char, pinyin]) =>
     ({ id, text: char, kind: 'vowel', syllables: [{ char, pinyin }] })),

@@ -11,14 +11,15 @@ export async function generateOpenAICoach({ apiKey, model, prompt, fetchImpl = g
     const fields = feedback ? ['observation', 'tryNext', 'check'] : ['action', 'cardId'];
     let reply;
     try {
-        const deadline = AbortSignal.timeout(10000);
+        const deadline = AbortSignal.timeout(feedback ? 18000 : 10000);
         const response = await fetchImpl('https://api.openai.com/v1/responses', {
             method: 'POST',
             redirect: 'error',
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
             headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey.trim() },
             body: JSON.stringify({
-                model, input: prompt, store: false, max_output_tokens: feedback ? 1024 : 512, reasoning: { effort: 'low' },
+                model, input: prompt, store: false, max_output_tokens: feedback ? 3072 : 1024,
+                reasoning: { effort: feedback ? 'medium' : 'low' },
                 text: { format: { type: 'json_schema', name: feedback ? 'practice_feedback' : 'practice_choice', strict: true, schema: {
                     type: 'object', additionalProperties: false, required: fields,
                     properties: Object.fromEntries(fields.map(field => [field, { type: 'string' }])),

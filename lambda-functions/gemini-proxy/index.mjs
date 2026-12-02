@@ -9,6 +9,7 @@
  */
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { adminFeedback } from './adminFeedback.mjs';
 import { dispatchVoiceAssistant } from './voiceAssistantService.mjs';
 import { practiceCoachResponse } from './practiceCoachService.mjs';
 import { practiceCoachCatalogResponse } from './practiceCoachCatalogService.mjs';
@@ -161,6 +162,13 @@ export const handler = async (event, context = {}) => {
         return createResponse(400, { success: false, error: 'Invalid JSON in request body.' });
     }
 
+    if (event.resource === '/admin/assistant-feedback') {
+        try { return createResponse(200, await adminFeedback(event, body)); }
+        catch (error) {
+            const status = [400,403,409,410].includes(error.status) ? error.status : 500;
+            return createResponse(status, { error: status === 500 ? 'feedback_unavailable' : error.message });
+        }
+    }
     const isPractice = body?.mode === 'practice_coach' || body?.mode === 'practice_coach_catalog' || body?.mode === 'practice_feedback';
     const isAssistant = body?.mode === 'voice_assistant' || body?.mode === 'assistant_action';
     if (body?.mode !== undefined && !isPractice && !isAssistant) {

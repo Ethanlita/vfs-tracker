@@ -6,7 +6,7 @@ const categories = {
   goalFit: ['closer', 'same', 'farther', 'unsure'], intent: ['continue', 'switch', 'repeat', 'advance', 'pause'],
 };
 const providers = ['anthropic', 'gemini', 'openai'];
-const modelKey = value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value);
+const modelKey = value => typeof value === 'string' && /^[a-z0-9][a-z0-9.-]{0,79}$/.test(value);
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const actions = ['choose', 'switch', 'redo', 'advance', 'transfer', 'pause'];
 

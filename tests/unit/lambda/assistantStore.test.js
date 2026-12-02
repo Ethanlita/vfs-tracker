@@ -99,6 +99,109 @@ describe('private assistant workspace', () => {
         expect(JSON.stringify(first)).not.toContain('SECRET');
     });
 
+
+    it('summarizes all matching pages and keeps pitch comparisons within task, material and algorithm', async () => {
+        const baseline = {exerciseId:'pitch',materialId:'sentence-a',algorithmVersion:'v1'};
+        const add = (eventId, date, type, details, userId = 'alice') => {
+            store.events.set(userId + '/' + eventId,{userId,eventId,date,type,details});
+        };
+        const pitch = (hz, extra = {}) => ({...baseline,metrics:{f0MedianHz:hz},...extra});
+        add('first','2026-11-29T16:30:00Z','self-practice',pitch(150));
+        for (let i = 0; i < 100; i++) add('middle-' + i,'2026-12-01','self_practice',pitch(200));
+        add('last','2026-12-02','self_practice',pitch(250));
+        add('material','2026-12-01','self_practice',pitch(250,{materialId:'sentence-b'}));
+        add('algorithm','2026-12-01','self_practice',pitch(270,{algorithmVersion:'v2'}));
+        add('exercise','2026-12-01','self_practice',pitch(210,{exerciseId:'resonance'}));
+        add('test','2026-12-01','self_test',pitch(220));
+        add('unknown-version','2026-12-01','self_practice',{materialId:'sentence-a',metrics:{f0MedianHz:230}});
+        add('unknown-material','2026-12-01','self_practice',{algorithmVersion:'v1',metrics:{f0MedianHz:210}});
+        add('mean-only','2026-12-01','self_practice',{...baseline,metrics:{f0MeanHz:999},notes:'PRIVATE NOTE'});
+        add('future','2026-12-03','self_practice',pitch(450));
+        add('previous','2026-11-29','self_practice',pitch(450));
+        add('other-owner','2026-12-01','self_practice',pitch(450),'bob');
+
+        // Also exercise the store boundary when a backing page contains another owner.
+        const rows = [...store.events.values()].reverse();
+        store.eventPages = async function* () {
+            for (let i = 0; i < rows.length; i += 25) yield rows.slice(i,i + 25);
+        };
+        const input = {from:'2026-11-30',timeZone:'Asia/Tokyo'};
+        const summary = await call('events.summary',input);
+        expect(summary).toMatchObject({
+            from:'2026-11-30',through:'2026-12-02',total:109,activeDays:3,groupCount:5,
+            counts:{self_practice:108,self_test:1},missingMedianF0:1,missingMeasurementMetadata:2,
+        });
+        expect(summary.pitchGroups).toEqual(expect.arrayContaining([
+            expect.objectContaining({...baseline,type:'self_practice',count:102,meanOfEventMediansHz:200,
+                first:{eventId:'first',date:'2026-11-30',hz:150},last:{eventId:'last',date:'2026-12-02',hz:250}}),
+            expect.objectContaining({...baseline,materialId:'sentence-b',type:'self_practice',count:1}),
+            expect.objectContaining({...baseline,algorithmVersion:'v2',type:'self_practice',count:1}),
+            expect.objectContaining({...baseline,exerciseId:'resonance',type:'self_practice',count:1}),
+            expect.objectContaining({...baseline,type:'self_test',count:1}),
+        ]));
+        expect(JSON.stringify(summary)).not.toContain('PRIVATE NOTE');
+        expect(await call('events.summary',{...input,to:'2026-12-01',types:['self_test']})).toMatchObject({
+            through:'2026-12-01',total:1,activeDays:1,groupCount:1,pitchGroups:[{type:'self_test',count:1}],
+        });
+    });
+
+    it('groups explicit medians from real online reports and leaves quick-test means in event detail', async () => {
+        const save = (eventId, details, type = 'self_test') => store.events.set('alice/' + eventId,
+            {userId:'alice',eventId,date:'2026-12-01',type,details});
+        const userReport = (freeMedian, ahMedian) => ({
+            appUsed:'VFS Tracker Online Analysis', fundamentalFrequency:231,
+            f0Measurement:{task:'spontaneous',material:'free-speech',algorithmVersion:'praat-v2.1-filtered-ac',statistic:'mean'},
+            full_metrics:{measurement_version:'2.1',
+                spontaneous:{f0_mean:231, f0_stats:{median:freeMedian},voiced_frame_count:120},
+                sustained:{f0_mean:207,f0_stats:{median:ahMedian},source_file:'take-2.wav'},
+                reading:{f0_mean:260,f0_stats:{median:252}}},
+        });
+        save('report-1',userReport(220,200));
+        save('report-2',userReport(240,210));
+        save('quick',{appUsed:'VFS Tracker Fast F0 Analysis Tool', fundamentalFrequency:233,
+            f0Measurement:{task:'quick',material:'unspecified',algorithmVersion:'pitchy-4.1.0-v2',statistic:'mean',reliable:true}});
+        save('old',{appUsed:'VFS Tracker Online Analysis',fundamentalFrequency:197,full_metrics:{
+            sustained:{f0_mean:199},spontaneous:{f0_mean:197,f0_stats:{median:188}}}});
+        const assistant={materialId:'a',algorithmVersion:'mandarin-local-1.0.1'};
+        save('assistant',{...assistant,metrics:{f0MedianHz:190},rounds:[
+            {...assistant,usable:true,metrics:{f0MedianHz:170}},
+            {...assistant,usable:true,metrics:{f0MedianHz:190}},
+            {materialId:'i',algorithmVersion:assistant.algorithmVersion,usable:true,metrics:{f0MedianHz:200}},
+            {materialId:'u',algorithmVersion:assistant.algorithmVersion,usable:false,metrics:{f0MedianHz:220}},
+        ]});
+        const result=await call('events.summary');
+        expect(result).toMatchObject({total:5,counts:{self_test:5},missingMedianF0:1,
+            missingMeasurementMetadata:3,groupCount:4});
+        expect(result.pitchGroups).toEqual(expect.arrayContaining([
+            expect.objectContaining({task:'spontaneous',materialId:'free-speech',algorithmVersion:'praat-v2.1-filtered-ac',
+                count:2,meanOfEventMediansHz:230}),
+            expect.objectContaining({task:'sustained',materialId:'a',count:2,meanOfEventMediansHz:205}),
+            expect.objectContaining({...assistant,count:1,meanOfEventMediansHz:190}),
+            expect.objectContaining({materialId:'i',algorithmVersion:assistant.algorithmVersion,count:1,meanOfEventMediansHz:200}),
+        ]));
+        const details=await call('events.query');
+        expect(details.events.find(e=>e.eventId==='quick').details).toMatchObject({
+            fundamentalFrequency:233,f0Measurement:{statistic:'mean'}});
+        expect(details.events.find(e=>e.eventId==='report-1').details.taskMeasures.reading).toMatchObject({
+            f0_mean:260,f0_stats:{median:252}});
+    });
+
+    it('reports the full group count when the returned comparison list is capped', async () => {
+        for (let i = 0; i < 15; i++) store.events.set('alice/' + i,{
+            userId:'alice',eventId:String(i),type:'self_test',date:'2026-12-01',
+            details:{materialId:'sentence-' + i,algorithmVersion:'v1',metrics:{f0MedianHz:150 + i}},
+        });
+        const summary = await call('events.summary');
+        expect(summary).toMatchObject({from:null,through:'2026-12-01',total:15,groupCount:15,activeDays:1});
+        expect(summary.pitchGroups).toHaveLength(12);
+        expect(summary.pitchGroups.every(row => row.exerciseId === null && row.count === 1)).toBe(true);
+        expect(await call('events.summary',{},'bob')).toMatchObject({
+            total:0,activeDays:0,groupCount:0,missingMedianF0:0,missingMeasurementMetadata:0,pitchGroups:[],
+        });
+        await expect(call('events.summary',{userId:'bob'})).rejects.toMatchObject({status:400});
+        await expect(call('events.summary',{from:'2026-12-01',to:'2026-11-01'})).rejects.toMatchObject({status:400});
+    });
+
     it('rejects a stale edit in a concurrent state update', async () => {
         const writes = await Promise.allSettled([call('plan.create',{expectedRevision:0,plan}),
             call('plan.create',{expectedRevision:0,plan:{...plan,id:'second'}})]);

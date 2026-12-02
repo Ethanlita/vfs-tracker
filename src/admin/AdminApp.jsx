@@ -7,6 +7,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { AWSClientProvider, useAWSClients } from './contexts/AWSClientContext';
 import AdminLogin from './components/AdminLogin';
 import AdminLayout from './components/AdminLayout';
+import AssistantFeedbackPage from './components/AssistantFeedbackPage';
 import AdminDashboard from './components/AdminDashboard';
 import UserListPage from './components/UserListPage';
 import EventListPage from './components/EventListPage';
@@ -76,6 +77,7 @@ function AdminRoutes() {
                 
                 {/* 事件管理 */}
                 <Route path="events" element={<EventListPage />} />
+                <Route path="assistant-feedback" element={<AssistantFeedbackPage />} />
                 
                 {/* 嗓音测试管理 */}
                 <Route path="tests" element={<TestListPage />} />

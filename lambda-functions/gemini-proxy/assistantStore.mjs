@@ -220,8 +220,56 @@ function historyDay(value, formatter) {
     const parts = Object.fromEntries(formatter.formatToParts(timestamp).map(x => [x.type,x.value]));
     return [parts.year, parts.month, parts.day].join('-');
 }
+// History counts events. Each event contributes at most one explicit median per comparable group.
+function pitchMeasurements(details, type) {
+    const known = value => typeof value === 'string' && value.trim().length <= 120 &&
+        !['','unknown','unspecified','未指定','未知'].includes(value.trim().toLowerCase());
+    const points = new Map();
+    let hasMedian = false, lacksMetadata = false;
+    const add = (hz, task, materialId, algorithmVersion, exerciseId = null) => {
+        if (!Number.isFinite(hz) || hz <= 0 || hz > 5000) return;
+        hasMedian = true;
+        if (![task, materialId, algorithmVersion].every(known)) {
+            lacksMetadata = true;
+            return;
+        }
+        const key = JSON.stringify([type,task,exerciseId,materialId,algorithmVersion]);
+        points.set(key,{task,materialId,algorithmVersion,exerciseId,hz});
+    };
+
+    const full = details.full_metrics;
+    if (isObject(full)) {
+        // 2.1 is the first online report with a documented, common filtered-AC trajectory.
+        // Its MPT procedure specifies /a/. Reading can use different passages; the old event
+        // writer does not save the selected passage ID. Raw filenames do not identify materials.
+        const native = type === 'self_test' && details.appUsed === 'VFS Tracker Online Analysis';
+        const version = native && full.measurement_version === '2.1' ? 'praat-v2.1-filtered-ac' : null;
+        const meta = details.f0Measurement || {};
+        for (const task of ['reading','spontaneous','sustained']) {
+            const data = full[task];
+            if (!isObject(data) || data.error || data.voiced_frame_count === 0) continue;
+            let material;
+            if (task === 'reading') material = data.passageId ?? (meta.task === 'reading' ? meta.material : null);
+            if (task === 'spontaneous') material = meta.task === task ? meta.material : 'free-speech';
+            if (task === 'sustained') material = 'a';
+            add(data.f0_stats?.median,task,material,version);
+        }
+    } else {
+        const exerciseId = known(details.exerciseId) ? details.exerciseId : null;
+        const addAssistant = sample => add(sample.metrics?.f0MedianHz,exerciseId || type,
+            sample.materialId,sample.algorithmVersion,exerciseId);
+        // Rounds are append-ordered; take the last usable median per material, with the
+        // persisted event-level summary authoritative if it mirrors the last round.
+        if (Array.isArray(details.rounds)) {
+            for (const round of details.rounds) if (isObject(round) && round.usable === true) addAssistant(round);
+        }
+        addAssistant(details);
+    }
+    return {points,hasMedian,lacksMetadata};
+}
+
 const historyOrder = (a,b) => b.date.localeCompare(a.date) || b.eventId.localeCompare(a.eventId);
-async function queryHistory(store, owner, input, now) {
+async function queryHistory(store, owner, input, now, summarize = false) {
     shape(input, ['from','to','types','limit','sessionId','planId','cursor','timeZone']);
     for (const key of ['from','to']) if (present(input[key])) calendarDay(input[key]);
     if (input.from && input.to) requireValue(input.from <= input.to);
@@ -242,6 +290,8 @@ async function queryHistory(store, owner, input, now) {
     }
     const through = input.to || historyDay(now, formatter);
     const picked = [];
+    const counts = {}, activeDays = new Set(), pitch = new Map();
+    let ungroupedPitch = 0, missingPitch = 0;
     let total = 0;
     for await (const page of store.eventPages(owner)) {
         for (const row of page) {
@@ -252,6 +302,22 @@ async function queryHistory(store, owner, input, now) {
             const related = row.details?.assistantLink;
             if ((input.sessionId && related?.sessionId !== input.sessionId) || (input.planId && related?.planId !== input.planId)) continue;
             total++;
+            if (summarize) {
+                counts[type] = (counts[type] || 0) + 1;
+                activeDays.add(date);
+                const {points,hasMedian,lacksMetadata} = pitchMeasurements(row.details || {},type);
+                if (!hasMedian) missingPitch++;
+                if (lacksMetadata) ungroupedPitch++;
+                for (const [key,{hz,...dimensions}] of points) {
+                    const group = pitch.get(key) || {type,...dimensions,count:0,sum:0,first:null,last:null};
+                    const point = {date,eventId:row.eventId,hz};
+                    group.count++; group.sum += hz;
+                    if (!group.first || historyOrder(point,group.first)>0) group.first=point;
+                    if (!group.last || historyOrder(point,group.last)<0) group.last=point;
+                    pitch.set(key,group);
+                }
+                continue;
+            }
             if (cursor && historyOrder({date,eventId:row.eventId},cursor) <= 0) continue;
             const raw = isObject(row.details) ? row.details : {};
             const details = { ...eventDetails(raw,type,false), ...measurementContext(raw) };
@@ -266,6 +332,12 @@ async function queryHistory(store, owner, input, now) {
         }
         picked.sort(historyOrder);
         if (picked.length > limit + 1) picked.length = limit + 1;
+    }
+    if (summarize) {
+        const sorted = [...pitch.values()].sort((a,b)=>historyOrder(a.last,b.last));
+        return {from:input.from || null,through,total,counts,activeDays:activeDays.size,
+            missingMedianF0:missingPitch,missingMeasurementMetadata:ungroupedPitch,groupCount:sorted.length,
+            pitchGroups:sorted.slice(0,12).map(({sum,...g})=>({...g,meanOfEventMediansHz:Math.round(sum/g.count*10)/10}))};
     }
     const events = picked.slice(0,limit);
     const last = events.at(-1);
@@ -353,6 +425,7 @@ export async function runAssistantStore(owner, action, input = {}, options = {})
         return store.readState(owner);
     }
     const now = options.now || (() => new Date());
+    if (action === 'events.summary') return queryHistory(store,owner,input,now().toISOString(),true);
     if (action === 'events.query') return queryHistory(store,owner,input,now().toISOString());
     if (action === 'events.record') return recordEvent(store,owner,input,now().toISOString());
     return changeState(store,owner,action,input);

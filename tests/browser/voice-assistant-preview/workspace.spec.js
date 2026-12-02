@@ -14,9 +14,21 @@ async function fixtureCall(page, profile, op, input = {}) {
   }, { profile, op, input });
 }
 
+async function openSkill(page, name) {
+  await page.getByRole('region', { name:'练声助手对话' }).waitFor();
+  const skill = page.getByRole('button', { name, exact:true });
+  if (!(await skill.isVisible())) await page.getByRole('button', { name:'练习功能', exact:true }).click();
+  await skill.click();
+}
+
+async function sendText(page, content) {
+  await page.getByLabel('给练声助手发消息').fill(content);
+  await page.getByRole('button', { name:'发送', exact:true }).click();
+}
+
 test('完成第一项，刷新并切换示例账户以后从第二项继续', async ({ page }) => {
   await page.goto(preview);
-  await page.getByRole('button', { name: '开始或继续今天的练习', exact: true }).click();
+  await openSkill(page, '开始或继续今天的练习');
   await expect(page.getByRole('heading', { name: '轻哼与元音共鸣' })).toBeVisible();
   const work = page.getByRole('region', { name: '本轮声音任务' });
   await work.getByLabel('导入同一材料的录音').setInputFiles(wave(3));
@@ -26,13 +38,17 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await page.reload();
   await expect(plans.getByText('本组进度 1 / 2')).toBeVisible();
   await page.getByLabel('示例账户').selectOption('b');
-  await page.getByRole('button', { name: '管理练习计划' }).click();
+  await openSkill(page, '管理练习计划');
   await expect(plans.getByText(/还没有练习计划/)).toBeVisible();
   expect((await fixtureCall(page,'b','events.query')).data.events).toEqual([]);
   await page.getByLabel('示例账户').selectOption('a');
   await plans.getByRole('button', { name: '继续今天的练习', exact: true }).click();
   await expect(work.getByRole('heading', { name: '轻松起音' })).toBeVisible();
+  await expect(work.getByText(/第一遍：先留半秒安静/)).toBeVisible();
   await work.getByLabel('导入同一材料的录音').setInputFiles(wave(2));
+  await work.getByRole('button', { name:'继续下一步' }).click();
+  await expect(work.getByText(/第二遍：先留半秒安静/)).toBeVisible();
+  await work.getByLabel('导入同一材料的录音').setInputFiles(wave(3));
   await work.getByRole('button', { name: '完成并保存本次事件' }).click();
   await expect(plans.getByText('本组进度 2 / 2')).toBeVisible();
   const history = (await fixtureCall(page,'a','events.query')).data;
@@ -40,21 +56,40 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   expect(new Set(history.events.map(e => e.link.itemId))).toEqual(new Set(['sample-vowel','sample-onset']));
 });
 
-test('完整授权后按原字节提交录音和上下文，另一账户不能读取，撤回后不可再取', async ({ page }) => {
+test('完整授权后按原字节提交录音和上下文，另一账户不能读取，撤回后不可再取', async ({ page }, testInfo) => {
   const cloudPosts = [];
   const local = 'http://127.0.0.1:4175';
   page.on('request', req => { if (req.method() === 'POST' && new URL(req.url()).origin !== local) cloudPosts.push(req.url()); });
   await page.goto(preview);
-  await page.getByLabel('给练声助手发消息').fill('帮我看看今天的计划');
-  await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(page.getByRole('log')).toContainText('本机示范回复');
-  await page.getByRole('button', { name: '分析一句话', exact: true }).click();
+  await sendText(page, '帮我看看今天的计划');
+  const transcript = page.getByRole('log');
+  const replies = transcript.getByRole('article', { name:'助手回复' });
+  const firstReply = replies.filter({ hasText:'这个示例账户有' }).first();
+  await expect(firstReply).toBeVisible();
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-desktop.png'), animations:'disabled' });
+  await openSkill(page, '分析一句话');
   const file = wave(10);
   const digest = createHash('sha256').update(file.buffer).digest('hex');
   await page.getByLabel('导入同一材料的录音').setInputFiles(file);
   await expect(page.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
-  const feedback = page.getByRole('region', { name: '产品反馈' });
-  await feedback.getByLabel(/本轮反馈对你有多大帮助/).selectOption('4');
+  await transcript.getByRole('button', { name:'发送本轮实测，请模型给建议' }).click();
+  const measurementReply = replies.filter({ hasText:'这轮测量已记录' });
+  await expect(measurementReply).toBeVisible();
+  const laterMessage = '这条消息发生在我想反馈的回复之后';
+  await sendText(page, laterMessage);
+  await expect(replies.filter({ hasText:'这个示例账户有' })).toHaveCount(2);
+
+  await firstReply.getByRole('button', { name:'反馈这条回复' }).click();
+  const dialog = page.getByRole('dialog', { name:'反馈这条回复' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name:/附上.*录音/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+
+  await measurementReply.getByRole('button', { name:'反馈这条回复' }).click();
+  const feedback = dialog.getByRole('region', { name: '产品反馈' });
+  await feedback.getByText('还可以', { exact:true }).click();
+  await expect(feedback.getByRole('radio', { name:'还可以', exact:true })).toBeChecked();
   await feedback.getByLabel(/哪条建议有用/).fill('我想复查最后一个字的边界');
   await feedback.getByLabel(/附上这轮全部/).check();
   await feedback.getByRole('button', { name: '预览提交内容' }).click();
@@ -68,6 +103,10 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   const detail = await fixtureCall(page,'a','feedback.get',{ feedbackId });
   expect(detail.data.text).toBe('我想复查最后一个字的边界');
   expect(detail.data.context.conversation.some(m => m.content === '帮我看看今天的计划')).toBe(true);
+  expect(detail.data.context.conversation.some(m => m.content === laterMessage)).toBe(false);
+  expect(detail.data.context.conversation.at(-1).content).toMatch(/这轮测量已记录/);
+  expect(detail.data.context.feedbackTarget.replyId).toBe(detail.data.context.conversation.at(-1).id);
+  expect(detail.data.context.feedbackTarget.threadId).toBeTruthy();
   expect(detail.data.context.recordings[0].analysis.syllables).toHaveLength(10);
   const [audio] = detail.data.recordings;
   expect(audio.sha256).toBe(digest);
@@ -80,6 +119,43 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await expect(feedback.getByText('已撤回本次反馈。')).toBeVisible();
   expect((await fixtureCall(page,'a','feedback.readChunk',{ feedbackId, recordingId: audio.id, index: 0 })).status).toBe(410);
   expect(cloudPosts).toEqual([]);
+});
+
+test('手机端可从历史列表切换对话，刷新后保留消息，键盘可打开额度详情', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width:390, height:844 });
+  await page.goto(preview);
+  const input = page.getByLabel('给练声助手发消息');
+  const quota = page.getByRole('button', { name:/额度详情/ });
+  await quota.focus();
+  await quota.press('Enter');
+  await expect(page.getByRole('tooltip')).toContainText('剩余 24 / 24 点');
+  await expect(page.getByRole('tooltip')).toContainText('当前没有待恢复的点数');
+  await page.keyboard.press('Escape');
+
+  await input.fill('帮我整理今天的练习');
+  await input.press('Shift+Enter');
+  await expect(input).toHaveValue('帮我整理今天的练习\n');
+  await input.press('Enter');
+  const log = page.getByRole('log');
+  await expect(log.getByText(/这个示例账户有/, { exact:false })).toBeVisible();
+  const userText = await log.getByRole('article', { name:'你的消息' }).locator('.vc-message').boundingBox();
+  const assistantText = await log.getByRole('article', { name:'助手回复' }).locator('.vc-message').boundingBox();
+  expect(userText.x).toBeGreaterThan(assistantText.x);
+  await page.getByRole('button', { name:'新对话', exact:true }).click();
+  await expect(page.getByRole('heading', { name:'今天想练什么？' })).toBeVisible();
+  await expect(page.getByRole('article', { name:'你的消息' })).toHaveCount(0);
+  await sendText(page, '我想换一组练习');
+  await expect(log).toContainText('本机示范回复');
+  await page.getByRole('button', { name:'对话列表', exact:true }).click();
+  const old = page.getByRole('button', { name:/打开对话.*帮我整理今天的练习/ });
+  await old.click();
+  await expect(log).toContainText('帮我整理今天的练习');
+  await expect(log).not.toContainText('我想换一组练习');
+  await page.reload();
+  await expect(log).toContainText('帮我整理今天的练习');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-mobile.png'), animations:'disabled' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test('个人中心与助手共用练习计划，提醒按示例账户隔离并可关闭', async ({ page }) => {
@@ -117,7 +193,7 @@ test('个人中心与助手共用练习计划，提醒按示例账户隔离并�
   await expect(reminder.getByText('每日练习提醒已关闭。')).toBeVisible();
 
   await page.getByRole('button', { name: '本机练声助手' }).click();
-  await page.getByRole('button', { name: '管理练习计划' }).click();
+  await openSkill(page, '管理练习计划');
   await expect(plans.getByText('我的午间复习', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '本机个人中心' }).click();
   await plans.getByRole('button', { name: /删除.*我的午间复习/ }).click();

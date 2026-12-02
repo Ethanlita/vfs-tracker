@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { adminFeedback } from '../../../lambda-functions/gemini-proxy/adminFeedback.mjs';
 import { runAssistantFeedback } from '../../../lambda-functions/gemini-proxy/assistantFeedback.mjs';
 import { submitAssistantFeedback } from '../../../src/utils/assistantFeedbackClient.js';
 
@@ -17,6 +18,10 @@ function fixture() {
       objects.set(key, { body: Buffer.from(body), etag: String(++sequence) });
     },
     remove: async key => { objects.delete(key); },
+    nextOwner: async (prefix, after) => {
+      const owners = [...new Set([...objects.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length).split('/')[0]))].sort();
+      return owners.find(owner => !after || owner > after) || null;
+    },
     list: async (prefix, cursor, max) => {
       const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort();
       const from = Number(cursor || 0);
@@ -106,6 +111,63 @@ describe('private practice feedback', () => {
     assert.deepEqual((await call('feedback.list', {})).items, []);
     assert.equal((await call('feedback.delete', key)).status, 'deleted');
   });
+
+  it('round-trips a 200K-character thread with tool receipts while both inboxes read only metadata', async () => {
+    const { call, storage, objects } = fixture();
+    const longContext = { ratingScale: 'three-choice-v1',
+      messages: Array.from({ length: 200 }, (_,i) => ({ role: i % 2 ? 'assistant' : 'user', text: '练'.repeat(1000) })),
+      toolReceipts: Array.from({ length: 200 }, (_,i) => ({ index: i, result: { note: '复核'.repeat(500) } })),
+    };
+    const local = { ...draft, context: longContext, recordings: [], consent: { ...draft.consent, audio: false } };
+    assert.ok(Buffer.byteLength(JSON.stringify(longContext)) > 1024 * 1024);
+    await submitAssistantFeedback(call, local);
+    assert.deepEqual((await call('feedback.get', key)).context, longContext);
+    const manifest = [...objects.entries()].find(([path]) => path.includes('/manifests/'))[1];
+    assert.ok(manifest.body.length < 2048);
+    assert.equal((await submitAssistantFeedback(call, local)).status, 'submitted');
+    const read = storage.read;
+    storage.read = path => { assert.ok(!path.includes('/contexts/')); return read(path); };
+    const adminEvent = { resource: '/admin/assistant-feedback', httpMethod: 'POST', requestContext: {
+      accountId:'111111111111', identity:{ userArn:'arn:aws:iam::111111111111:user/reviewer' },
+    } };
+    const inbox = await adminFeedback(adminEvent,{ op:'list' },{ storage, now:() => Date.UTC(2026,11,1) });
+    assert.equal(inbox.items[0].ratingScale, 'three-choice-v1');
+    assert.equal((await call('feedback.list', {})).items[0].rating, local.rating);
+    assert.deepEqual((await call('feedback.list', {}, 'bob')).items, []);
+    storage.read = read;
+    await call('feedback.delete', key);
+    assert.equal(objects.size, 1);
+  });
+  it('resumes an interrupted context write and cleans up a context arriving after withdrawal', async () => {
+    const { call, storage, objects } = fixture();
+    const write = storage.write;
+    storage.write = async (path,...args) => {
+      if (path.includes('/contexts/')) throw new Error('network interruption');
+      return write(path,...args);
+    };
+    await assert.rejects(call('feedback.begin', { ...begin, recordings:[] }), /network interruption/);
+    await assert.rejects(call('feedback.submit', key), is('feedback_upload_incomplete'));
+    storage.write = write;
+    await call('feedback.begin', { ...begin, recordings:[] });
+    await call('feedback.submit', key);
+    const late = { feedbackId:'late-context' };
+    storage.write = async (path,...args) => {
+      if (path.includes('/contexts/')) await call('feedback.delete', late);
+      return write(path,...args);
+    };
+    await assert.rejects(call('feedback.begin', { ...begin, ...late }), is('feedback_gone'));
+    assert.ok(![...objects.keys()].some(k => k.includes('/contexts/late-context')));
+  });
+  it('reads inline v1 manifests and blocks oversize feedback before an upload starts', async () => {
+    const { call, objects } = fixture();
+    const path = 'assistant-feedback/v1/' + createHash('sha256').update('alice').digest('hex') + '/manifests/feedback-123.json';
+    objects.set(path, { etag:'1', body: Buffer.from(JSON.stringify({ ...draft, schemaVersion:1, recordings:[],
+      status:'submitted', createdAt:'2026-12-01', expiresAt:'2027-01-01' })) });
+    assert.deepEqual((await call('feedback.get',key)).context, draft.context);
+    await assert.rejects(submitAssistantFeedback(() => { throw Error('unexpected network'); },
+      { ...draft, context:{ message:'a'.repeat(4*1024*1024) }, recordings:[] }), /4 MiB/);
+  });
+
   it('client sends both portions of a large original blob and zero bytes when audio is declined', async () => {
     const { call, objects } = fixture();
     const file = new Uint8Array(512 * 1024 + 3).fill(195);
@@ -123,5 +185,60 @@ describe('private practice feedback', () => {
     const textOnly = { ...local, feedbackId: 'text-only', consent: { ...local.consent, audio: false } };
     assert.equal((await submitAssistantFeedback(call, textOnly)).recordingCount, 0);
     assert.equal([...objects.keys()].filter(k => k.includes('/recordings/')).length, 2);
+  });
+});
+
+describe('private team replies', () => {
+  const admin = { resource: '/admin/assistant-feedback', httpMethod: 'POST', requestContext: {
+    accountId: '111111111111', identity: { userArn: 'arn:aws:iam::111111111111:user/reviewer' },
+  } };
+  it('publishes one reply for the submitting owner, preserves old ratings, and removes the reply on withdrawal', async () => {
+    const { call, storage } = fixture();
+    const options = { storage, now: () => Date.UTC(2026,11,1) };
+    const list = () => adminFeedback(admin, { op: 'list' }, options);
+    await call('feedback.begin', { ...begin, recordings: [], context: { ratingScale: 'three-choice-v1' } });
+    assert.deepEqual((await list()).items, []);
+    await call('feedback.submit', key);
+    const [entry] = (await list()).items;
+    assert.equal(entry.ratingScale, 'three-choice-v1');
+    const request = { op: 'reply', key: entry.key, text: '我们已经修正这个字的边界。' };
+    const response = await adminFeedback(admin, request, options);
+    assert.deepEqual(await adminFeedback(admin, request, options), response);
+    await assert.rejects(adminFeedback(admin, { ...request, text: '不同回复' }, options), { status: 409 });
+    assert.deepEqual((await call('feedback.list', {})).items[0].teamReply, response.teamReply);
+    assert.equal((await call('feedback.get', key)).teamReply.text, request.text);
+    assert.deepEqual((await call('feedback.list', {}, 'bob')).items, []);
+    assert.equal((await list()).items[0].teamReply.text, request.text);
+    assert.deepEqual((await adminFeedback(admin, { op: 'list' }, { storage, now: () => Date.UTC(2027,5,1) })).items, []);
+    await call('feedback.delete', key);
+    assert.equal((await storage.list('assistant-feedback/', undefined, 30)).keys.length, 1);
+    await assert.rejects(adminFeedback(admin, request, options), { status: 410 });
+  });
+  it('pages through manifests without listing or reading audio chunk keys', async () => {
+    const { call, storage } = fixture();
+    for (let i=0; i<27; i++) {
+      const feedbackId = 'note-' + String(i).padStart(2,'0');
+      await call('feedback.begin', { ...begin, feedbackId, recordings: [] });
+      await call('feedback.submit', { feedbackId });
+    }
+    const listed = [];
+    const options = { storage: { ...storage, list: (...args) => {
+      listed.push(args[0]); return storage.list(...args);
+    } }, now: () => Date.UTC(2026,11,1) };
+    const first = await adminFeedback(admin,{ op:'list' },options);
+    const second = await adminFeedback(admin,{ op:'list', cursor:first.nextCursor },options);
+    assert.equal(first.items.length,24);
+    assert.equal(second.items.length,3);
+    assert.equal(second.nextCursor,null);
+    assert.equal(new Set([...first.items,...second.items].map(row => row.key)).size,27);
+    assert.ok(listed.every(prefix => prefix.endsWith('/manifests/')));
+  });
+  it('rejects Cognito traffic, foreign principals, forged body fields and the public proxy resource', async () => {
+    const input = { op: 'list', role: 'admin', requestContext: admin.requestContext };
+    for (const event of [{}, { ...admin, resource: '/gemini-proxy' },
+      { ...admin, requestContext: { ...admin.requestContext, accountId: '222222222222' } },
+      { ...admin, requestContext: { ...admin.requestContext, authorizer: { claims: { sub: 'alice' } } } }]) {
+      await assert.rejects(adminFeedback(event, input), { status: 403 });
+    }
   });
 });

@@ -1,11 +1,27 @@
 import { authenticatedPost, requestPracticeCoach } from '../api.js';
 
+const messages = {
+  assistant_compaction_failed: '整理较早对话时未能生成摘要。原对话已保留，可以重试。',
+  assistant_request_too_large: '这段历史超过单次传输容量。原对话已保留，可另开对话继续。',
+  assistant_context_limit: '这次请求及工具资料超出 200K 上下文。请缩小查询范围后重试。',
+  assistant_timeout: '助手等待超时。可以用同一条消息重试。',
+  provider_timeout: '所选模型响应超时。你可以重试这条消息，也可以切换模型再发送。'
+};
+
 async function send(body, owner) {
   if (!owner) throw new Error('请先登录，再访问个人练习。');
-  const result = await authenticatedPost('/gemini-proxy', body, owner);
+  let result;
+  try {
+    result = await authenticatedPost('/gemini-proxy', body, owner);
+  } catch (error) {
+    if (messages[error.code]) error.message = messages[error.code];
+    throw error;
+  }
   if (!result || result.success === false || result.error) {
-    const error = new Error('无法完成本次请求。');
-    error.code = result?.error || 'assistant_request_failed';
+    const code = result?.error || 'assistant_request_failed';
+    const error = new Error(messages[code] || '无法完成本次请求。');
+    error.code = code;
+    if (body.mode === 'voice_assistant' && result?.checkpoint) Object.defineProperty(error, 'checkpoint', {value:result.checkpoint});
     throw error;
   }
   return result;
@@ -15,8 +31,26 @@ export function assistantRequest(op, input = {}, owner) {
   return send({ mode: 'assistant_action', op, input }, owner);
 }
 
-export function assistantChat(payload, owner) {
-  return send({ ...payload, mode: 'voice_assistant' }, owner);
+export async function assistantChat(payload, owner, {onCheckpoint} = {}) {
+  const history = payload.history || [];
+  const original = payload.checkpoint?.coveredMessages || 0;
+  let checkpoint = payload.checkpoint;
+  // A service timeout may arrive after the provider finished a valid summary. Resume only when the prefix advanced.
+  for (let attempt = 0; ; attempt++) {
+    const before = checkpoint?.coveredMessages || 0;
+    try {
+      return await send({...payload, mode:'voice_assistant', history:history.slice(before-original),
+        ...(checkpoint ? {checkpoint} : {})}, owner);
+    } catch (error) {
+      const next = error.checkpoint;
+      if (!next || next.version !== 1 || !Number.isSafeInteger(next.coveredMessages) ||
+          next.coveredMessages <= before || next.coveredMessages > original + history.length ||
+          typeof next.summary !== 'string' || !next.summary.trim() || next.summary.length > 12000) throw error;
+      checkpoint = next;
+      onCheckpoint?.(next);
+      if (attempt >= 2 || !['provider_timeout','assistant_timeout','assistant_compaction_failed','assistant_unavailable'].includes(error.code)) throw error;
+    }
+  }
 }
 
 export function getAssistantCatalog(owner) {

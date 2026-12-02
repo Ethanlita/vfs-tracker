@@ -7,8 +7,13 @@ import { requestPracticeCoach } from '../api.js';
 import { practiceCoachCatalog } from '../utils/practiceCoachBridge.js';
 import VoiceAssistantPlans from './VoiceAssistantPlans.jsx';
 import PreReleaseBadge from './PreReleaseBadge.jsx';
-import VoiceAssistantShare from './VoiceAssistantShare.jsx';
+import VoiceFeedbackDialog from './VoiceFeedbackDialog.jsx';
+import VoiceConversationView from './VoiceConversationView.jsx';
+import { useVoiceThreads } from '../hooks/useVoiceThreads.js';
 import VoiceAssistantCapture from './VoiceAssistantCapture.jsx';
+import VoicePracticeReceipt from './VoicePracticeReceipt.jsx';
+import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
+import { selfReportText } from '../utils/guidedVoicePractice.js';
 import { EXERCISES, SKILLS, localDay, measuredEvidence } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
@@ -19,15 +24,29 @@ const dayFormatter = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const getCatalog = async owner => practiceCoachCatalog(await requestPracticeCoach({mode:'practice_coach_catalog'},owner));
 const diagnostic = error => error?.message || '请求失败，请再试一次。';
 
-function restoreTab(owner) {
-  try {
-    const value=JSON.parse(sessionStorage.getItem('vfs-assistant:tab:v1:'+owner) || '{}');
-    return value?.version===1 ? value : {};
-  }catch {return {};}
-}
-
 function stripAudio(row) {
   const {blob, ...record} = row; return {...record, hasRecording: Boolean(blob || row.hasRecording)};
+}
+function guidedSummary(guided) {
+  const values = list => (list || []).map(value => Number.isFinite(value) ? Number(value.toFixed(2)) : '缺测').join('、');
+  if (guided.mode === 'breathing') return '本人确认完成 ' + guided.completedSteps + ' 步，体感为' + ({easy:'轻松',some:'稍费力',high:'很费力或头晕',pain:'疼痛'}[guided.comfort] || '尚未填写') + '。';
+  if (guided.mode === 'scale') return '逐级目标 Hz ' + values(guided.targetsHz) + '，实测 Hz ' + values(guided.measuredHz) + '。';
+  if (guided.mode === 'onset') return '两遍电平上升时间（ms）' + values(guided.riseMs) + '，周期性 ' + values(guided.periodicity) + '。';
+  return '';
+}
+function turnEvidence(response, observations) {
+  const evidence = { observations, sources: response.citations?.map(({id,title}) => ({id,title})) };
+  // Retain bounded excerpts alongside the assistant's answer. Current account data is queried again on demand.
+  const calls = (response.trace?.calls || []).map(({name,result}) => ({name, excerpt:JSON.stringify(result ?? null).slice(0,1200)}));
+  if (calls.length) evidence.tools = calls.slice(0,5);
+  if (!observations && !evidence.sources?.length && !calls.length) return '';
+  const text = JSON.stringify(evidence);
+  return text.length <= 8192 ? text : text.slice(0,8100) + '…（资料节选）';
+}
+function usableCheckpoint(value, historyLength) {
+  return value?.version === 1 && Number.isSafeInteger(value.coveredMessages) &&
+    value.coveredMessages > 0 && value.coveredMessages <= historyLength &&
+    typeof value.summary === 'string' && value.summary.trim().length > 0 && value.summary.length <= 12000;
 }
 function eventMetrics(analysis) {
   const {summary,quality,durationSec}=analysis;
@@ -39,11 +58,6 @@ function manifest(rows) {
     id:r.id,itemId:r.itemId,materialId:r.materialId,status:r.status,recordingId:r.id,createdAt:r.createdAt,
     ...(r.analysis ? {algorithmVersion:r.analysis.algorithmVersion,usable:r.analysis.quality.usable,metrics:eventMetrics(r.analysis)}: {})
   }));
-}
-function safeSource(url) {
-  if (typeof url !== 'string') return null;
-  if (/^\/(?!\/)/.test(url)) return url;
-  try { const u = new URL(url);return u.protocol==='https:'?u.href:null; } catch {return null;}
 }
 function Proposal({action,disabled,proposalId,receipt,onApply,onSaved}) {
   const [json,setJson]=useState(()=>JSON.stringify(action.input || {},null,2));
@@ -68,20 +82,24 @@ function Proposal({action,disabled,proposalId,receipt,onApply,onSaved}) {
     {problem && <p role="alert">{problem}</p>}
   </section>;
 }
-function SkillButtons({busy,onLaunch}) {
-  return <fieldset className="min-w-0">
-    <legend className="mb-2 font-semibold">练习功能<PreReleaseBadge /></legend>
-    <div className="flex flex-wrap gap-2">{SKILLS.map(s=><button key={s.id} className={btn} disabled={busy} onClick={()=>onLaunch(s.id)}>{s.label}</button>)}</div>
-  </fieldset>;
+export function VoiceAssistantWorkspace(props) {
+  const threads=useVoiceThreads(props.ownerId);
+  return <VoiceThreadWorkspace key={threads.activeId} {...props} threads={threads} />;
 }
-
-export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:customChat,loadCatalog=getCatalog}) {
+function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loadCatalog=getCatalog,threads}) {
   const request=useCallback((op,input)=>customRequest?customRequest(op,input):assistantRequest(op,input,ownerId),[customRequest,ownerId]);
-  const chat=useCallback(input=>customChat?customChat(input):assistantChat(input,ownerId),[customChat,ownerId]);
-  const [tab]=useState(()=>restoreTab(ownerId));
+  const chat=useCallback((input,options)=>customChat?customChat(input):assistantChat(input,ownerId,options),[customChat,ownerId]);
+  const [tab]=useState(()=>threads.initialThread);
+  const {saveThread}=threads;
   const [conversation,setConversation]=useState(tab.conversation || []);
   const [history,setHistory]=useState(tab.history || []);
-  const [draft,setDraft]=useState('');
+  const [draft,setDraft]=useState(tab.draft || '');
+  const [pending,setPending]=useState('');
+  const [compacting,setCompacting]=useState(false);
+  const [retryLoad,setRetryLoad]=useState(false);
+  const [feedback,setFeedback]=useState(null);
+  const [checkpoint,setCheckpoint]=useState(()=>usableCheckpoint(tab.checkpoint,history.length) ? tab.checkpoint : null);
+  const [skillAfterId,setSkillAfterId]=useState(tab.skillAfterId || '');
   const [state,setState]=useState(null);
   const [catalog,setCatalog]=useState(null);
   const [model,setModel]=useState('');
@@ -92,12 +110,10 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
   const [flow,setFlow]=useState(tab.flow || null);
   const [attempts,setAttempts]=useState(()=> (tab.attempts || []).map(row=>row.status==='analyzing'
     ? {...row,status:'interrupted',error:'页面上次关闭时仍在处理，请重新录制。'} : row));
-  const [storageIssue,setStorageIssue]=useState(false);
   const [opening,setOpening]=useState(false);
   const [todayOpen,setTodayOpen]=useState(false);
   const [day,setDay]=useState(localDay);
-  const [startId,setStartId]=useState(()=>tab.id || uid());
-  const [confirmNew,setConfirmNew]=useState(false);
+  const startId=tab.id;
   const plans=useRef(null);
   const lock=useRef(false);
   const alive=useRef(true);
@@ -111,12 +127,14 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
   const selected=catalog?.models.find(r=>r.id===model && r.available);
   function receiveState(next) {latestState.current=next;setState(next);}
   useEffect(()=>{
-    try{
-      sessionStorage.setItem('vfs-assistant:tab:v1:'+ownerId,JSON.stringify({version:1,id:startId,
-        history,conversation,flow,view,attempts:attempts.map(stripAudio),audit:audit.current,drafts:[...eventDrafts.current]}));
-      setStorageIssue(false);
-    }catch {setStorageIssue(true);}
-  },[ownerId,startId,history,conversation,flow,view,attempts,state,busy]);
+    saveThread({id:startId,history,conversation,flow,view,attempts,draft,checkpoint,skillAfterId,
+      audit:audit.current,drafts:[...eventDrafts.current]});
+  },[saveThread,startId,history,conversation,flow,view,attempts,draft,checkpoint,skillAfterId,state,busy]);
+  useEffect(()=>{
+    const openHash=()=>{if(window.location.hash==='#assistant-feedback')setFeedback({reply:null});};
+    openHash();window.addEventListener('hashchange',openHash);
+    return ()=>window.removeEventListener('hashchange',openHash);
+  },[]);
   useEffect(()=>{
     alive.current=true;let current=true;
     async function open() {
@@ -127,7 +145,7 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
       if (models.status==='fulfilled' && models.value) {
         const c=models.value;setCatalog(c);setModel(c.models.find(r=>r.id===c.defaultModelId&&r.available)?.id || c.models.find(r=>r.available)?.id || '');
       }
-      if(data.status==='rejected' || models.status==='rejected')setError('有些账户数据未能载入。点「重新读取」可重试。');
+      if(data.status==='rejected'||models.status==='rejected'||!models.value){setRetryLoad(true);setError('账户计划或模型额度未能载入。');}
       setOpening(false);
     }
     void open(); const tick=()=>setDay(localDay());const timer=setInterval(tick,60000);
@@ -143,10 +161,16 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
   async function loadWorkspace() {
     if (lock.current) return;lock.current=true;setBusy(true);
     try {setError('');const data=await call('state.get',{});receiveState(data);
-      const c=await loadCatalog(ownerId);if(c){setCatalog(c);setModel(v=>c.models.find(r=>r.id===v && r.available)?.id || c.models.find(r=>r.available)?.id || '');}
+      const c=await loadCatalog(ownerId);if(c){setCatalog(c);setModel(v=>c.models.find(r=>r.id===v && r.available)?.id || c.models.find(r=>r.available)?.id || '');setRetryLoad(false);}
     }catch(e){setError(diagnostic(e));}finally{lock.current=false;if(alive.current)setBusy(false);}
   }
+  function markCard(label) {
+    const id=uid();const cutoff=boundary();setSkillAfterId(id);
+    setConversation(v=>[...v,{id:uid(),role:'user',content:label},
+      {id,role:'assistant',model:'练习卡',content:label,boundary:cutoff}]);
+  }
   function startFlow(skill,exercise,session,item) {
+    markCard(exercise?.title || SKILLS.find(row=>row.id===skill)?.label || '开始练习');
     setSubBusy(false);setView('capture');const id=item?.id || uid();
     setFlow({skill,exercise,sessionId:session?.id || uid(),itemId:id,planId:session?.planId,linked:!!session,
       date:session?.date || localDay(),eventRequestId:uid()});
@@ -158,9 +182,9 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
     if (skill==='interactive_test' || skill==='sentence_analysis' || skill==='interactive_practice') {
       startFlow(skill,skill==='interactive_practice' ? card : null);return;
     }
-    if (skill==='exercise_recommendation'){setFlow(null);setView('cards');return;}
+    if (skill==='exercise_recommendation'){markCard('推荐练习卡');setFlow(null);setView('cards');return;}
     if (skill==='plan_management' || skill==='today_practice'){
-      setFlow(null);setView('plans');if(skill==='today_practice')setTodayOpen(true);
+      markCard(SKILLS.find(s=>s.id===skill).label);setFlow(null);setView('plans');if(skill==='today_practice')setTodayOpen(true);
     }
   }
   useEffect(()=>{
@@ -176,25 +200,39 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
     const content=message.trim();
     if(!content || lock.current) return;
     if(!selected){setError('请先选择已启用的教练模型。');return;}
-    const key=JSON.stringify([model,selected.multiplier,content,observations,history]);
+    if(catalog?.quota && catalog.quota.remaining < selected.multiplier){setError('当前额度不足。可更换模型，或点开额度圆环查看恢复时间。');return;}
+    const key=JSON.stringify([model,selected.multiplier,content,observations,history.length]);
     if(retryTurn.current?.key!==key)retryTurn.current={key,id:uid()};
     const requestId=retryTurn.current.id;
+    setPending(content);
     lock.current=true;setBusy(true);setError('');
     try {
       const payload={message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,localDate:localDay(),
-        sessionId:flow?.sessionId || startId,requestId,history:history.slice(-12),...(observations?{observations}: {})};
-      log('assistant.chat.request',payload);
-      const response=await chat(payload);
+        requestId,history:history.slice(checkpoint?.coveredMessages || 0),...(checkpoint?{checkpoint}:{}),...(observations?{observations}: {})};
+      const {history:sentHistory,...meta}=payload;
+      log('assistant.chat.request',{...meta,checkpoint:undefined,historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length});
+      const response=await chat(payload,{onCheckpoint:next=>{
+        if(alive.current && usableCheckpoint(next,history.length)){
+          setCheckpoint(next);
+          setCompacting(true);
+        }
+      }});
       if(response.success===false || typeof response.reply!=='string')throw Error(response.error || '模型没有返回有效回复。');
       if(!alive.current)return;
       const user={id:uid(),role:'user',content},answer={id:uid(),role:'assistant',content:response.reply,
         model:response.model || model,actions:response.actions || [],citations:response.citations || [],toolActivity:response.toolActivity || []};
-      log('assistant.chat.result',{requestId,result:response});
-      setConversation(v=>[...v,user,answer]);setHistory(v=>[...v,{role:'user',content},{role:'assistant',content:response.reply}]);
+      const trace=response.trace?{...response.trace,context:{...response.trace.context,history:undefined,
+        historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length}}:undefined;
+      log('assistant.chat.result',{requestId,result:{...response,trace}});
+      answer.boundary=boundary(response.model || model);
+      if(usableCheckpoint(response.checkpoint,history.length))setCheckpoint(response.checkpoint);
+      answer.contextUsage=response.contextUsage;
+      const evidence=turnEvidence(response,observations);
+      setConversation(v=>[...v,user,answer]);setHistory(v=>[...v,{role:'user',content},{role:'assistant',content:response.reply,...(evidence?{evidence}:{})}]);
       if(response.quota)setCatalog(c=>({...c,quota:response.quota}));
       setDraft('');retryTurn.current=null;
-    }catch(e){log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
-    finally{lock.current=false;if(alive.current)setBusy(false);}
+    }catch(e){if(alive.current && usableCheckpoint(e.checkpoint,history.length))setCheckpoint(e.checkpoint);log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
+    finally{lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);}}
   }
   function updateAttempt(row) {
     const existing=attemptsRef.current;const i=existing.findIndex(r=>r.id===row.id);
@@ -216,7 +254,7 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
       receiveState(result);note('练习计划已更新。');
     }finally{lock.current=false;if(alive.current)setBusy(false);}
   }
-  async function finish({flow:f,rows,effort,preference,interrupted}) {
+  async function finish({flow:f,rows,effort,preference,interrupted,guided,selfReport}) {
     if(lock.current)return;lock.current=true;setBusy(true);
     try {
       const key=f.sessionId+':'+f.itemId+(interrupted?':paused':'');
@@ -224,9 +262,15 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
       const good=rows.filter(r=>r.analysis?.quality.usable);
       const a=good.at(-1)?.analysis, isPractice=f.skill==='interactive_practice';
       const roundList=manifest(rows);
+      const title = f.skill === 'interactive_test' ? '持续元音与固定朗读' : isPractice ? f.exercise.title : '指定句朗读';
+      const notes = [title, interrupted ? '用户提前结束，本次费力度：'+effort : '',
+        guided ? guided.version+' · '+guidedSummary(guided) : '完成 '+good.length+' 次有效采集。'];
+      const reports = rows.flatMap((row,index)=>row.selfReport ? ['第 '+(index+1)+' 遍 '+selfReportText(row.selfReport)] : []);
+      // Keep the most recent observations inside the event note limit, including when there were many retries.
+      if(reports.length) notes.push(...reports.slice(-8));
+      else if(selfReport) notes.push(selfReportText(selfReport));
       const details={
-        notes:interrupted?'用户提前结束，本次费力度：'+effort:
-          (f.skill==='interactive_test'?'持续元音与固定朗读':isPractice?f.exercise.title:'指定句朗读')+'；完成 '+good.length+' 次有效采集。',
+        notes:notes.filter(Boolean).join(' ').slice(0,1500),
         ...(isPractice?{practiceContent:f.exercise.title,exerciseId:f.exercise.id}:{}),
         ...(a?{materialId:a.materialId,algorithmVersion:a.algorithmVersion,
           durationSeconds:a.durationSec,coverage:a.quality.voicedCoverage,
@@ -237,6 +281,7 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
         ...(f.linked && !interrupted?{link:{sessionId:f.sessionId,itemId:f.itemId,...(f.planId?{planId:f.planId}:{})}}:{})};
       eventDrafts.current.set(key,{payload});
       const receipt=await call('events.record',payload);
+      if(guided)log('exercise.completed',{exerciseId:f.exercise?.id,guided,selfReport});
       if(f.linked && !interrupted) {
         const current=await call('state.get',{});const sess=current.session;
         if(sess?.id===f.sessionId && !sess.completedItemIds.includes(f.itemId)){
@@ -248,72 +293,38 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
           catch {receiveState(current);note('事件已保存，计划进度将在打开「今天的练习」时按事件核对。');}
         }else receiveState(current);
       }
-      note('已保存本次'+(isPractice?'练习':'测试')+'事件。记录编号 '+receipt.eventId);
+      const completed = buildVoicePracticeReceipt({eventId:receipt.eventId,title,notes:details.notes,rows});
+      const report = {id:uid(),role:'assistant',model:'本机练习记录',content:'已保存本次'+(isPractice?'练习':'测试')+'事件。记录编号 '+receipt.eventId,
+        receipt:completed,boundary:boundary('local')};
+      setConversation(messages=>[...messages,report]);
       if(f.linked && interrupted)note('这项练习已暂停，可以在「今天的练习」里继续。');
       setFlow(null);setView(f.linked?'plans':'');
+      if(f.linked)markCard('今天的练习');
     }finally {lock.current=false;if(alive.current)setBusy(false);}
   }
-  function newConversation(){
-    if(allBusy)return;
-    attemptsRef.current=[];audit.current=[];eventDrafts.current=new Map();retryTurn.current=null;
-    setStartId(uid());setAttempts([]);setHistory([]);setConversation([]);setFlow(null);setView('');
-    setDraft('');setError('');setTodayOpen(false);setConfirmNew(false);
+  function boundary(modelId=model) {
+    return {auditEnd:audit.current.length, recordedAt:new Date().toISOString(),modelId,
+      workspace:latestState.current,activeSkill:flow,day};
   }
+  const reply=feedback?.reply, cutoff=reply?.boundary;
+  const messagesThroughReply=reply?conversation.slice(0,conversation.findIndex(row=>row.id===reply.id)+1):[];
+  const toolsThroughReply=cutoff?audit.current.slice(0,cutoff.auditEnd):[];
+  const audioRows=new Map();
+  for(const entry of toolsThroughReply){
+    if(entry.name.startsWith('audio.') && entry.data?.id)audioRows.set(entry.data.id,entry.data);
+  }
+  const scopedAttempts=[...audioRows.values()].map(row=>({...row,blob:attemptsRef.current.find(a=>a.id===row.id)?.blob}));
+  const visitedSessions=new Set(toolsThroughReply.filter(entry=>entry.name==='skill.start').map(entry=>entry.data.sessionId));
+  const savedSession=cutoff?.workspace?.session;
+  const sessionRounds=visitedSessions.has(savedSession?.id) ? savedSession?.rounds || [] : [];
+  const contextComplete=sessionRounds.every(row=>audioRows.has(row.recordingId || row.id));
   function makeSnapshot(){
-    return {schemaVersion:1,sessionId:startId,recordedAt:new Date().toISOString(),localDate:day,timezone:dayFormatter,
-      conversation,toolCalls:audit.current.map(x=>({...x})),workspace:latestState.current,activeSkill:flow,
-      recordings:attemptsRef.current.map(stripAudio),modelId:model,skillVersion:'voice-assistant-v1'};
+    return {schemaVersion:1,sessionId:startId,recordedAt:cutoff?.recordedAt,localDate:cutoff?.day,timezone:dayFormatter,
+      conversation:messagesThroughReply.map(row=>{const message={...row};delete message.boundary;return message;}),toolCalls:toolsThroughReply,
+      workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(stripAudio),
+      modelId:cutoff?.modelId,contextScope:cutoff?'through-selected-reply':'conversation-only'};
   }
-  const visitedSessions=new Set(audit.current.filter(entry=>entry.name==='skill.start').map(entry=>entry.data.sessionId));
-  const sessionRounds=visitedSessions.has(state?.session?.id) ? state?.session?.rounds || [] : [];
-  const missingAudio=sessionRounds.some(r=>r.recordingId && !attempts.some(a=>a.id===r.recordingId && a.blob)) ||
-    attempts.some(a=>a.hasRecording && !a.blob);
-  const missingContext=sessionRounds.some(r=>!attempts.some(a=>a.id===(r.recordingId || r.id)));
-  return <main className="mx-auto max-w-4xl space-y-5 px-2 py-3">
-    <header>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center">
-          <h1 className="text-3xl font-bold text-gray-900">交互式练声助手</h1>
-          <PreReleaseBadge />
-        </div>
-        <a className="rounded text-sm font-medium text-violet-700 underline focus-visible:outline focus-visible:outline-2" href="#assistant-feedback">反馈使用体验</a>
-      </div>
-      <p className="mt-1 text-gray-600">从上一项继续，或选一句想练好的话。</p>
-    </header>
-    <section className={panel} aria-label="练声助手对话">
-      <div className="flex flex-wrap gap-2 justify-between items-center"><h2 className="text-xl font-semibold">对话</h2>
-        <div className="flex gap-2"><button className={btn} disabled={allBusy} onClick={loadWorkspace}>重新读取</button>
-        <button className={btn} disabled={allBusy} onClick={()=>setConfirmNew(true)}>新对话</button></div></div>
-      {confirmNew && <div className="rounded border border-amber-200 p-3"><p>开始新对话会清除本标签页的谈话和临时录音。已保存的练习事件和计划仍可从账户里查看。</p>
-        <button className={btn} disabled={allBusy} onClick={newConversation}>开始新对话</button> <button className={btn} onClick={()=>setConfirmNew(false)}>保留本轮</button></div>}
-      <div role="log" aria-live="polite" className="space-y-3">
-        {conversation.map(m=><article key={m.id} className={m.role==='user'?'rounded-lg bg-violet-50 p-3':'rounded-lg bg-gray-50 p-3'}>
-          <strong className="text-sm">{m.role==='user'?'你':m.role==='assistant'?'练声助手 · '+m.model:'练习记录'}</strong>
-          <p className="whitespace-pre-wrap">{m.content}</p>
-          {m.citations?.length>0 && <ul className="mt-2 text-sm">{m.citations.map((s,i)=><li key={i}>{safeSource(s.url)?<a className="text-violet-700 underline" href={safeSource(s.url)} target="_blank" rel="noreferrer">{s.title}</a>:s.title}</li>)}</ul>}
-          {m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
-            ? <button className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId)}>{action.label || '开始'}</button>
-            : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
-              onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}
-        </article>)}
-      </div>
-      <p className="text-sm text-gray-600">发送后，所选模型会收到本轮消息，以及为回答问题所查询的本人记录或测量摘要。录音上传由你另行选择。</p>
-      <form className="space-y-2" onSubmit={e=>{e.preventDefault();void send(draft);}}>
-        <label className="block text-sm font-medium">给练声助手发消息
-          <textarea className="mt-1 block w-full rounded-lg border p-3" rows="2" maxLength="2000" value={draft}
-            placeholder="例如：根据我最近几次朗读，今天应该从哪张卡开始？" onChange={e=>setDraft(e.target.value)}/></label>
-        <div className="flex flex-wrap gap-3 items-center">
-          <label>模型 <select className="rounded border p-1" value={model} disabled={allBusy} onChange={e=>setModel(e.target.value)}>
-            {!model && <option value="">暂无可用模型</option>}
-            {catalog?.models.map(m=><option key={m.id} disabled={!m.available} value={m.id}>{m.label} · {m.multiplier} 点</option>)}
-          </select></label>
-          <button className="btn-primary" disabled={allBusy||!selected||!draft.trim()}>发送</button>
-          {catalog?.quota && <span className="text-sm">可用 {catalog.quota.remaining} / {catalog.quota.limit} 点</span>}</div>
-      </form>
-      {busy && <p role="status">正在处理…</p>}{error && <p role="alert" className="text-red-700">{error}</p>}
-      <SkillButtons busy={allBusy} onLaunch={launch}/>
-    </section>
-    {view==='cards' && <section className={panel}><h2 className="text-xl font-semibold">选一项开始练习</h2>
+  const skillPanel=<>    {view==='cards' && <section className={panel}><h2 className="text-xl font-semibold">选一项开始练习</h2>
       <p>根据最近练习和自己的目标，为下一轮选一个动作。</p>
       <button className="btn-primary" disabled={allBusy||!selected} onClick={()=>{
         const a=attempts.filter(r=>r.analysis?.quality.usable).at(-1)?.analysis;
@@ -328,15 +339,27 @@ export function VoiceAssistantWorkspace({ownerId,request:customRequest,chat:cust
         else setError('当前版本无法打开该计划项目。请在计划编辑器中选择支持的练习卡。');}}/>}
     {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId} flow={flow} attempts={attempts} busy={allBusy}
       onAttempt={updateAttempt} onAskWord={message=>send(message)} onClose={()=>{setView('');setFlow(null);}} onCommit={finish}
-      onAsk={(obs,self)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。请根据这轮实测给出一个具体调整和回听方法。',obs)}/>}
-    {storageIssue && <p role="alert">浏览器暂时无法保存本标签页的上下文。请在关闭前完成本次反馈。</p>}
-    <div id="assistant-feedback" tabIndex={-1} className="scroll-mt-24">
-      <VoiceAssistantShare key={startId} request={request} sessionId={startId} attempts={attempts}
-        missingAudio={missingAudio} contextComplete={!missingContext} makeSnapshot={makeSnapshot} busy={allBusy} onBusyChange={setSubBusy}/>
-    </div>
-  </main>;
+      onAsk={(obs,self)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。'+selfReportText(self.selfReport)+'请根据这轮实测给出一个具体调整和回听方法。',obs)}/>}
+  </>;
+  function closeFeedback(){
+    setFeedback(null);
+    if(window.location.hash==='#assistant-feedback')window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+  }
+  return <VoiceConversationView threads={threads.threads} activeId={startId} onSelect={threads.selectThread} onNew={threads.newThread}
+    conversation={conversation} draft={draft} onDraft={setDraft} onSend={()=>send(draft)} model={model} onModel={setModel}
+    catalog={catalog} disabled={allBusy} busy={busy} canSend={Boolean(selected)} error={error} onRetry={retryLoad?loadWorkspace:undefined}
+    onFeedback={m=>setFeedback({reply:m || null})} onLaunch={launch} skillAfterId={skillAfterId} skillPanel={view?skillPanel:null}
+    skillKey={flow?.itemId || view} storageWarning={threads.storageIssue?'本标签页存储空间不足或不可用。刷新可能丢失新内容。':''}
+    pendingMessage={pending} compacting={compacting} renderActions={m=>m.receipt ? <VoicePracticeReceipt receipt={m.receipt} attempts={attempts}/> : m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
+            ? <button className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId)}>{action.label || '开始'}</button>
+            : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
+              onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}>
+    {feedback && <VoiceFeedbackDialog key={startId+':'+(reply?.id || 'history')} reply={reply} threadId={startId}
+      onClose={closeFeedback} request={request} sessionId={startId} attempts={scopedAttempts}
+      missingAudio={scopedAttempts.some(a=>a.hasRecording && !a.blob)} contextComplete={contextComplete}
+      textOnly={!cutoff} makeSnapshot={makeSnapshot} busy={busy||opening} onBusyChange={setSubBusy}/>}
+  </VoiceConversationView>;
 }
-
 export default function VoiceAssistant() {
   useDocumentMeta({title:'交互式练声助手',description:'对话、测试、练习计划和按句回听。'});
   const {user}=useAuth();const owner=user?.userId || user?.attributes?.sub;

@@ -162,6 +162,13 @@ export async function authenticatedPost(path, bodyData, expectedUserId) {
       const safe = new ApiError('本次练声助手请求未完成。', {
         requestMethod: 'POST', requestPath: path, statusCode, responseBody: { error: code }
       });
+      // The UI can retry from a completed summary without serializing its private text in diagnostics.
+      const checkpoint = body?.checkpoint;
+      if (bodyData.mode === 'voice_assistant' && checkpoint?.version === 1 &&
+          Number.isSafeInteger(checkpoint.coveredMessages) && checkpoint.coveredMessages > 0 &&
+          typeof checkpoint.summary === 'string' && checkpoint.summary.trim() && checkpoint.summary.length <= 12000) {
+        Object.defineProperty(safe, 'checkpoint', {value: checkpoint});
+      }
       safe.code = code;
       throw safe;
     }

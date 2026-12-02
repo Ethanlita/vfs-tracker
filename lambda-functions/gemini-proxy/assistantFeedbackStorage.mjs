@@ -23,6 +23,11 @@ export async function feedbackStorage() {
       await command(PutObjectCommand, { Key: key, Body: bytes, ContentType: type, ServerSideEncryption: 'AES256', ...guard });
     },
     async remove(key) { await command(DeleteObjectCommand, { Key: key }); },
+    async nextOwner(prefix, after) {
+      const page = await command(ListObjectsV2Command, { Prefix: prefix, Delimiter: '/', MaxKeys: 1,
+        ...(after && { StartAfter: prefix + after + '/' }) });
+      return page.CommonPrefixes?.[0]?.Prefix?.slice(prefix.length, -1) || null;
+    },
     async list(prefix, cursor, limit) {
       const page = await command(ListObjectsV2Command, { Prefix: prefix, ContinuationToken: cursor, MaxKeys: limit });
       return { keys: (page.Contents || []).map(row => row.Key), nextCursor: page.NextContinuationToken };
