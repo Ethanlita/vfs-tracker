@@ -75,6 +75,8 @@ export default defineConfig(({ command }) => ({
         // 大尺寸源图没有运行时引用；管理后台依赖在线 AWS 服务，不进入面向用户的离线安装包。
         globIgnores: [
           // GitHub Pages serves its 404 redirect before the service worker controls a navigation.
+          // Inter 的四个字重优先使用 WOFF2；WOFF 后备仍由站点按需提供。
+          'assets/inter-latin-{400,500,600,700}-normal-*.woff',
           '404.html', 'vite.svg', 'icons/icon.png', 'icons/icon_origin.png', 'assets/AdminApp-*.js',
           // API diagnostics require a network connection and can load when the page opens.
           'assets/APITestPage-*.js', 'assets/VoiceAssistant-*.js', 'assets/VoiceAssistant-*.css', 'assets/voice-assistant-analysis-worker-*.js',
