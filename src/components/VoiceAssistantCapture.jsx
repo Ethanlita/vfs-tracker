@@ -135,7 +135,7 @@ export default function VoiceAssistantCapture(props) {
   return <RecordedPractice {...props}/>;
 }
 
-function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy,onClose}) {
+function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRecommend,onEffortChange,recommendationCost,busy,onClose}) {
   const test = flow.skill === 'interactive_test';
   const practice = flow.skill === 'interactive_practice';
   const rows = attempts.filter(r=>r.sessionId === flow.sessionId && r.itemId === flow.itemId);
@@ -160,7 +160,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
   });
   const [working,setWorking] = useState(false);
   const [recording,setRecording] = useState(false);
-  const [effort,setEffort] = useState('unknown');
+  const [effort,setEffort] = useState(flow.effort || 'unknown');
   const [preference,setPreference] = useState('unsure');
   const [reports,setReports] = useState({});
   const [error,setError] = useState('');
@@ -309,11 +309,16 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
       </label>
     </fieldset>}
     {current?.analysis && <div className="rounded-lg bg-gray-50 p-3 space-y-2"><strong>本轮反馈</strong><p>{insight()}</p>
-      {usable && !stop && <button className={button} disabled={disabled} onClick={askCoach}>发送本轮实测，请模型给建议</button>}
-      <p className="text-xs text-gray-600">{scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。'}</p>
+      {usable && !stop && (flow.forRecommendation ?
+        <button type="button" className="btn-primary" disabled={disabled || !onRecommend}
+          onClick={()=>onRecommend(current,previous,effort,preference)}>用这次测量推荐</button> :
+        <button className={button} disabled={disabled} onClick={askCoach}>发送本轮实测，请模型给建议</button>)}
+      <p className="text-xs text-gray-600">{flow.forRecommendation ?
+        '点推荐会分享材料、测量摘要和已选自评，原始录音留在本机。'+(recommendationCost?'模型选卡消耗 '+recommendationCost+' 点。':'') :
+        scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。'}</p>
     </div>}
     <div className="flex gap-3 flex-wrap">
-      <label>费力度 <select className={field} value={effort} onChange={e=>setEffort(e.target.value)}>
+      <label>费力度 <select className={field} value={effort} onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
         <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option><option value="high">很费力</option><option value="pain">疼痛</option></select></label>
       {(previous || (onset && step===1)) && <label>回听偏好 <select className={field} value={preference} onChange={e=>setPreference(e.target.value)}>
         <option value="unsure">不确定</option><option value="previous">上一遍</option><option value="current">这一遍</option><option value="same">差不多</option></select></label>}

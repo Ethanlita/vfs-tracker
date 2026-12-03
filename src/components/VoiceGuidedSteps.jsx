@@ -10,9 +10,9 @@ const breathingSteps = [
   '再轻松呼吸一轮，比较这次和第一轮，哪一遍更省力？',
 ];
 
-export function BreathingPractice({flow, busy, onCommit, onClose}) {
+export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange}) {
   const [completed, setCompleted] = useState(0);
-  const [effort, setEffort] = useState('unknown');
+  const [effort, setEffort] = useState(flow.effort || 'unknown');
   const [error, setError] = useState('');
   const saving = useRef(false);
   const stop = ['high','pain'].includes(effort);
@@ -39,7 +39,7 @@ export function BreathingPractice({flow, busy, onCommit, onClose}) {
     </div>}
     {completed === breathingSteps.length && <p role="status">三个步骤已完成，选一下这一轮的体感。</p>}
     <label className="block text-sm">呼吸时的费力度 <select value={effort} disabled={busy}
-      className="rounded border px-2 py-1" onChange={e=>setEffort(e.target.value)}>
+      className="rounded border px-2 py-1" onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
       <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option>
       <option value="high">很费力或头晕</option><option value="pain">疼痛</option></select></label>
     {stop && <p role="status">停在这里，回到自然呼吸。可以记录这次体感。</p>}

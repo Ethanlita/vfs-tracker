@@ -4,6 +4,7 @@ import { resolvePracticeModel } from './practiceModels.mjs';
 import { providerConfig } from './practiceCoachService.mjs';
 import { readPracticeCoachSettings } from './practiceCoachSettings.mjs';
 import { reservePracticeCoachPoints, commitPracticeCoachPoints, releasePracticeCoachPoints } from './practiceCoachQuota.mjs';
+import { prepareRecommendation, guidanceFor } from './assistantRecommendation.mjs';
 import { validateTurn, runVoiceTurn } from './voiceAssistant.mjs';
 import { createModelConversation } from './voiceAssistantModels.mjs';
 import { searchKnowledge } from './voiceAssistantKnowledge.mjs';
@@ -29,6 +30,12 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
     }
     if(body?.mode!=='voice_assistant')return fail(400,'invalid_assistant_request');
     const turn=validateTurn(body);
+    const read=(op,input)=>deps.store(owner,op,input);
+    // 无需调用模型的采样与暂停提示，直接返回；整个推荐共用同一个账号隔离的查询入口。
+    const recommendation=turn.intent==='exercise_recommendation' ? await prepareRecommendation(turn,read) : null;
+    const guidance=recommendation && guidanceFor(recommendation);
+    if(guidance) return {status:200,body:{success:true,...guidance,model:'练习引导',provider:null,modelId:null,
+      toolActivity:[],citations:[],trace:{version:1,context:{intent:turn.intent},calls:[{name:'recommendation_evidence',arguments:{},result:recommendation}],sources:[]}}};
     const settings=await deps.settings();
     const selected=resolvePracticeModel(body.modelId,settings.modelMultipliers);
     if(!selected || settings.disabledModels.includes(selected.id))return fail(409,'model_disabled');
@@ -41,7 +48,7 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
     const result=await runVoiceTurn(turn,{
       makeId:deps.makeId, onCheckpoint:value=>{newCheckpoint=value;},
       createConversation:args=>deps.model({...config,provider:selected.provider,signal,...args}),
-      read:(op,input)=>deps.store(owner,op,input),
+      read,recommendation,
       search:q=>deps.search(q,{vectorId:process.env.VOICE_ASSISTANT_VECTOR_STORE_ID,
         getKey:async()=>selected.provider==='openai'?config.apiKey:(await deps.config(resolvePracticeModel('gpt-6-luna'))).apiKey,signal}),
     });

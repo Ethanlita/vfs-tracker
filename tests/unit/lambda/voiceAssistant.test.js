@@ -74,6 +74,115 @@ describe('authenticated assistant',()=>{
     expect(d.store.mock.calls.map(([,op]) => op)).toEqual(['state.get','events.query']);
     expect(d.commit).toHaveBeenCalledOnce();
   });
+  describe('evidence-led exercise recommendation',()=>{
+    const intent='exercise_recommendation';
+    const observations={materialId:'map',algorithmVersion:'v2',effort:'easy',preference:'current',
+      current:{medianF0Hz:190,p10F0Hz:150,p90F0Hz:225,voicedCoverage:0.84,rmsDbfs:-18},
+      previous:{medianF0Hz:185,p10F0Hz:155,p90F0Hz:220,voicedCoverage:0.82,rmsDbfs:-17}};
+    const choose={skill:intent,cardId:'anchor-ab',evidenceId:'current',reason:'先了解自己对两遍读音的偏好。',nextCheck:'回放「递」，听听更喜欢哪一遍。'};
+    const recommend=(d,fields={})=>dispatchVoiceAssistant({...request,intent,...fields},'ownerA',null,d);
+    it('delivers one selected card using actual current measurements, without looking up history',async()=>{
+      const d=services([batch(call('open_skill',choose))]);
+      const r=await recommend(d,{observations});
+      expect(r.status).toBe(200);
+      expect(r.body.actions).toEqual([{type:'skill',skill:'interactive_practice',cardId:'anchor-ab',label:'同一句，选自己喜欢的听感'}]);
+      expect(r.body.reply).toContain('190 Hz');expect(r.body.reply).toContain(choose.reason);expect(r.body.reply).toContain(choose.nextCheck);
+      expect(r.body.reply).toContain('我把地图递给你');expect(r.body.reply).toContain('150–225 Hz（约 7 个半音）');
+      expect(r.body.trace.calls[0].result.evidence[0]).toMatchObject({id:'current',spanSemitones:7,effort:'easy',rmsDbfs:-18,
+        previous:{p10F0Hz:155,p90F0Hz:220,rmsDbfs:-17}});
+      expect(d.model.mock.calls[0][0].message).toContain('"id":"current"');
+      expect(d.store).not.toHaveBeenCalled();expect(d.commit).toHaveBeenCalledOnce();
+    });
+    it('uses only recent authorized measurement fields and ignores notes-only records',async()=>{
+      const d=services([batch(call('open_skill',{...choose,evidenceId:'recent-1'}))]);
+      d.store.mockResolvedValue({events:[
+        {eventId:'note',type:'self_practice',date:'2026-12-02',details:{notes:'private-note'}},
+        {eventId:'test',type:'self_test',date:'2026-12-01',details:{materialId:'map',algorithmVersion:'v2',
+          metrics:{f0MedianHz:172,f0P10Hz:150,f0P90Hz:200,coverage:0.81,relativeLevelDb:-24},notes:'private-note'}}]});
+      const r=await recommend(d);
+      expect(r.status).toBe(200);expect(r.body.reply).toContain('2026-12-01');expect(r.body.reply).toContain('172 Hz');
+      expect(r.body.reply).toContain('150–200 Hz');expect(r.body.reply).toContain('整体覆盖');
+      expect(r.body.trace.calls[0].result.evidence[0]).toMatchObject({p10F0Hz:150,p90F0Hz:200,rmsDbfs:-24});
+      expect(d.store).toHaveBeenCalledWith('ownerA','events.query',expect.objectContaining({limit:50,timeZone:'Asia/Tokyo'}));
+      expect(d.model.mock.calls[0][0].message).not.toContain('private-note');
+    });
+    it('offers free sampling for missing measurements; unusable current audio never falls back to older records',async()=>{
+      for(const sample of [undefined,{...observations,current:{voicedCoverage:0.3,medianF0Hz:160}}]){
+        const d=services();
+        const r=await recommend(d,{observations:sample});
+        expect(r.status).toBe(200);expect(r.body.model).toBe('练习引导');
+        expect(r.body.actions).toEqual([expect.objectContaining({skill:'sentence_analysis',forRecommendation:true})]);
+        expect(d.store).toHaveBeenCalledTimes(sample?0:1);
+        expect(d.reserve).not.toHaveBeenCalled();expect(d.model).not.toHaveBeenCalled();
+      }
+    });
+    it('pauses for pain or high effort, even when an old good sample exists',async()=>{
+      const d=services();
+      const today=new Date().toISOString().slice(0,10);
+      d.store.mockResolvedValue({events:[{date:today,details:{notes:'同日记录'}},{date:today,details:{effort:'high'}},
+        {date:'2026-11-14',details:{metrics:{f0MedianHz:100,coverage:1}}}]});
+      for(const sample of [undefined,{...observations,effort:'pain'}]){
+        const r=await recommend(d,{observations:sample,timeZone:'UTC'});
+        expect(r.body.actions).toEqual([]);expect(r.body.reply).toContain('先暂停');
+      }
+      expect(d.reserve).not.toHaveBeenCalled();expect(d.model).not.toHaveBeenCalled();
+    });
+    it('offers a fresh comfortable-day sample after previous discomfort, without using older good audio',async()=>{
+      const d=services();
+      const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+      d.store.mockResolvedValue({events:[{date:yesterday,details:{effort:'pain'}},
+        {date:'2026-11-14',details:{metrics:{f0MedianHz:172,coverage:0.81},materialId:'map',algorithmVersion:'v2'}}]});
+      const r=await recommend(d,{timeZone:'UTC'});
+      expect(r.body.actions).toEqual([expect.objectContaining({skill:'sentence_analysis',forRecommendation:true})]);
+      expect(r.body.reply).toContain(yesterday);expect(r.body.reply).toContain('如果仍然不舒服');expect(r.body.reply).not.toContain('172');
+      expect(d.reserve).not.toHaveBeenCalled();expect(d.model).not.toHaveBeenCalled();
+    });
+    it('labels the limits of a manually entered hospital value without synthesizing a pitch range',async()=>{
+      const d=services([batch(call('open_skill',{...choose,evidenceId:'recent-1'}))]);
+      d.store.mockResolvedValue({events:[{date:'2026-12-01',type:'hospital_test',details:{fundamentalFrequency:180,location:'private-hospital'}}]});
+      const r=await recommend(d);
+      expect(r.body.reply).toContain('医院测试');expect(r.body.reply).toContain('用户录入');expect(r.body.reply).not.toContain('P10');
+      expect(d.model.mock.calls[0][0].message).not.toContain('private-hospital');
+    });
+    it('rejects inverted or incomplete client percentiles before charging',async()=>{
+      for(const fields of [{p10F0Hz:200},{p90F0Hz:180},{p90F0Hz:null}]){
+        const d=services();
+        const r=await recommend(d,{observations:{...observations,current:{...observations.current,...fields}}});
+        expect(r.body.error).toBe('invalid_observations');expect(d.reserve).not.toHaveBeenCalled();
+      }
+    });
+    it('rejects empty or malformed tool output without accepting a card',async()=>{
+      for(const step of [done,undefined,{calls:[null],text:'',model:modelName}]){
+        const d=services([step]);
+        const r=await recommend(d,{observations});
+        expect(r.status).toBe(502);expect(r.body.error).toBe('recommendation_incomplete');
+        expect(d.commit).not.toHaveBeenCalled();expect(d.release).toHaveBeenCalledOnce();
+      }
+    });
+    it('reports history lookup failure and rejects unknown intents without charging',async()=>{
+      const d=services();d.store.mockRejectedValue(Error('database unavailable'));
+      expect((await recommend(d)).body.error).toBe('recommendation_history_unavailable');
+      expect((await recommend(d,{intent:'arbitrary'})).status).toBe(400);
+      expect(d.reserve).not.toHaveBeenCalled();expect(d.model).not.toHaveBeenCalled();
+    });
+    it('does not accept invented evidence, off-catalogue exercises, missing reasoning or text-only choices',async()=>{
+      for(const fields of [{evidenceId:'invented'},{cardId:'invented'},{nextCheck:''},{reason:''}]){
+        const d=services([batch(call('open_skill',{...choose,...fields})),done]);
+        const r=await recommend(d,{observations});
+        expect(r.body.error).toBe('recommendation_incomplete');
+        expect(d.commit).not.toHaveBeenCalled();expect(d.release).toHaveBeenCalledOnce();
+      }
+    });
+    it('resolves a recommendation raised by the conversational agent with one charge and no catalogue',async()=>{
+      const d=services([batch(call('open_skill',{skill:intent})),batch(call('open_skill',choose))]);
+      const r=await dispatchVoiceAssistant({...request,message:'我这次适合练什么？',observations},'ownerA',null,d);
+      expect(r.body.actions[0]).toMatchObject({skill:'interactive_practice',cardId:'anchor-ab'});
+      expect(d.commit).toHaveBeenCalledOnce();
+      const empty=services([batch(call('open_skill',{skill:intent}))]);
+      const other=await dispatchVoiceAssistant({...request,message:'我这次适合练什么？'},'ownerA',null,empty);
+      expect(other.body.actions[0]).toMatchObject({skill:'sentence_analysis',forRecommendation:true});
+    });
+  });
   it('produces a private event draft but does not write or call any feedback vault from a tool',async()=>{
     const d=services([batch(call('draft_event',{type:'hospital_test',location:'医院',date:'2026-12-01',fundamentalFrequency:195}),
       call('feedback.submit',{consent:true})),done]);

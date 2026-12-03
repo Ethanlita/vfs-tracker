@@ -1,6 +1,8 @@
 import { authenticatedPost, requestPracticeCoach } from '../api.js';
 
 const messages = {
+  recommendation_history_unavailable: '暂时读不到近期声音记录。请重试推荐。',
+  recommendation_incomplete: '模型未能选出有测量依据的练习卡。可以重试推荐。',
   assistant_compaction_failed: '整理较早对话时未能生成摘要。原对话已保留，可以重试。',
   assistant_request_too_large: '这段历史超过单次传输容量。原对话已保留，可另开对话继续。',
   assistant_context_limit: '这次请求及工具资料超出 200K 上下文。请缩小查询范围后重试。',

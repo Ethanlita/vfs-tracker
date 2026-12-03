@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp, AudioLines, BookOpen, CalendarDays, ChevronDown, CirclePlay, History,
   Layers, ListChecks, MessageCircle, MessageSquare, Mic, Plus, SlidersHorizontal
 } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
 import PreReleaseBadge from './PreReleaseBadge.jsx';
 import VoiceModelControls from './VoiceModelControls.jsx';
 import { SKILLS } from './VoiceAssistantSkills.js';
@@ -17,15 +18,23 @@ const skillIcons = {
   today_practice: ListChecks
 };
 
-function SkillChoices({ disabled, onSelect }) {
+function SkillChoices({ disabled, onSelect, recommendationPoints }) {
+  const recommendationHelp = useId();
   return <fieldset className="vc-skills">
     <legend>练习功能<PreReleaseBadge /></legend>
     <div className="vc-skill-grid">{SKILLS.map(skill => {
       const Icon = skillIcons[skill.id] || BookOpen;
-      return <button key={skill.id} type="button" disabled={disabled} onClick={() => onSelect(skill.id)}>
+      return <button key={skill.id} type="button" disabled={disabled} onClick={() => onSelect(skill.id)}
+        aria-describedby={skill.id === 'exercise_recommendation' ? recommendationHelp : undefined}>
         <Icon size={18} aria-hidden="true" />{skill.label}
       </button>;
     })}</div>
+    <p id={recommendationHelp} className="mt-2 text-xs leading-relaxed text-slate-600">
+      推荐练习卡会参考近期测量摘要。缺少测量时可免费读一句。{recommendationPoints
+        ? '模型选卡每次 ' + recommendationPoints + ' 点。' : '模型选卡按所选模型计点。'}原始录音留在本机。
+    </p>
+    <button type="button" className="mt-1 min-h-9 text-sm text-pink-800 underline underline-offset-2"
+      disabled={disabled} onClick={() => onSelect('exercise_library')}>自行选练习</button>
   </fieldset>;
 }
 
@@ -52,7 +61,17 @@ function Sources({ citations }) {
   </ul>;
 }
 
-function Turn({ message, onFeedback, renderActions }) {
+const replyMarkdownElements = ['p', 'strong', 'em', 'ul', 'ol', 'li', 'code', 'pre', 'br'];
+
+/**
+ * 显示一轮对话及其关联卡片；手动启动的练习只有卡片自身。
+ * @param {object} props 消息、反馈回调、操作控件与属于本轮的活动面板。
+ * @returns {JSX.Element} 对话时间线的一项。
+ */
+function Turn({ message, onFeedback, renderActions, skillPanel }) {
+  if (message.role === 'skill') {
+    return <div className="vc-local-skill">{skillPanel || renderActions?.(message)}</div>;
+  }
   if (message.role !== 'user' && message.role !== 'assistant') {
     return <article className="vc-note"><span>练习记录</span><p>{message.content}</p></article>;
   }
@@ -65,9 +84,13 @@ function Turn({ message, onFeedback, renderActions }) {
         {!fromUser && message.model && <small>{message.model}</small>}
         {!fromUser && Number.isSafeInteger(covered) && covered > 0 && <small className="vc-context-summary">已用历史摘要 · {covered} 条消息</small>}
       </div>
-      <div className="vc-message">{message.content}</div>
+      {fromUser ? <div className="vc-message">{message.content}</div> :
+        <div className="vc-message vc-markdown">
+          <ReactMarkdown skipHtml allowedElements={replyMarkdownElements} unwrapDisallowed>{message.content}</ReactMarkdown>
+        </div>}
       <Sources citations={message.citations} />
       {renderActions?.(message)}
+      {skillPanel}
       {!fromUser && <button type="button" className="vc-feedback-icon" aria-label="反馈这条回复"
         title="反馈这条回复" onClick={() => onFeedback(message)}>
         <MessageSquare size={15} aria-hidden="true" />
@@ -76,9 +99,14 @@ function Turn({ message, onFeedback, renderActions }) {
   </article>;
 }
 
+/**
+ * 以时间线展示会话，保持活动练习与发起它的回复对齐。
+ * @param {object} props 当前会话、输入框、练习面板及交互回调。
+ * @returns {JSX.Element} 完整的练声助手对话视图。
+ */
 export default function VoiceConversationView({
   threads = [], activeId, onSelect, onNew, conversation = [], draft = '', onDraft, onSend,
-  model, onModel, catalog, disabled, busy, compacting, canSend, error, onRetry, onFeedback,
+  model, onModel, catalog, disabled, busy, compacting, canSend, error, onRetry, retryLabel = '重试加载账户数据', onFeedback,
   onLaunch, renderActions, skillPanel, skillKey, skillAfterId, storageWarning, pendingMessage, children
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -90,7 +118,7 @@ export default function VoiceConversationView({
   const previous = useRef({});
   const hasMessages = Boolean(conversation.length || pendingMessage || skillPanel);
   const pending = typeof pendingMessage === 'string' ? pendingMessage : pendingMessage?.content;
-  const skillBound = Boolean(skillPanel && skillAfterId && conversation.some(turn => turn.id === skillAfterId));
+  const skillBound = Boolean(skillPanel && skillAfterId && conversation.some(turn => turn.id === skillAfterId && (turn.role === 'assistant' || turn.role === 'skill')));
   const inlineSkill = skillPanel && <div ref={activeSkill} className="vc-inline-skill">{skillPanel}</div>;
   const chooseSkill = id => {
     setToolsOpen(false);
@@ -110,7 +138,11 @@ export default function VoiceConversationView({
     const prev = previous.current;
     const changedThread = prev.activeId !== activeId;
     if (activeSkill.current && !changedThread && (prev.skillKey !== skillKey || prev.skillAfterId !== skillAfterId)) {
-      viewport.scrollTop += activeSkill.current.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 16;
+      const panelTop = activeSkill.current.getBoundingClientRect().top;
+      const turnTop = activeSkill.current.closest('.vc-assistant')?.getBoundingClientRect().top ?? panelTop;
+      // 短回复与练习开头一起进入视野；长回复仍会给卡片留出半屏。
+      const top = Math.max(turnTop, panelTop - viewport.clientHeight / 2);
+      viewport.scrollTop += top - viewport.getBoundingClientRect().top - 16;
     } else if (changedThread || following.current) {
       viewport.scrollTop = viewport.scrollHeight;
     }
@@ -136,6 +168,7 @@ export default function VoiceConversationView({
     };
   }, [toolsOpen]);
 
+  const recommendationPoints = catalog?.models?.find(option => option.id === model && option.available)?.multiplier;
   const sendable = !disabled && canSend && Boolean(draft.trim());
   const submit = event => {
     event.preventDefault();
@@ -185,13 +218,11 @@ export default function VoiceConversationView({
         {!hasMessages && <div className="vc-empty">
           <div className="vc-welcome-mark" aria-hidden="true"><AudioLines size={31} strokeWidth={1.7} /></div>
           <h2>今天想练什么？</h2>
-          <SkillChoices disabled={disabled} onSelect={chooseSkill} />
+          <SkillChoices disabled={disabled} onSelect={chooseSkill} recommendationPoints={recommendationPoints} />
         </div>}
         <div role="log" aria-live="polite" aria-label="对话消息" className="vc-timeline">
-          {conversation.map(message => <Fragment key={message.id}>
-            <Turn message={message} onFeedback={onFeedback} renderActions={renderActions} />
-            {skillBound && message.id === skillAfterId && inlineSkill}
-          </Fragment>)}
+          {conversation.map(message => <Turn key={message.id} message={message} onFeedback={onFeedback}
+            renderActions={renderActions} skillPanel={skillBound && message.id === skillAfterId ? inlineSkill : null} />)}
           {pending && <div className="vc-turn vc-user"><div className="vc-turn-inner">
             <div className="vc-turn-who">你</div><p className="vc-message">{pending}</p>
           </div></div>}
@@ -207,7 +238,7 @@ export default function VoiceConversationView({
         }}><ChevronDown size={14} aria-hidden="true" />回到对话底部</button>}
         {busy && <p className="vc-status" role="status">{compacting ? '正在整理较早对话…' : '正在处理…'}</p>}
         {error && <div className="vc-warning" role="alert">{error}{onRetry &&
-          <button type="button" disabled={disabled} onClick={onRetry}>重试加载账户数据</button>}</div>}
+          <button type="button" disabled={disabled} onClick={onRetry}>{retryLabel}</button>}</div>}
         {storageWarning && <p className="vc-warning" role="alert">{storageWarning}</p>}
         <form className="vc-composer" onSubmit={submit}>
           <label className="sr-only" htmlFor={inputId}>给练声助手发消息</label>
@@ -224,7 +255,7 @@ export default function VoiceConversationView({
               <button type="button" ref={toolTrigger} disabled={disabled} className="vc-toolbtn"
                 aria-label="练习功能" title="练习功能" aria-expanded={toolsOpen} aria-controls={toolsId}
                 onClick={() => setToolsOpen(!toolsOpen)}><SlidersHorizontal size={17} aria-hidden="true" /><span>练习功能</span></button>
-              {toolsOpen && <div id={toolsId} className="vc-tool-menu"><SkillChoices disabled={disabled} onSelect={chooseSkill} /></div>}
+              {toolsOpen && <div id={toolsId} className="vc-tool-menu"><SkillChoices disabled={disabled} onSelect={chooseSkill} recommendationPoints={recommendationPoints} /></div>}
             </div>}
             <VoiceModelControls catalog={catalog} model={model} onModel={onModel} disabled={disabled} />
             <button type="submit" className="vc-send" aria-label="发送" title="发送" disabled={!sendable}>
