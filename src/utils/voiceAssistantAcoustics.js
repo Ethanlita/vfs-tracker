@@ -1,7 +1,7 @@
 /** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
 import { PitchDetector } from 'pitchy';
 
-export const ACOUSTIC_VERSION = 'mandarin-local-1.0.1';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.1.0';
 
 function reading(id, text, pinyin) {
   const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
@@ -204,14 +204,33 @@ function inferBounds(frames, material, whole) {
     const best = group.filter(c => c.depth >= depth - 0.5);
     return { i: best[Math.floor(best.length / 2)].i, depth };
   }).sort((a, b) => b.depth - a.depth);
+  // 多个局部低谷可能共用远处的元音峰，相邻两处分界之间应有独立的周期声峰。
+  function hasNucleus(lo, hi, floor) {
+    let run = 0;
+    for (let j = lo; j < hi; j++) {
+      if (frames[j].db >= whole.activeDb && frames[j].nucleusCandidate && envelope[j] >= floor + 4.5) {
+        if (++run >= 3) return true;
+      } else run = 0;
+    }
+    return false;
+  }
   const splits = [];
   for (const { i } of bottoms) {
-    if (splits.every(other => Math.abs(i - other) >= 8)) splits.push(i);
+    const next = splits.findIndex(other => other > i);
+    const slot = next === -1 ? splits.length : next;
+    const left = splits[slot - 1], right = splits[slot];
+    if ((left !== undefined && i - left < 8) || (right !== undefined && right - i < 8)) continue;
+    const leftFloor = left === undefined ? envelope[i] : Math.max(envelope[i], envelope[left]);
+    const rightFloor = right === undefined ? envelope[i] : Math.max(envelope[i], envelope[right]);
+    if (hasNucleus((left ?? first - 1) + 1, i, leftFloor) && hasNucleus(i + 1, right ?? last + 1, rightFloor)) {
+      splits.splice(slot, 0, i);
+    }
   }
+  const candidateBoundarySec = splits.map(i => round(frames[i].t, 5));
   if (splits.length !== n - 1) {
-    return { reason: '检测到的音节边界数与语料不符，请回听并标记' };
+    return { candidateBoundarySec, reason: `原句有 ${n} 个字，需要 ${n - 1} 处字间分界，本次找到 ${splits.length} 处候选。请回听并标记字界。` };
   }
-  const starts = [first, ...splits.sort((a, b) => a - b), last + 1];
+  const starts = [first, ...splits, last + 1];
   const bounds = [];
   for (let i = 0; i < n; i++) {
     let lo = starts[i], hi = starts[i + 1] - 1;
@@ -219,11 +238,11 @@ function inferBounds(frames, material, whole) {
     while (hi > lo && frames[hi].db < whole.activeDb) hi--;
     const region = frames.slice(lo, hi + 1);
     if (region.length < 7 || region.filter(f => f.nucleusCandidate).length < 3) {
-      return { reason: '部分音节缺少周期性声音，请手动确认' };
+      return { candidateBoundarySec, reason: '部分音节缺少周期性声音，请手动确认' };
     }
     bounds.push([frames[lo].start, frames[hi].end]);
   }
-  return { bounds };
+  return { bounds, candidateBoundarySec };
 }
 
 function validateManual(bounds, material, duration) {
@@ -530,8 +549,9 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
     quality: whole.quality, summary: whole.summary,
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
-      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v1'), status,
+      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v2'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
+      ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },
     syllables: (proposed.bounds || []).map((span, i) => describeSyllable(material.syllables[i], span, status, ctx)) };
 }
