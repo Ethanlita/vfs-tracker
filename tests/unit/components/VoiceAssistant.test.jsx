@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateTurn } from '../../../lambda-functions/gemini-proxy/voiceAssistant.mjs';
@@ -14,13 +14,13 @@ vi.mock('../../../src/utils/voiceAssistantAcoustics.js',()=>({
   VOICE_MATERIALS:['a','i','u','wuxi','map'].map(id=>({id,text:id==='wuxi'?'他去无锡市，我到黑龙江':id,kind:id==='wuxi'?'sentence':'vowel',syllables:[]})),
   analyzeVoiceSample:(_samples,_rate,materialId)=>({algorithmVersion:'test-1',materialId,durationSec:0.5,quality:{flags:[],usable:true,voicedCoverage:0.9},summary:{medianF0Hz:202,rmsDbfs:-12,longestVoicedSec:0.41},syllables:[],alignment:{status:'unavailable',reason:'仅分析整段'}})
 }));
-function setup() {
+function setup({ remaining = 8 } = {}) {
   const db={revision:1,plans:[],session:null};
   const request=vi.fn(async op=>op==='events.record'?{eventId:'saved-event-1'}:op==='feedback.list'?{items:[]}:db);
   const chat=vi.fn(async()=>({success:true,model:'test-model',reply:'请核对医院检查日期。',actions:[{
     type:'proposal',operation:'events.record',label:'记录本次检查',input:{type:'hospital_test',date:'2026-12-01',details:{notes:'复诊'}}
   }],citations:[{id:'doc:1',title:'练习说明',url:'/docs?doc=说明'}]}));
-  const loadCatalog=vi.fn(async()=>({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining:8,limit:10}}));
+  const loadCatalog=vi.fn(async()=>({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining,limit:10}}));
   render(<MemoryRouter><VoiceAssistantWorkspace ownerId="tester" request={request} chat={chat} loadCatalog={loadCatalog}/></MemoryRouter>);
   return {request,chat,loadCatalog};
 }
@@ -84,6 +84,87 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(within(dialog).getByRole('button',{name:'关闭反馈窗口'}));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+  it('requests a recommendation once from the menu, preserving the unfinished message until the selected card appears', async () => {
+    const { chat, request } = setup();
+    await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
+    const menu = screen.getByRole('button', { name:'推荐练习卡', exact:true });
+    const draft = screen.getByRole('textbox', { name:'给练声助手发消息' });
+    fireEvent.change(draft, { target:{ value:'还想问问昨天那一遍' } });
+    let resolveTurn;
+    chat.mockImplementationOnce(() => new Promise(resolve => { resolveTurn = resolve; }));
+    fireEvent.click(menu);
+    await waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
+    const input = chat.mock.calls[0][0];
+    expect(validateTurn({ ...input, mode:'voice_assistant' }).intent).toBe('exercise_recommendation');
+    expect(input.observations).toBeUndefined();
+    const log = screen.getByRole('log');
+    expect(log.querySelector('.vc-user')).toBeNull();
+    expect(within(log).queryByText('选一项开始练习')).not.toBeInTheDocument();
+
+    const reply = '最近有一次可回听的朗读记录。先自然说「衣」，再回听你喜欢的音色。';
+    await act(async () => {
+      resolveTurn({ success:true, model:'开发模型', reply, actions:[
+        { type:'skill', skill:'interactive_practice', cardId:'resonance', label:'轻哼与元音共鸣' },
+      ] });
+    });
+    const answer = within(log).getByRole('article', { name:'助手回复' });
+    expect(within(answer).getByText(reply)).toBeVisible();
+    expect(within(answer).getByRole('heading', { name:'轻哼与元音共鸣' })).toBeVisible();
+    expect(within(log).getAllByRole('region', { name:'本轮声音任务' })).toHaveLength(1);
+    expect(log.querySelector('.vc-user')).toBeNull();
+    expect(draft).toHaveValue('还想问问昨天那一遍');
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls.map(([op]) => op)).not.toContain('events.record');
+  });
+
+  it('allows direct selection without quota and makes an empty-account recommendation check at zero points', async () => {
+    const { chat } = setup({ remaining:0 });
+    await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
+    fireEvent.click(screen.getByRole('button', { name:'自行选练习', exact:true }));
+    const log = screen.getByRole('log');
+    const card = await within(log).findByRole('button', { name:'轻哼与元音共鸣', exact:true });
+    fireEvent.click(card);
+    const work = await within(log).findByRole('region', { name:'本轮声音任务' });
+    expect(within(work).getByRole('heading', { name:'轻哼与元音共鸣' })).toBeVisible();
+    expect(chat).not.toHaveBeenCalled();
+    fireEvent.click(within(work).getByRole('button', { name:'返回对话' }));
+    chat.mockResolvedValueOnce({ success:true, model:'练习引导', reply:'先用日常音量读一句。', actions:[
+      { type:'skill', skill:'sentence_analysis', forRecommendation:true, label:'一句话嗓音分析' },
+    ] });
+    fireEvent.click(screen.getByRole('button', { name:'练习功能', exact:true }));
+    fireEvent.click(screen.getByRole('button', { name:'推荐练习卡', exact:true }));
+    await within(log).findByRole('heading', { name:'一句话嗓音分析' });
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(chat.mock.calls[0][0]).toMatchObject({ intent:'exercise_recommendation' });
+    expect(within(log).queryByRole('article', { name:'你的消息' })).not.toBeInTheDocument();
+  });
+
+  it('retains the draft and retries a failed lookup without opening a baseline from missing results', async () => {
+    const { chat } = setup();
+    await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
+    const input = screen.getByRole('textbox', { name:'给练声助手发消息' });
+    fireEvent.change(input, { target:{ value:'等一下还要问' } });
+    chat.mockRejectedValueOnce(new Error('近期测量暂时读取失败'));
+    fireEvent.click(screen.getByRole('button', { name:'推荐练习卡', exact:true }));
+    await screen.findByText(/近期测量暂时读取失败/);
+    const log = screen.getByRole('log');
+    expect(within(log).queryByRole('region', { name:'本轮声音任务' })).not.toBeInTheDocument();
+    expect(within(log).queryByRole('article', { name:'你的消息' })).not.toBeInTheDocument();
+    expect(input).toHaveValue('等一下还要问');
+    chat.mockResolvedValueOnce({ success:true, model:'开发模型', reply:'从已保存的朗读开始试一次。', actions:[
+      { type:'skill', skill:'interactive_practice', cardId:'resonance', label:'轻哼与元音共鸣' },
+    ] });
+    let retry = screen.queryByRole('button', { name:'推荐练习卡', exact:true });
+    if (!retry) {
+      fireEvent.click(screen.getByRole('button', { name:'练习功能', exact:true }));
+      retry = screen.getByRole('button', { name:'推荐练习卡', exact:true });
+    }
+    fireEvent.click(retry);
+    await within(log).findByRole('heading', { name:'轻哼与元音共鸣' });
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(input).toHaveValue('等一下还要问');
+  });
+
   it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
     const {request,chat}=setup();
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));

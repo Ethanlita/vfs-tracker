@@ -98,6 +98,60 @@ test('语音测试随助手回复直接出现，刷新与追问都不会伪造�
   expect(await page.evaluate(() => window.testMicrophoneRequests)).toBe(0);
 });
 
+test('推荐按本人实测直接选卡；另一账户可先读一句，用测量继续且无需保存事件', async ({ page }, testInfo) => {
+  const requests = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/__voice_assistant_preview/call') && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      if (body.op === 'chat') requests.push(body);
+    }
+  });
+  await page.goto(preview);
+  const log = page.getByRole('log');
+  const work = log.getByRole('region', { name:'本轮声音任务' });
+  const day = await page.evaluate(() => new Intl.DateTimeFormat('sv-SE').format(new Date()));
+  const seed = await fixtureCall(page, 'a', 'events.record', {
+    requestId:'sample-recommendation', type:'self_test', date:day, details:{
+      materialId:'wuxi', algorithmVersion:'sample-v1', effort:'easy', coverage:0.94,
+      metrics:{ f0MedianHz:200, coverage:0.94, relativeLevelDb:-17 },
+    },
+  });
+  expect(seed.status).toBe(200);
+  await openSkill(page, '推荐练习卡');
+  const chosen = '同一句，选自己喜欢的听感';
+  await expect(work.getByRole('heading', { name:chosen })).toBeVisible();
+  await expect(log.getByText('选一项开始练习')).toHaveCount(0);
+  await expect(log.getByRole('article', { name:'你的消息' })).toHaveCount(0);
+  expect(requests).toHaveLength(1);
+  expect(requests[0].input.intent).toBe('exercise_recommendation');
+  expect(requests[0].input.observations).toBeUndefined();
+
+  await page.getByLabel('示例账户').selectOption('b');
+  await openSkill(page, '推荐练习卡');
+  await expect(work.getByRole('heading', { name:'一句话嗓音分析' })).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1].input.observations).toBeUndefined();
+  await page.reload();
+  await expect(work.getByRole('heading', { name:'一句话嗓音分析' })).toBeVisible();
+  expect(requests).toHaveLength(2);
+  await recordTones(page, work, 10);
+  expect(requests).toHaveLength(2);
+  await work.getByRole('button', { name:'用这次测量推荐' }).click();
+  await expect(work.getByRole('heading', { name:chosen })).toBeVisible();
+  await expect(work).toHaveCount(1);
+  await expect(log.getByRole('article', { name:'你的消息' })).toHaveCount(0);
+  expect(requests).toHaveLength(3);
+  expect(requests[2].input).toMatchObject({
+    intent:'exercise_recommendation', observations:{ materialId:'wuxi', current:{ voicedCoverage:expect.any(Number) } },
+  });
+  expect(JSON.stringify(requests[2].input)).not.toMatch(/audio\/(?:wav|webm)|data:audio|blob:/);
+  expect((await fixtureCall(page, 'b', 'events.query')).data.events).toEqual([]);
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-recommended-card.png'), animations:'disabled' });
+  await page.reload();
+  await expect(work.getByRole('heading', { name:chosen })).toBeVisible();
+  expect(requests).toHaveLength(3);
+});
+
 test('完成第一项，刷新并切换示例账户以后从第二项继续', async ({ page }) => {
   await page.goto(preview);
   await openSkill(page, '开始或继续今天的练习');

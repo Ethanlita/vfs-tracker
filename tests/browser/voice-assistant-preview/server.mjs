@@ -57,6 +57,30 @@ const catalog = { defaultModelId: 'fixture', models: [
   { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
 ], quota };
 
+// Run the real recommendation lookup and tool validation. Only the provider and quota ledger are local fixtures.
+async function previewRecommendation(fixture, profile, input) {
+  const { dispatchVoiceAssistant } = await loadService('voiceAssistantService');
+  const reason = '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
+  const nextCheck = '回听两遍「递给你」，记下偏好和费力度。';
+  const model = '本机示范回复';
+  return dispatchVoiceAssistant(
+    { ...input, mode:'voice_assistant', modelId:'gpt-6-luna', expectedPoints:1 }, profile, null, {
+      store:fixture.dispatch, makeId:randomUUID,
+      settings:async () => ({ dailyPoints:24, disabledModels:[], modelMultipliers:{} }),
+      config:async () => ({ model }),
+      reserve:async () => ({ ok:true, reservationToken:'preview-only' }),
+      commit:async () => ({ ok:true, ...quota, used:0 }),
+      release:async () => {},
+      model:() => ({
+        next:async results => results.length
+          ? { model, text:reason + nextCheck, calls:[] }
+          : { model, text:'', calls:[{ id:'preview-card', name:'open_skill', args:{
+            skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
+          } }] },
+      }),
+    });
+}
+
 async function initialize() {
   const db = localDatabase();
   const [{ runAssistantStore }, { runAssistantFeedback }, { runReminderSettings }, { messageFor }] = await Promise.all([
@@ -152,6 +176,10 @@ export function voiceAssistantPreview() {
           send(res, 400, { error: '无效的示例账户或操作' }); return;
         }
         if (op === 'catalog') { send(res, 200, catalog); return; }
+        if (op === 'chat' && input.intent === 'exercise_recommendation') {
+          const { status, body } = await previewRecommendation(fixture, profile, input);
+          send(res, status, body); return;
+        }
         if (op === 'chat') {
           const [state, history] = await Promise.all([
             fixture.dispatch(profile,'state.get'), fixture.dispatch(profile,'events.query', { limit: 5 }),

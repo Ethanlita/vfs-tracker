@@ -26,6 +26,15 @@ describe('assistant tab threads', () => {
     expect(restored.threads).toHaveLength(2);
   });
 
+  it('titles a shortcut-only recommendation by its purpose throughout the exercise', () => {
+    const { result } = renderHook(() => useVoiceThreads('alice'));
+    const id = result.current.activeId;
+    act(() => result.current.saveThread({id, conversation:[
+      {id:'reply',role:'assistant',intent:'exercise_recommendation',content:'先读一句。'}
+    ], view:'capture',flow:{skill:'sentence_analysis'}}));
+    expect(result.current.threads[0].title).toBe('推荐练习卡');
+  });
+
   it('isolates accounts, migrates the single legacy transcript and restores only recording metadata', () => {
     sessionStorage.setItem('vfs-assistant:tab:v1:alice', JSON.stringify({version:1,id:'old',conversation:[
       {role:'assistant',content:'听听上次的两遍。'}],history:[]}));

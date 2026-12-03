@@ -59,8 +59,11 @@ function fromStorage(data) {
 }
 
 function titleOf(thread) {
+  const firstShortcut = thread.conversation.find(row => row.role === 'skill' || row.intent === 'exercise_recommendation');
+  const shortcutTitle = firstShortcut?.role === 'skill' ? firstShortcut.content :
+    (firstShortcut || thread.recommendationRetry ? skillTitles.get('exercise_recommendation') : '');
   const content = thread.conversation.find(row => row.role === 'user' && row.content.trim())?.content ||
-    skillTitles.get(thread.flow?.skill) || thread.conversation.find(row => row.content.trim())?.content ||
+    shortcutTitle || skillTitles.get(thread.flow?.skill) || thread.conversation.find(row => row.content.trim())?.content ||
     ({plans:'练习计划', cards:'推荐练习卡'})[thread.view] || thread.draft || '';
   const chars = Array.from(content.trim().replace(/\s+/g, ' '));
   return chars.length ? chars.slice(0, 28).join('') + (chars.length > 28 ? '…' : '') : '新对话';
@@ -68,7 +71,7 @@ function titleOf(thread) {
 
 function isEmpty(thread) {
   return !thread.conversation.length && !thread.history.length && !thread.attempts.length &&
-    !thread.drafts.length && !thread.audit.length && !thread.draft && !thread.flow && !thread.view;
+    !thread.drafts.length && !thread.audit.length && !thread.draft && !thread.flow && !thread.view && !thread.recommendationRetry;
 }
 
 function toStorage(thread) {

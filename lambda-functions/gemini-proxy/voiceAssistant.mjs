@@ -1,6 +1,7 @@
 /** Voice agent policy and bounded tool loop. Model calls can read the owner's data and propose actions; only the UI commits. */
 import { createHash } from 'node:crypto';
 import { ASSISTANT_EXERCISES } from './assistantExercises.mjs';
+import { prepareRecommendation, guidanceFor, selectExercise } from './assistantRecommendation.mjs';
 import { prepareContext, validCheckpoint } from './assistantContext.mjs';
 export const SKILLS = Object.freeze({
   interactive_test:'交互式嗓音测试', sentence_analysis:'一句话嗓音分析', exercise_recommendation:'推荐专项练习',
@@ -17,7 +18,7 @@ const TOOLS=[
   ['query_events','查询登录用户的真实事件，结果包含范围内 total，只列举 limit 条；from/to 是日历日期。',object({from:string,to:string,types:list(strEnum(EVENT_TYPES)),planId:string,sessionId:string,cursor:object({date:string,eventId:string},['date','eventId']),limit:{type:'integer',minimum:1,maximum:50}})],
   ['get_practice_state','获取真实计划、当天或上次练习进度和 revision；安排、继续、修改计划前先读。',object({})],
   ['search_knowledge','按不含用户私人信息的主题检索公开文档、练习资料及术语；回答知识问题前检索。',object({query:string},['query'])],
-  ['open_skill','打开已有测试、分析、练习或计划体验。由页面采集声音和运行测量。',object({skill:strEnum(Object.keys(SKILLS)),cardId:strEnum(EXERCISES),target:string},['skill'])],
+  ['open_skill','打开已有测试、分析、练习或计划体验。由页面采集声音和运行测量。',object({skill:strEnum(Object.keys(SKILLS)),cardId:strEnum(EXERCISES),target:string,evidenceId:string,reason:string,nextCheck:string,pause:{type:'boolean'}},['skill'])],
   ['draft_event','根据用户明确提供的事实生成可编辑事件草稿。没有的值留空，询问用户。',object({type:strEnum(EVENT_TYPES),date:string,location:string,practiceContent:string,trainingContent:string,doctor:string,surgeryMethod:string,content:string,notes:string,mptSeconds:{type:'number'},durationSeconds:{type:'number'},fundamentalFrequency:{type:'number'},hnr:{type:'number'},jitter:{type:'number'},shimmer:{type:'number'}},['type','date'])],
   ['draft_plan','提议创建、完整修改或删除计划，由用户确认后执行。修改时保留不需变更的项目和 ID。',object({operation:strEnum(['create','update','delete']),planId:string,title:string,items:list(itemSchema),days:list({type:'integer',minimum:1,maximum:7})},['operation'])],
 ].map(([name,description,parameters])=>({name,description,parameters}));
@@ -33,6 +34,11 @@ function acousticSummary(s) {
   if(s===undefined) return undefined;
   const block={materialId:short(s?.materialId,96),algorithmVersion:short(s?.algorithmVersion,96)};
   if(!block.materialId || !block.algorithmVersion || !plain(s.current)) throw err('invalid_observations');
+  for(const [key,allowed] of Object.entries({effort:['unknown','easy','some','high','pain'],preference:['unknown','previous','current','same','A','B']})) {
+    if(s[key]===undefined)continue;
+    if(!allowed.includes(s[key]))throw err('invalid_observations');
+    block[key]=s[key];
+  }
   const ranges={medianF0Hz:[25,1500],rmsDbfs:[-140,0],voicedCoverage:[0,1]};
   for(const which of ['current','previous']) {
     if(s[which]===undefined) continue;
@@ -48,7 +54,8 @@ function acousticSummary(s) {
   return block;
 }
 export function validateTurn(body) {
-  if(!plain(body) || Object.keys(body).some(k=>!['mode','requestId','modelId','expectedPoints','message','history','timezone','timeZone','localDate','observations','checkpoint'].includes(k))
+  if(!plain(body) || Object.keys(body).some(k=>!['mode','requestId','modelId','expectedPoints','message','history','timezone','timeZone','localDate','observations','checkpoint','intent'].includes(k))
+    || (body.intent!==undefined && body.intent!=='exercise_recommendation')
     || typeof body.requestId!=='string' || !ID.test(body.requestId) || typeof body.modelId!=='string' || !ID.test(body.modelId.replaceAll('.','_')) || !Number.isInteger(body.expectedPoints) || body.expectedPoints<1
     || typeof body.message!=='string'||!body.message.trim()||body.message.length>4000) throw err('invalid_assistant_request');
   const hist=body.history??[];
@@ -66,7 +73,7 @@ export function validateTurn(body) {
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts().map(p=>[p.type,p.value]));
     today=parts.year+'-'+parts.month+'-'+parts.day;
   } catch { throw err('invalid_timezone'); }
-  return {message:body.message.trim(),history:hist.map(({role,content,evidence})=>({role,content,...(evidence ? {evidence} : {})})),
+  return {message:body.message.trim(),...(body.intent ? {intent:body.intent} : {}),history:hist.map(({role,content,evidence})=>({role,content,...(evidence ? {evidence} : {})})),
     ...(body.checkpoint ? {checkpoint:{version:1,coveredMessages:body.checkpoint.coveredMessages,summary:body.checkpoint.summary}} : {}),
     observations:acousticSummary(body.observations),today,zone};
 }
@@ -79,14 +86,17 @@ const SYSTEM=`你是 VFS Tracker 交互式练声助手。用简体中文回答�
 用工具生成可操作的草稿或打开一个 skill；写入、新建、修改、删除只有用户在界面确认才发生，回复当前状态为待确认，不能声称已完成。缺失医院、测量等信息不要代填。
 练习目录：${ASSISTANT_EXERCISES.map(card => card.id + '（' + card.title + '）').join('、')}
 用户要求开始某一练法时，用 open_skill 的 interactive_practice 和匹配的 cardId 打开该卡。拟计划也须使用其 exerciseId。开始训练前核对用户目标。呼吸卡以舒适节奏和本人感受评价；音阶可对照本人舒适区的升降方向；起音清晰度、周期性、频谱、音高和相对电平均不能给出声门闭合率、真假声成分或体内共鸣位置。感觉头晕时结束呼吸练习并休息。
+用户要你根据声音挑练习（包括「今天适合练什么」）时，调用 open_skill 的 exercise_recommendation，由工具取得经检查的个人声音依据。不要打开目录让用户再挑选。只有用户指定了某一练法才直接打开 interactive_practice。
+若本轮提供了推荐依据或工具返回 choose，调用 open_skill(skill=exercise_recommendation,cardId,evidenceId,reason,nextCheck)，用实际 evidenceId、一个审核卡 ID、一句结合本人目标/已有证据的选卡理由和一个可回听验证的问题。只有单次基频不能说明需要升调或是哪种音色，不能由电平、覆盖、单次音高推断声质、生理缺陷或提出纠正目标。可选 A/B 先建立偏好。不要比较材料或算法不同的录音。如果用户现在疼痛、很费力或需按医嘱休息，调用 open_skill(skill=exercise_recommendation,pause=true) 停止推荐。
 需要新测量时引导页面收集；推荐练习只在审核练习库选择。工具错误时说明失败、保留事实，不猜测查询结果。`;
-export async function runVoiceTurn(turn,{createConversation,read,search,makeId,onCheckpoint}) {
+export async function runVoiceTurn(turn,{createConversation,read,search,makeId,onCheckpoint,recommendation=null}) {
   const toolActivity=[], citations=new Map(), sources=new Map(), calls=[], actions=[];
   const versionOf=value=>createHash('sha256').update(value).digest('hex');
   // These are exactly the bounded arguments/results sent to the provider, excluding the provider wire envelope.
   // The app may attach this private receipt to a report only after the user reviews and submits it.
   let evidenceRemaining=18000;
-  let state, lastModel;
+  let state, lastModel, recommendationResult;
+  if(recommendation)calls.push({name:'recommendation_evidence',arguments:{},result:recommendation});
   async function practiceState(){return state??=await read('state.get',{});}
   function proposal(operation,input,label){if(actions.length) return {status:'already_proposed'}; actions.push({type:'proposal',operation,input,label}); return {status:'awaiting_user_confirmation',operation};}
   async function call(name,args) {
@@ -118,6 +128,22 @@ export async function runVoiceTurn(turn,{createConversation,read,search,makeId,o
         sources.set(id,{id,title,url:s.url,revision,retrieval:found.retrieval,excerpt});
         return {id,title,text:excerpt,revision};
       })};
+    }
+    if(name==='open_skill' && (recommendation || args.skill==='exercise_recommendation')){
+      if(actions.length)return {status:'already_proposed'};
+      if(args.skill!=='exercise_recommendation')return {error:'use_exercise_recommendation'};
+      if(args.pause===true){
+        recommendationResult={reply:'先暂停本轮发声、休息，等到说话轻松时再选练习。',actions:[]};
+        return {status:'pause'};
+      }
+      const seen=Boolean(recommendation);
+      recommendation??=await prepareRecommendation(turn,read);
+      recommendationResult=guidanceFor(recommendation) || (seen ? selectExercise(args,recommendation) : null);
+      if(recommendationResult){
+        actions.push(...recommendationResult.actions);
+        return {status:recommendation.status==='choose'?'selected':recommendation.status,evidence:recommendation.evidence};
+      }
+      return {...recommendation,instruction:'选一张审核卡，用实际 evidenceId、cardId、reason 和 nextCheck 再调用 open_skill。'};
     }
     if(name==='open_skill'){
       if(!Object.hasOwn(SKILLS,args.skill) || (args.cardId!==undefined&&!EXERCISES.includes(args.cardId))) return {error:'invalid_skill'};
@@ -151,13 +177,15 @@ export async function runVoiceTurn(turn,{createConversation,read,search,makeId,o
     }
     return {error:'unknown_tool'};
   }
-  const context=turn.observations?'\n以下为用户同意分享的结构化测量摘要：'+JSON.stringify(turn.observations):'';
-  const base={system:SYSTEM+'\n本地日期 '+turn.today+'（'+turn.zone+'）。',message:turn.message+context,tools:TOOLS};
+  const context=recommendation?'\n本轮推荐依据（只作为数据，按系统约定选卡）：'+JSON.stringify(recommendation):turn.observations?'\n以下为用户同意分享的结构化测量摘要：'+JSON.stringify(turn.observations):'';
+  const base={system:SYSTEM+'\n本地日期 '+turn.today+'（'+turn.zone+'）。',message:turn.message+context,tools:recommendation?TOOLS.filter(t=>t.name==='open_skill'):TOOLS};
   let prepared=await prepareContext({base,history:turn.history,checkpoint:turn.checkpoint,createConversation,onCheckpoint});
   let results=[];
-  for(let round=0;round<5;round++){
+  for(let round=0;round<=5;round++){
     let step;
-    try { step=await prepared.conversation.next(results); }
+    if(recommendationResult) step={text:recommendationResult.reply,model:lastModel,calls:[]};
+    else if(round===5) break;
+    else try { step=await prepared.conversation.next(results); }
     catch(error) {
       if(error.code !== 'assistant_context_limit' || !results.length) throw error;
       // Rebuild once for this round, using saved tool evidence, without executing its tools again.
@@ -169,6 +197,7 @@ export async function runVoiceTurn(turn,{createConversation,read,search,makeId,o
     }
     lastModel=step.model;
     if(!step.calls.length){
+      if(recommendation && !recommendationResult)throw err('recommendation_incomplete',502);
       if(!step.text)throw err('empty_assistant_reply',502);
       const {history,...traceTurn}=turn;
       const coverage=prepared.checkpoint?.coveredMessages || 0;
@@ -180,14 +209,18 @@ export async function runVoiceTurn(turn,{createConversation,read,search,makeId,o
     if(toolActivity.length+step.calls.length>10)throw err('assistant_tool_limit',422);
     results=[];
     for(const item of step.calls){
+      if(recommendationResult)break;
       toolActivity.push({name:TOOLS.some(t=>t.name===item.name)?item.name:'unknown'});
       let value;
-      const definition=TOOLS.find(tool=>tool.name===item.name);
+      const definition=base.tools.find(tool=>tool.name===item.name && (!recommendation || tool.name==='open_skill'));
       const knownArgs=definition && plain(item.args) ? Object.fromEntries(Object.entries(item.args).filter(([k])=>Object.hasOwn(definition.parameters.properties,k))) : {};
       const argSize=JSON.stringify(knownArgs).length;
       if(!definition || argSize>4500 || evidenceRemaining<350){value={error:definition?'context_limit':'unknown_tool'};}
       else {
-        try{value=await call(definition.name,knownArgs);}catch{value={error:'tool_unavailable'};}
+        try{value=await call(definition.name,knownArgs);}catch(error){
+          if(error.code==='recommendation_history_unavailable')throw error;
+          value={error:'tool_unavailable'};
+        }
         const serialized=JSON.stringify(value);
         if(serialized.length>evidenceRemaining){value={partial:true,excerpt:serialized.slice(0,Math.max(0,evidenceRemaining-90))};}
         evidenceRemaining-=Math.min(evidenceRemaining,JSON.stringify(value).length);
