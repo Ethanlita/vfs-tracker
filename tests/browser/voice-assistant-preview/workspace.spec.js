@@ -34,6 +34,11 @@ async function sendText(page, content) {
   await page.getByRole('button', { name:'发送', exact:true }).click();
 }
 
+/** 检查按钮实际是否可见，包含仍在布局中、但完全透明的浮层按钮。 */
+async function isPainted(locator) {
+  return locator.evaluate(element => element.checkVisibility({ opacityProperty:true, visibilityProperty:true }));
+}
+
 test('语音测试随助手回复直接出现，刷新与追问都不会伪造对话或开启麦克风', async ({ page }, testInfo) => {
   const question = '看看我的声音怎么样';
   const answer = '先用舒服的音高发一个「啊」，**准备好后开始录音**。';
@@ -130,7 +135,8 @@ test('查看工具进度、复制报告、多轮回滚与删除对话', async ({
       const values = query.data.events.map(event => event.details.metrics.f0MedianHz).sort((a,b) => a - b);
       markdown = ['### 两份测试报告', '', '| 项目 | 报告 A | 报告 B |', '| --- | --- | --- |',
         '| 基频中位数 | '+values[0]+' Hz | '+values[1]+' Hz |'].join('\n');
-      return await route.fulfill({ json:{ success:true, reply:markdown, model:'本机示范回复', actions:[] } });
+      return await route.fulfill({ json:{ success:true, reply:markdown, model:'本机示范回复', actions:[],
+        toolActivity:[{ name:'query_events' }] } });
     } finally { active = null; }
   });
   await page.goto(preview);
@@ -152,7 +158,21 @@ test('查看工具进度、复制报告、多轮回滚与删除对话', async ({
   await expect(report.getByRole('columnheader', { name:'报告 B' })).toBeVisible();
   await expect(report.getByRole('cell', { name:'215 Hz', exact:true })).toBeVisible();
   await expect(report.getByRole('cell', { name:'285 Hz', exact:true })).toBeVisible();
-  await report.getByRole('button', { name:'复制这条回复' }).click();
+  await expect(page.getByText('查看处理步骤', { exact:true })).toHaveCount(0);
+  await expect(report.getByText('本轮处理步骤', { exact:true })).toHaveCount(0);
+  for (const name of ['复制这条回复', '反馈这条回复', '回滚上一轮']) {
+    const button = report.getByRole('button', { name, exact:true });
+    await button.hover();
+    await expect(page.getByRole('tooltip', { name, exact:true })).toBeVisible();
+    await report.getByRole('heading').hover();
+    await expect(page.getByRole('tooltip', { name, exact:true })).toBeHidden();
+  }
+  const copy = report.getByRole('button', { name:'复制这条回复' });
+  await copy.focus();
+  await page.keyboard.press('Tab');
+  await expect(report.getByRole('button', { name:'反馈这条回复' })).toBeFocused();
+  await expect(page.getByRole('tooltip', { name:'反馈这条回复' })).toBeVisible();
+  await copy.click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
   await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-markdown-table.png'), animations:'disabled' });
   await sendText(page, second);
@@ -165,17 +185,35 @@ test('查看工具进度、复制报告、多轮回滚与删除对话', async ({
   await expect(log).not.toContainText(second);
   await page.reload();
   await expect(replies).toHaveCount(1);
+  await expect(log.getByText('本轮处理步骤', { exact:true })).toHaveCount(0);
   await expect(page.getByLabel('给练声助手发消息')).toHaveValue(second);
   await sendText(page, revised);
   await expect(replies).toHaveCount(2);
   expect(requests.at(-1).history.map(({content}) => content)).toEqual([compare,markdown]);
 
   const history = page.getByRole('navigation', { name:'历史对话' });
-  const erase = history.getByRole('button', { name:'删除对话「'+compare+'」' });
-  await erase.click();
+  const open = history.getByRole('button', { name:'打开对话「'+compare+'」' });
+  const erase = history.locator('button[aria-label="删除对话「'+compare+'」"]');
+  await expect.poll(() => isPainted(erase)).toBe(false);
+  await open.hover();
+  await expect.poll(() => isPainted(erase)).toBe(true);
+  const row = await open.boundingBox(), icon = await erase.boundingBox();
+  expect(icon.x).toBeGreaterThan(row.x + row.width / 2);
+  expect(icon.x + icon.width).toBeLessThanOrEqual(row.x + row.width);
+  expect(icon.y).toBeGreaterThanOrEqual(row.y);
+  expect(icon.y + icon.height).toBeLessThanOrEqual(row.y + row.height);
+  await history.screenshot({ path:testInfo.outputPath('voice-history-hover.png'), animations:'disabled' });
+  await page.getByLabel('给练声助手发消息').hover();
+  await expect.poll(() => isPainted(erase)).toBe(false);
+  await open.focus();
+  await page.keyboard.press('Tab');
+  await expect(erase).toBeFocused();
+  await expect.poll(() => isPainted(erase)).toBe(true);
+  await erase.press('Enter');
   const confirmation = page.getByRole('dialog', { name:'删除对话' });
   await confirmation.getByRole('button', { name:'取消' }).click();
   await expect(replies).toHaveCount(2);
+  await open.hover();
   await erase.click();
   await confirmation.getByRole('button', { name:'删除对话',exact:true }).click();
   await expect(page.getByRole('heading', { name:'今天想练什么？' })).toBeVisible();
@@ -424,6 +462,22 @@ test('手机端可从历史列表切换对话，刷新后保留消息，键盘�
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-mobile.png'), animations:'disabled' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test.describe('触屏会话删除', () => {
+  test.use({ hasTouch:true, viewport:{ width:390, height:844 } });
+
+  test('在列表中直接删除当前会话', async ({ page }) => {
+    await page.goto(preview);
+    const title = '想练一个元音';
+    await sendText(page, title);
+    await expect(page.getByRole('article', { name:'助手回复' })).toBeVisible();
+    await page.getByRole('button', { name:'对话列表', exact:true }).tap();
+    const erase = page.getByRole('button', { name:'删除对话「'+title+'」' });
+    await expect.poll(() => isPainted(erase)).toBe(true);
+    await erase.tap();
+    await expect(page.getByRole('dialog', { name:'删除对话' })).toBeVisible();
+  });
 });
 
 test('320 像素宽度下模型菜单可完整显示，支持键盘导航和点击外部关闭', async ({ page }) => {

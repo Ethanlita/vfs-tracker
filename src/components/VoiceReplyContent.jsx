@@ -51,6 +51,14 @@ export function VoiceReplyContent({ content }) {
   </div>;
 }
 
+/** 用同一份文案标记图标并显示悬停或键盘焦点提示，禁用态也可悬停查看原因。 */
+function ReplyAction({ label, hint = label, buttonRef, children, ...buttonProps }) {
+  return <span className="vc-reply-action">
+    <button type="button" aria-label={label} ref={buttonRef} {...buttonProps}>{children}</button>
+    <span className="vc-reply-tooltip" role="tooltip">{hint}</span>
+  </span>;
+}
+
 /** 每条助手回复可复制原文、反馈；可回滚的末轮由会话组件确定。 */
 export function VoiceReplyActions({ content, onFeedback, onRollback, rollbackDisabled = false, rollbackReason }) {
   const [copyState, setCopyState] = useState('');
@@ -81,18 +89,18 @@ export function VoiceReplyActions({ content, onFeedback, onRollback, rollbackDis
 
   return <div className="vc-reply-tools">
     <div className="vc-reply-actions" role="group" aria-label="回复操作">
-      <button type="button" onClick={copy} ref={copyButton} title="复制这条回复" aria-label="复制这条回复">
+      <ReplyAction onClick={copy} buttonRef={copyButton} label="复制这条回复">
         {copyState === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-      </button>
-      <button type="button" onClick={onFeedback} title="反馈这条回复" aria-label="反馈这条回复">
+      </ReplyAction>
+      <ReplyAction onClick={onFeedback} label="反馈这条回复">
         <MessageSquare size={16} aria-hidden="true" />
-      </button>
-      {(onRollback || rollbackReason) && <button type="button" onClick={onRollback}
+      </ReplyAction>
+      {(onRollback || rollbackReason) && <ReplyAction onClick={onRollback}
         disabled={rollbackDisabled || !onRollback || Boolean(rollbackReason)}
-        title={rollbackReason || '回滚上一轮'} aria-label="回滚上一轮"
+        label="回滚上一轮" hint={rollbackReason || '回滚上一轮'}
         aria-describedby={rollbackReason ? reasonId : undefined}>
         <Undo2 size={16} aria-hidden="true" />
-      </button>}
+      </ReplyAction>}
       {rollbackReason && <small id={reasonId}>{rollbackReason}</small>}
       <span aria-live="polite" aria-atomic="true">{copyState === 'copied' ? '已复制' : ''}</span>
     </div>
