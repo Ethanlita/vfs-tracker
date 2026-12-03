@@ -1,0 +1,44 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadRateLimitSettings",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameters",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/advice-window-hours",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/advice-max-requests",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/song-window-hours",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/song-max-requests",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/practice-coach"
+      ]
+    },
+    {
+      "Sid": "ReadReadingPassages",
+      "Effect": "Allow",
+      "Action": "dynamodb:Scan",
+      "Resource": "arn:aws:dynamodb:us-east-1:296821242554:table/VoiceFemReadingPassages"
+    },
+    {
+      "Sid": "WriteRateLimitSettings",
+      "Effect": "Allow",
+      "Action": "ssm:PutParameter",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/advice-window-hours",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/advice-max-requests",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/song-window-hours",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/song-max-requests",
+        "arn:aws:ssm:us-east-1:296821242554:parameter/vfs-tracker/rate-limit/practice-coach"
+      ]
+    },
+    {
+      "Sid": "WriteReadingPassages",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:DeleteItem"
+      ],
+      "Resource": "arn:aws:dynamodb:us-east-1:296821242554:table/VoiceFemReadingPassages"
+    }
+  ]
+}
