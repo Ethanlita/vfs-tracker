@@ -39,7 +39,7 @@ function acousticSummary(s) {
     if(!allowed.includes(s[key]))throw err('invalid_observations');
     block[key]=s[key];
   }
-  const ranges={medianF0Hz:[25,1500],rmsDbfs:[-140,0],voicedCoverage:[0,1]};
+  const ranges={medianF0Hz:[25,1500],p10F0Hz:[25,1500],p90F0Hz:[25,1500],rmsDbfs:[-140,0],voicedCoverage:[0,1]};
   for(const which of ['current','previous']) {
     if(s[which]===undefined) continue;
     if(!plain(s[which])) throw err('invalid_observations');
@@ -49,6 +49,9 @@ function acousticSummary(s) {
       if(typeof v!=='number'||!Number.isFinite(v)||v<lo||v>hi) throw err('invalid_observations');
       block[which][key]=v;
     }
+    const {medianF0Hz,p10F0Hz,p90F0Hz}=block[which];
+    if((p10F0Hz!==undefined || p90F0Hz!==undefined) &&
+        !(Number.isFinite(medianF0Hz) && p10F0Hz<=medianF0Hz && medianF0Hz<=p90F0Hz))throw err('invalid_observations');
     if(!Object.keys(block[which]).length) throw err('invalid_observations');
   }
   return block;
@@ -87,7 +90,7 @@ const SYSTEM=`你是 VFS Tracker 交互式练声助手。用简体中文回答�
 练习目录：${ASSISTANT_EXERCISES.map(card => card.id + '（' + card.title + '）').join('、')}
 用户要求开始某一练法时，用 open_skill 的 interactive_practice 和匹配的 cardId 打开该卡。拟计划也须使用其 exerciseId。开始训练前核对用户目标。呼吸卡以舒适节奏和本人感受评价；音阶可对照本人舒适区的升降方向；起音清晰度、周期性、频谱、音高和相对电平均不能给出声门闭合率、真假声成分或体内共鸣位置。感觉头晕时结束呼吸练习并休息。
 用户要你根据声音挑练习（包括「今天适合练什么」）时，调用 open_skill 的 exercise_recommendation，由工具取得经检查的个人声音依据。不要打开目录让用户再挑选。只有用户指定了某一练法才直接打开 interactive_practice。
-若本轮提供了推荐依据或工具返回 choose，调用 open_skill(skill=exercise_recommendation,cardId,evidenceId,reason,nextCheck)，用实际 evidenceId、一个审核卡 ID、一句结合本人目标/已有证据的选卡理由和一个可回听验证的问题。只有单次基频不能说明需要升调或是哪种音色，不能由电平、覆盖、单次音高推断声质、生理缺陷或提出纠正目标。可选 A/B 先建立偏好。不要比较材料或算法不同的录音。如果用户现在疼痛、很费力或需按医嘱休息，调用 open_skill(skill=exercise_recommendation,pause=true) 停止推荐。
+若本轮提供了推荐依据或工具返回 choose，调用 open_skill(skill=exercise_recommendation,cardId,evidenceId,reason,nextCheck)，用实际 evidenceId、一个审核卡 ID、一句结合本人目标/已有证据的选卡理由和一个可回听验证的问题。只有单次基频不能说明需要升调或是哪种音色，不能由电平、覆盖、单次音高推断声质、生理缺陷或提出纠正目标。可选 A/B 先建立偏好。比较时优先使用同材料同算法的两遍、费力度和本人偏好；可以观察 P10–P90 的检出帧音高分布，不能从这个跨度推断某个字的声调、发声器官状态或应达到的音高。dBFS 为录音相对电平，比较时注明设备和条件限制。医院手工值只作注明出处的参考。不要比较材料或算法不同的录音。如果用户现在疼痛、很费力或需按医嘱休息，调用 open_skill(skill=exercise_recommendation,pause=true) 停止推荐。
 需要新测量时引导页面收集；推荐练习只在审核练习库选择。工具错误时说明失败、保留事实，不猜测查询结果。`;
 export async function runVoiceTurn(turn,{createConversation,read,search,makeId,onCheckpoint,recommendation=null}) {
   const toolActivity=[], citations=new Map(), sources=new Map(), calls=[], actions=[];
@@ -194,6 +197,9 @@ export async function runVoiceTurn(turn,{createConversation,read,search,makeId,o
       prepared=await prepareContext({base:{...base,message},history:turn.history.slice(offset),
         checkpoint:prepared.checkpoint,createConversation,onCheckpoint});
       step=await prepared.conversation.next([]);
+    }
+    if(!Array.isArray(step?.calls) || step.calls.some(item=>!plain(item) || typeof item.name!=='string')) {
+      throw err(recommendation ? 'recommendation_incomplete' : 'empty_assistant_reply',502);
     }
     lastModel=step.model;
     if(!step.calls.length){

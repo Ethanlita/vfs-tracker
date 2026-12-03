@@ -31,8 +31,17 @@ const sampleRecommendation = '用户选择了「用这次测量推荐」。请�
 function recommendationObservations(row, previous, effort, preference) {
   const a=row?.analysis;
   if(!a?.materialId || !a.algorithmVersion || !a.quality || !a.summary)return undefined;
-  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:measuredEvidence(a),
-    ...(previous?{previous:measuredEvidence(previous.analysis)}:{}),
+  function metrics(analysis) {
+    const values=measuredEvidence(analysis);
+    const {p10F0Hz,p90F0Hz}=analysis.summary;
+    if(analysis.quality.pitchComparable===true && Number.isFinite(p10F0Hz) && Number.isFinite(p90F0Hz) &&
+      Number.isFinite(values.medianF0Hz) && p10F0Hz>=25 && p10F0Hz<=values.medianF0Hz && values.medianF0Hz<=p90F0Hz && p90F0Hz<=1500) {
+      return {...values,p10F0Hz,p90F0Hz};
+    }
+    return values;
+  }
+  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:metrics(a),
+    ...(previous?{previous:metrics(previous.analysis)}:{}),
     ...(effort?{effort}:{}),...(preference && preference!=='unsure'?{preference}:{})};
 }
 
