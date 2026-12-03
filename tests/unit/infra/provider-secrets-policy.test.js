@@ -17,15 +17,20 @@ describe('线上模型凭据的部署权限', () => {
     expect(statements).toEqual([
       { Sid: 'SyncLiveProviderSecrets', Effect: 'Allow',
         Action: ['secretsmanager:GetSecretValue', 'secretsmanager:CreateSecret', 'secretsmanager:PutSecretValue'],
-        Resource: arns, Condition: { StringEquals: { 'token.actions.githubusercontent.com:sub': subject } } },
+        Resource: arns, Condition: { Bool: { 'aws:ViaAWSService': 'false' } } },
       { Sid: 'ResolveGeminiForCloudFormation', Effect: 'Allow',
         Action: 'secretsmanager:GetSecretValue', Resource: arns[2],
         Condition: { 'ForAnyValue:StringEquals': { 'aws:CalledVia': 'cloudformation.amazonaws.com' } } },
     ]);
-    expect(trust.Statement).toHaveLength(1);
-    expect(trust.Statement[0].Condition).toEqual({ StringEquals: {
-      'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-      'token.actions.githubusercontent.com:sub': subject,
-    } });
+    // 分支在角色入口校验，权限策略仅约束已获准会话的操作。
+    expect(trust.Statement).toEqual([{
+      Effect: 'Allow',
+      Principal: { Federated: 'arn:aws:iam::296821242554:oidc-provider/token.actions.githubusercontent.com' },
+      Action: 'sts:AssumeRoleWithWebIdentity',
+      Condition: { StringEquals: {
+        'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+        'token.actions.githubusercontent.com:sub': subject,
+      } },
+    }]);
   });
 });

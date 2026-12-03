@@ -180,7 +180,10 @@ python3 scripts/recover-voice-resources.py
 | OpenAI | `OPENAI_API_KEY` | `/vfs-tracker/live/providers/openai` |
 | Google | `GOOGLE_GEMINI_API`，也支持 `GEMINI_API_KEY`、`GOOGLE_API_KEY`，按此顺序取首个已设置值 | `/vfs-tracker/live/providers/gemini` |
 
-**首次启用。** 在 IAM 控制台打开 `vfs-tracker-github-actions-role`，核对它是仓库 Secret `AWS_ROLE_TO_ASSUME` 指定的角色。将 [部署角色信任策略](scripts/github-actions-trust-policy.json) 中的 GitHub OIDC 条件应用到该角色的信任关系，确认 audience 为 `sts.amazonaws.com`，subject 仅匹配 `repo:Ethanlita/vfs-tracker:ref:refs/heads/master`。在现有 `VFSTrackerDeployPolicy` 的 `Statement` 中合入 [仓库权限策略](scripts/github-actions-policy.json) 中的 `SyncLiveProviderSecrets` 和 `ResolveGeminiForCloudFormation` 两条，保留生产角色的其余授权。仓库中的 IAM 策略变更由管理员应用。
+**首次启用。** 在 IAM 控制台打开角色 `vfs-tracker-github-actions-role`，核对它对应仓库 Secret `AWS_ROLE_TO_ASSUME`，再依次保存两处设置。
+
+1. 打开「信任关系 → 编辑信任策略」，应用[部署角色信任策略](scripts/github-actions-trust-policy.json)。GitHub 的主体类型为 `Federated`，`aud` 为 `sts.amazonaws.com`，`sub` 精确匹配 `repo:Ethanlita/vfs-tracker:ref:refs/heads/master`。先保存这一步，确保只有指定分支能取得新的部署会话。
+2. 打开「权限 → VFSTrackerDeployPolicy → 编辑 → JSON」，将[权限策略中的两条授权](scripts/github-actions-policy.json)合入现有的 `Statement`，保留其他授权。`SyncLiveProviderSecrets` 用 `Bool` 下的 `aws:ViaAWSService` 等于 `"false"` 限定部署会话直接调用三个密钥。`ResolveGeminiForCloudFormation` 用 `aws:CalledVia` 限定 CloudFormation 代为读取 Gemini。若权限编辑器提示「服务 token.actions.githubusercontent.com 不存在」，检查是否仍在第一条授权中使用旧版 `token.actions.githubusercontent.com:sub` 条件，再按此处的权限 JSON 更新。
 
 部署会先校验账户并同步密钥，再发布知识索引。同步脚本把请求正文保存在可定位读取位置的匿名内存文件中，AWS CLI 通过继承的文件描述符读取正文。部署日志只输出 AWS 操作和错误类别。同步步骤使用 `GetSecretValue` 比较当前值，初次创建用 `CreateSecret`，更新用 `PutSecretValue`。三条资源 ARN 末尾的 `-??????` 匹配 AWS 为密钥添加的六个随机字符。CloudFormation 用于解析 Gemini 引用的权限仅覆盖 Gemini 的 `GetSecretValue`。可以用下面的只读命令核对实际栈身份；若返回服务角色 ARN，该角色也须具备同一条 `ResolveGeminiForCloudFormation` 权限。未指定服务角色的栈使用部署身份。
 
