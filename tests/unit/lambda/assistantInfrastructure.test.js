@@ -32,7 +32,7 @@ it('将三家模型密钥关联到服务端，并随 Gemini 凭据版本更新�
   const [template, workflow] = await Promise.all([
     readFile('infra/template-production.yaml', 'utf8'), readFile('.github/workflows/deploy-backend.yml', 'utf8'),
   ]);
-  const resources = template.split(/(?=^  [A-Za-z0-9]+:\s*$)/m);
+  const resources = template.split(/(?=^ {2}[A-Za-z0-9]+:\s*$)/m);
   const resource = name => resources.find(block => block.startsWith('  ' + name + ':'));
   const role = resource('AssistantRuntimeRole');
   const proxy = resource('GeminiProxyFunction');
