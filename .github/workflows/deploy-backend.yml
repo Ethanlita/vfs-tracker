@@ -185,6 +185,14 @@ jobs:
           aws sesv2 get-account --output json | jq -e '.SendingEnabled == true and .ProductionAccessEnabled == true' >/dev/null
           aws sesv2 get-email-identity --email-identity "$REMINDER_IDENTITY" --output json | jq -e '.VerifiedForSendingStatus == true' >/dev/null
 
+      - name: Synchronize production model credentials
+        id: provider_credentials
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+        run: python3 scripts/sync-provider-secrets.py
+
       - name: Publish or reuse the verified public knowledge index
         id: knowledge
         env:
@@ -199,14 +207,6 @@ jobs:
           if (!/^vs_[a-zA-Z0-9_-]+$/.test(vectorStoreId) || checks.length < 2) throw Error('Unverified knowledge index');
           appendFileSync(process.env.GITHUB_OUTPUT, 'store=' + vectorStoreId + '\n');
           NODE
-
-      - name: Synchronize production model credentials
-        id: provider_credentials
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
-        run: python3 scripts/sync-provider-secrets.py
 
       # One-time recovery of the #192 rollback. Other releases use the normal SAM path.
       - name: Reconcile retained voice resources from this stack
