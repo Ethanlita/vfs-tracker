@@ -78,12 +78,28 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-desktop.png'), animations:'disabled' });
   await openSkill(page, '分析一句话');
   const work = page.getByRole('region', { name:'本轮声音任务' });
-  await recordTones(page, work, 10);
-  const digest = await work.getByLabel('回放本次录音').evaluate(async audio => {
-    const bytes = await (await fetch(audio.src)).arrayBuffer();
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    return Array.from(hash, value => value.toString(16).padStart(2,'0')).join('');
+  // The preview allows blob: in media-src only. Hash the Blob handed to the player directly.
+  const digestReplay = await page.evaluateHandle(() => {
+    const blobs = new Map();
+    const create = URL.createObjectURL;
+    URL.createObjectURL = function (value) {
+      const url = create.call(this, value);
+      if (value instanceof Blob) blobs.set(url, value);
+      return url;
+    };
+    return async url => {
+      URL.createObjectURL = create;
+      const blob = blobs.get(url);
+      if (!blob?.size) throw new Error('No recording was attached to the replay player');
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+      return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+    };
   });
+  await recordTones(page, work, 10);
+  const player = work.getByLabel('回放本次录音');
+  await expect.poll(() => player.evaluate(audio => audio.readyState)).toBeGreaterThan(0);
+  const digest = await digestReplay.evaluate((hash, url) => hash(url), await player.getAttribute('src'));
+  await digestReplay.dispose();
   await expect(page.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
   await transcript.getByRole('button', { name:'发送本轮实测，请模型给建议' }).click();
   const measurementReply = replies.filter({ hasText:'这轮测量已记录' });
