@@ -1,0 +1,36 @@
+name: Verify pinned provider SDK locks
+on:
+  push:
+    branches: ['verify/provider-sdk-lockfiles-20261203']
+permissions:
+  contents: read
+jobs:
+  locks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Generate lockfiles and verify npm ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkgdir in . lambda-functions/gemini-proxy; do
+            (
+              cd "$pkgdir"
+              version=$(node -p "require('./package-lock.json').packages['node_modules/@aws-sdk/client-ssm'].version")
+              npm install --package-lock-only --save-exact --ignore-scripts --no-audit --no-fund "@aws-sdk/client-secrets-manager@$version"
+              npm ci --ignore-scripts --no-audit --no-fund
+              node --input-type=module -e "import {SecretsManagerClient,GetSecretValueCommand} from '@aws-sdk/client-secrets-manager'; if(!SecretsManagerClient||!GetSecretValueCommand)process.exit(1)"
+            )
+          done
+          git diff --name-only
+          python3 - <<'PY'
+          import base64,gzip,subprocess
+          for p in ['package.json','package-lock.json','lambda-functions/gemini-proxy/package.json','lambda-functions/gemini-proxy/package-lock.json']:
+              patch=subprocess.check_output(['git','diff','-U0','--no-color','--',p])
+              print('LOCKPATCH',p,subprocess.check_output(['git','hash-object',p],text=True).strip(),base64.b64encode(gzip.compress(patch)).decode())
+          PY
