@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { authenticatedPost } from '../../../src/api.js';
-import { assistantChat } from '../../../src/utils/voiceAssistantClient.js';
+import { assistantChat, withAssistantProgress } from '../../../src/utils/voiceAssistantClient.js';
 
 vi.mock('../../../src/api.js', () => ({ authenticatedPost: vi.fn(), requestPracticeCoach: vi.fn() }));
 
@@ -36,5 +36,48 @@ describe('resume after a completed summary and a timeout', () => {
     const onCheckpoint=vi.fn();
     await expect(assistantChat({message:'next',history},'owner',{onCheckpoint})).rejects.toMatchObject({code:'provider_timeout'});
     expect(onCheckpoint).not.toHaveBeenCalled();
+  });
+});
+
+describe('live assistant progress', () => {
+  it('polls the original owner and request, ignores a failed read and stops on completion', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish;
+      const turn=new Promise(resolve=>{finish=resolve;});
+      const callback=vi.fn();
+      let reads=0;
+      const post=vi.fn(async body=>{
+        if(body.mode==='voice_assistant')return turn;
+        if(++reads===1)throw Error('unavailable');
+        return {stages:['analyze','query_events','private argument']};
+      });
+      const result=withAssistantProgress({mode:'voice_assistant',requestId:'turn-1'},'alice',callback,post);
+      const progressId=post.mock.calls[0][0].progressId;
+      await vi.advanceTimersByTimeAsync(2600);
+      expect(post.mock.calls.filter(([body])=>body.mode==='voice_assistant')).toHaveLength(1);
+      expect(post).toHaveBeenCalledWith({mode:'assistant_action',op:'turn.progress',input:{requestId:'turn-1',progressId}},'alice');
+      expect(callback.mock.calls).toEqual([[['analyze','query_events']]]);
+      finish({reply:'done'});
+      await expect(result).resolves.toEqual({reply:'done'});
+      const count=post.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(post).toHaveBeenCalledTimes(count);
+    } finally {vi.useRealTimers();}
+  });
+  it('ignores a delayed poll response once its turn has finished', async () => {
+    vi.useFakeTimers();
+    try {
+      let finishTurn,finishRead;
+      const callback=vi.fn();
+      const turn=withAssistantProgress({mode:'voice_assistant',requestId:'t'},'alice',callback,
+        body=>body.op ? new Promise(resolve=>{finishRead=resolve;}) : new Promise(resolve=>{finishTurn=resolve;}));
+      await vi.advanceTimersByTimeAsync(700);
+      finishTurn({reply:'done'});
+      await turn;
+      finishRead({stages:['search_knowledge']});
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(callback).not.toHaveBeenCalled();
+    } finally {vi.useRealTimers();}
   });
 });

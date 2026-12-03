@@ -1,0 +1,19 @@
+.vc-thread-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .1rem;
+}
+.vc-thread-row .vc-thread-delete {
+  width: 2rem;
+  min-height: 2.25rem;
+  justify-content: center;
+  padding: 0;
+}
+.vc-thread-row .vc-thread-delete:hover svg { color: var(--vc-pink); }
+.vc-step-list { margin-block: .35rem; font-size: .8rem; color: var(--vc-muted); }
+.vc-step-list summary { width: fit-content; cursor: pointer; }
+.vc-step-list ol { padding-inline-start: 1.4rem; list-style: decimal; max-height: 7rem; overflow: auto; }
+@media (pointer: coarse) {
+  .vc-thread-row .vc-thread-delete { width: 2.75rem; min-height: 2.75rem; }
+}

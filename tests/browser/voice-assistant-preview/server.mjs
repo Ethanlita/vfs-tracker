@@ -52,6 +52,26 @@ function localDatabase() {
   return { store, storage };
 }
 
+// Mirror the request-scoped progress reader using the same fixture and profile as the backing store.
+function localProgress() {
+  const active = new Map();
+  const key = (owner, requestId, progressId) => JSON.stringify([owner, requestId, progressId]);
+  return {
+    async open(owner, requestId, progressId) {
+      const id = key(owner, requestId, progressId);
+      const stages = [];
+      active.set(id, stages);
+      return {
+        async record(stage) { if (stages.at(-1) !== stage) stages.push(stage); },
+        async close() { active.delete(id); },
+      };
+    },
+    async read(owner, requestId, progressId) {
+      return active.get(key(owner, requestId, progressId))?.slice() || [];
+    },
+  };
+}
+
 const quota = { limit: 24, remaining: 24 };
 const catalog = { defaultModelId: 'fixture', models: [
   { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
@@ -65,7 +85,7 @@ async function previewRecommendation(fixture, profile, input) {
   const model = '本机示范回复';
   return dispatchVoiceAssistant(
     { ...input, mode:'voice_assistant', modelId:'gpt-6-luna', expectedPoints:1 }, profile, null, {
-      store:fixture.dispatch, makeId:randomUUID,
+      store:fixture.dispatch, progress:fixture.progress, makeId:randomUUID,
       settings:async () => ({ dailyPoints:24, disabledModels:[], modelMultipliers:{} }),
       config:async () => ({ model }),
       reserve:async () => ({ ok:true, reservationToken:'preview-only' }),
@@ -117,7 +137,7 @@ async function initialize() {
     PRACTICE_REMINDERS_APP_URL: 'https://example.invalid/mypage?tab=practice#practice-reminder',
     PRACTICE_REMINDERS_UNSUBSCRIBE_URL: 'https://example.invalid/practice-reminders/unsubscribe',
   }).Content.Simple;
-  return { id: randomUUID(), dispatch, sampleMail: { subject: mail.Subject.Data, body: mail.Body.Text.Data } };
+  return { id: randomUUID(), dispatch, progress:localProgress(), sampleMail: { subject: mail.Subject.Data, body: mail.Body.Text.Data } };
 }
 
 async function readBody(req) {
@@ -175,21 +195,31 @@ export function voiceAssistantPreview() {
         if (!['a','b'].includes(profile) || typeof op !== 'string' || typeof input !== 'object' || !input) {
           send(res, 400, { error: '无效的示例账户或操作' }); return;
         }
+        if (op === 'turn.progress') {
+          const stages = await fixture.progress.read(profile, input.requestId, input.progressId);
+          send(res, 200, { success:true, stages }); return;
+        }
         if (op === 'catalog') { send(res, 200, catalog); return; }
         if (op === 'chat' && input.intent === 'exercise_recommendation') {
           const { status, body } = await previewRecommendation(fixture, profile, input);
           send(res, status, body); return;
         }
         if (op === 'chat') {
-          const [state, history] = await Promise.all([
-            fixture.dispatch(profile,'state.get'), fixture.dispatch(profile,'events.query', { limit: 5 }),
-          ]);
-          const answer = input.observations
-            ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
-            : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
-          send(res, 200, { success: true, reply: answer, model: '本机示范回复', quota, citations: [],
-            actions: [{ type: 'skill', skill: 'today_practice', label: '继续示例计划' }],
-            toolActivity: ['state.get', 'events.query'], trace: { fixture: true, state, history } }); return;
+          const progress = input.progressId && await fixture.progress.open(profile, input.requestId, input.progressId);
+          try {
+            await progress?.record('get_practice_state');
+            const state = await fixture.dispatch(profile,'state.get');
+            await progress?.record('query_events');
+            const history = await fixture.dispatch(profile,'events.query', { limit:5 });
+            await progress?.record('analyze');
+            const answer = input.observations
+              ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
+              : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
+            send(res, 200, { success:true, reply:answer, model:'本机示范回复', quota, citations:[],
+              actions:[{ type:'skill', skill:'today_practice', label:'继续示例计划' }],
+              toolActivity:['state.get','events.query'], trace:{ fixture:true, state, history } });
+          } finally { await progress?.close(); }
+          return;
         }
         send(res, 200, await fixture.dispatch(profile, op, input));
       } catch (error) {

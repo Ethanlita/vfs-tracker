@@ -43,7 +43,8 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.change(screen.getByRole('textbox',{name:'给练声助手发消息'}),{target:{value:'帮我记录医院复诊'}});
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
     await screen.findByText('请核对医院检查日期。');
-    expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}));
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}),
+      expect.objectContaining({onProgress:expect.any(Function)}));
     // 用正式服务的校验器验证页面实际发送的请求，避免本机会话字段进入线上协议。
     expect(validateTurn({ ...chat.mock.calls[0][0], mode:'voice_assistant' }).message).toBe('帮我记录医院复诊');
     const citation=new URL(screen.getByRole('link',{name:'练习说明'}).href);
@@ -84,6 +85,33 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(within(dialog).getByRole('button',{name:'关闭反馈窗口'}));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+  it('removes an undone turn from the next request and stops at the compacted prefix', async()=>{
+    const {chat,request}=setup();
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
+    const input=screen.getByRole('textbox',{name:'给练声助手发消息'});
+    const send=screen.getByRole('button',{name:'发送',exact:true});
+    const checkpoint={version:1,coveredMessages:2,summary:'昨天选了一句。'};
+    for(const [question,reply,compacted] of [['第一句','原先的回答',null],['换一句','要撤回的回答',checkpoint]]){
+      chat.mockResolvedValueOnce({success:true,reply,model:'开发模型',checkpoint:compacted});
+      fireEvent.change(input,{target:{value:question}});
+      fireEvent.click(send);
+      await screen.findByText(reply);
+    }
+    fireEvent.click(screen.getByRole('button',{name:'回滚上一轮',exact:true}));
+    const dialog=await screen.findByRole('dialog',{name:'回滚上一轮'});
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认回滚'}));
+    await waitFor(()=>expect(input).toHaveValue('换一句'));
+    expect(screen.queryByText('要撤回的回答')).not.toBeInTheDocument();
+    const blocked=screen.queryByRole('button',{name:'回滚上一轮',exact:true});
+    if(blocked)expect(blocked).toBeDisabled();
+    chat.mockResolvedValueOnce({success:true,reply:'新回答'});
+    fireEvent.change(input,{target:{value:'改一下问题'}});
+    fireEvent.click(send);
+    await screen.findByText('新回答');
+    expect(chat.mock.calls.at(-1)[0]).toMatchObject({message:'改一下问题',history:[],checkpoint});
+    expect(request.mock.calls.map(([op])=>op)).not.toContain('events.record');
+  });
+
   it('requests a recommendation once from the menu, preserving the unfinished message until the selected card appears', async () => {
     const { chat, request } = setup();
     await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
@@ -117,21 +145,14 @@ describe('VoiceAssistantWorkspace',()=>{
     expect(request.mock.calls.map(([op]) => op)).not.toContain('events.record');
   });
 
-  it('allows direct selection without quota and makes an empty-account recommendation check at zero points', async () => {
+  it('offers the recommendation flow directly at zero points without a manual library shortcut', async () => {
     const { chat } = setup({ remaining:0 });
     await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
-    fireEvent.click(screen.getByRole('button', { name:'自行选练习', exact:true }));
+    expect(screen.queryByRole('button', { name:'自行选练习', exact:true })).not.toBeInTheDocument();
     const log = screen.getByRole('log');
-    const card = await within(log).findByRole('button', { name:'轻哼与元音共鸣', exact:true });
-    fireEvent.click(card);
-    const work = await within(log).findByRole('region', { name:'本轮声音任务' });
-    expect(within(work).getByRole('heading', { name:'轻哼与元音共鸣' })).toBeVisible();
-    expect(chat).not.toHaveBeenCalled();
-    fireEvent.click(within(work).getByRole('button', { name:'返回对话' }));
     chat.mockResolvedValueOnce({ success:true, model:'练习引导', reply:'先用日常音量读一句。', actions:[
       { type:'skill', skill:'sentence_analysis', forRecommendation:true, label:'一句话嗓音分析' },
     ] });
-    fireEvent.click(screen.getByRole('button', { name:'练习功能', exact:true }));
     fireEvent.click(screen.getByRole('button', { name:'推荐练习卡', exact:true }));
     await within(log).findByRole('heading', { name:'一句话嗓音分析' });
     expect(chat).toHaveBeenCalledTimes(1);

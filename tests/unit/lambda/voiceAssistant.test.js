@@ -30,6 +30,23 @@ describe('authenticated assistant',()=>{
     expect(JSON.stringify(r.body)).not.toMatch(/secret-token|private-test-key/);
     expect(d.commit).toHaveBeenCalledTimes(1);expect(d.release).not.toHaveBeenCalled();
   });
+  it('reports each running tool before it executes and closes the progress lease on success or failure',async()=>{
+    const d=services([batch(call('query_events',{limit:1}),call('search_knowledge',{query:'呼吸'})),done]);
+    const record=vi.fn(),close=vi.fn();
+    d.progress={open:vi.fn(async()=>({record,close}))};
+    const body={...request,progressId:'attempt-1'};
+    const result=await dispatchVoiceAssistant(body,'ownerA',null,d);
+    expect(result.status).toBe(200);
+    expect(d.progress.open).toHaveBeenCalledWith('ownerA',request.requestId,'attempt-1');
+    expect(record.mock.calls.flat()).toEqual(['analyze','query_events','search_knowledge','analyze']);
+    expect(record.mock.invocationCallOrder[1]).toBeLessThan(d.store.mock.invocationCallOrder[0]);
+    expect(record.mock.invocationCallOrder[2]).toBeLessThan(d.search.mock.invocationCallOrder[0]);
+    expect(close).toHaveBeenCalledTimes(1);
+    d.config.mockRejectedValueOnce(Error('unavailable'));
+    expect((await dispatchVoiceAssistant(body,'ownerA',null,d)).status).toBe(502);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(d.commit).toHaveBeenCalledTimes(1);
+  });
   it('rebuilds twice when two tool rounds exceed the context window, preserving both receipts and one charge', async () => {
     const model = 'gpt-6.2-sol';
     const history = Array.from({length:24}, (_, i) => ({role:i % 2 ? 'assistant' : 'user', content:'练'.repeat(3000)}));

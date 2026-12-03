@@ -54,6 +54,9 @@ function fromStorage(data) {
   thread.conversation = (Array.isArray(data.conversation) ? data.conversation : [])
     .filter(row => row && typeof row.content === 'string')
     .map(row => row.id ? row : { ...row, id: crypto.randomUUID() });
+  // A retired standalone exercise picker can still occur in older tab snapshots.
+  if (thread.view === 'library') { thread.view=''; thread.skillAfterId=''; }
+  thread.conversation = thread.conversation.filter(row => !(row.role === 'skill' && row.actions?.[0]?.skill === 'exercise_library'));
   restoreCardAnchors(thread);
   return thread;
 }
@@ -125,7 +128,7 @@ function openThreads(ownerId) {
       activeId, initialThread: records.get(activeId).thread, storageIssue: storageIssue || unsaved.size > 0,
       threads: [...records.values()].sort((a,b) => b.updatedAt - a.updatedAt)
         .map(({thread, updatedAt}) => ({id:thread.id, title:titleOf(thread), updatedAt})),
-      newThread, selectThread, saveThread,
+      newThread, selectThread, saveThread, deleteThread,
     };
     listeners.forEach(notify => notify());
   }
@@ -166,6 +169,29 @@ function openThreads(ownerId) {
     activeId = id;
     persist(records.get(id));
     refresh();
+  }
+  function deleteThread(id) {
+    if (!records.has(id)) return false;
+    try {
+      // Remove both encodings before forgetting the record. A failed removal must remain retryable.
+      if (legacyId === id) {
+        storage.removeItem(legacyKey);
+        legacyId = undefined;
+      }
+      storage.removeItem(prefix + id);
+    } catch {
+      unsaved.add(id);
+      refresh();
+      return false;
+    }
+    records.delete(id);
+    unsaved.delete(id);
+    if (activeId === id) {
+      activeId = [...records.values()].sort((a,b) => b.updatedAt - a.updatedAt)[0]?.thread.id || add(emptyThread());
+      persist(records.get(activeId));
+    }
+    refresh();
+    return true;
   }
   function newThread() {
     if (isEmpty(records.get(activeId).thread)) return;

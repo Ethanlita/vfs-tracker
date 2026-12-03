@@ -1,4 +1,7 @@
 import { authenticatedPost, requestPracticeCoach } from '../api.js';
+import { assistantProgressLabels } from '../../lambda-functions/gemini-proxy/assistantProgressStages.mjs';
+
+export { assistantProgressLabels };
 
 const messages = {
   recommendation_history_unavailable: '暂时读不到近期声音记录。请重试推荐。',
@@ -34,7 +37,35 @@ export function assistantRequest(op, input = {}, owner) {
   return send({ mode: 'assistant_action', op, input }, owner);
 }
 
-export async function assistantChat(payload, owner, {onCheckpoint} = {}) {
+/**
+ * Poll only a read operation for this particular in-flight request. A new network attempt has a fresh
+ * progressId while retaining its existing billing requestId. Failed progress reads cannot repeat the turn.
+ */
+export async function withAssistantProgress(payload, owner, onProgress, post = send) {
+  if(!onProgress || !payload.requestId) return post(payload,owner);
+  const progressId=crypto.randomUUID();
+  let completed=false, timer, previous='';
+  async function poll() {
+    try {
+      const result=await post({mode:'assistant_action',op:'turn.progress',
+        input:{requestId:payload.requestId,progressId}},owner);
+      if(!completed && Array.isArray(result?.stages)) {
+        const stages=result.stages.filter(stage=>Object.hasOwn(assistantProgressLabels,stage));
+        const signature=stages.join('|');
+        if(stages.length && signature!==previous) {
+          previous=signature;
+          onProgress(stages);
+        }
+      }
+    } catch { /* The chat response is independent of its progress display. */ }
+    if(!completed) timer=setTimeout(poll,1000);
+  }
+  timer=setTimeout(poll,600);
+  try { return await post({...payload,progressId},owner); }
+  finally { completed=true; clearTimeout(timer); }
+}
+
+export async function assistantChat(payload, owner, {onCheckpoint,onProgress} = {}) {
   const history = payload.history || [];
   const original = payload.checkpoint?.coveredMessages || 0;
   let checkpoint = payload.checkpoint;
@@ -42,8 +73,8 @@ export async function assistantChat(payload, owner, {onCheckpoint} = {}) {
   for (let attempt = 0; ; attempt++) {
     const before = checkpoint?.coveredMessages || 0;
     try {
-      return await send({...payload, mode:'voice_assistant', history:history.slice(before-original),
-        ...(checkpoint ? {checkpoint} : {})}, owner);
+      return await withAssistantProgress({...payload, mode:'voice_assistant', history:history.slice(before-original),
+        ...(checkpoint ? {checkpoint} : {})}, owner, onProgress);
     } catch (error) {
       const next = error.checkpoint;
       if (!next || next.version !== 1 || !Number.isSafeInteger(next.coveredMessages) ||

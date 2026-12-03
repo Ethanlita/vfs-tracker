@@ -183,6 +183,7 @@ export const handler = async (event, context = {}) => {
     };
 
     // The practice ledger contains internal reservation IDs. Only its aggregate is shown by the coach API.
+    delete userProfile.assistantTurnProgress;
     delete userProfile.assistantWorkspace;
     delete userProfile.assistantRevision;
     delete userProfile.practiceCoachPoints;

@@ -269,13 +269,13 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
     catch(e){setError(e.message);}
   }
   if (!material) return <p role="alert">此演练材料暂不可用。<button onClick={onClose}>返回</button></p>;
-  return <section className="rounded-xl border bg-white p-5 space-y-4" aria-label="本轮声音任务">
+  return <section className="vc-task-card space-y-4" aria-label="本轮声音任务">
     <div className="flex flex-wrap items-start justify-between gap-2"><div>
       <h2 className="text-xl font-semibold">{test ? '交互式嗓音测试' : practice ? flow.exercise.title : '一句话嗓音分析'}</h2>
       <p className="text-sm text-gray-600">{test ? '第 '+(step+1)+' / '+TEST.length+' 项' : '录制本轮声音'}</p></div>
       <button className={button} disabled={disabled} onClick={onClose}>返回对话</button></div>
     <p>{practice ? flow.exercise.cue : material.kind==='vowel' ? '用舒服的音高和音量持续发这个元音，然后停下。' : '请用日常的速度和音量读出这句话。'}</p>
-    <p className="rounded-xl bg-violet-50 px-4 py-5 text-center text-xl font-semibold leading-relaxed" aria-label="本步材料">{material.text}</p>
+    <p className="vc-task-material" aria-label="本步材料">{material.text}</p>
     {scale && !stop && <PitchSteps offsets={offsets} step={step} base={base} targets={targets} measured={measured}
       latest={current?.analysis} disabled={disabled} onStep={setStep} onPlaying={setTonePlaying}/>}
     {onset && !stop && <p className="rounded-xl bg-violet-50 p-4 text-center">{step===0 ?
@@ -295,8 +295,8 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
     </details>}
     {current?.analysis && askTimbre && <fieldset className="space-y-2" disabled={disabled}>
       <legend className="text-sm font-semibold">这一遍的自评（选填）</legend>
-      {askLocation && <label className="block text-sm">发声时，哪里有振感？
-        <select className={field+' ml-2'} value={selfReport?.vibrationLocation || ''}
+      {askLocation && <label className="vc-task-field">发声时，哪里有振感？
+        <select className="vc-task-select" value={selfReport?.vibrationLocation || ''}
           onChange={e=>editReport('vibrationLocation',e.target.value)}>
           <option value="">跳过</option>
           {Object.entries(VIBRATION_LOCATIONS).map(([value,label])=><option key={value} value={value}>{label}</option>)}
@@ -318,9 +318,9 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
         scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '这一步会发送所示材料、音高、电平、有声覆盖和自评，原始音频留在本机。'}</p>
     </div>}
     <div className="flex gap-3 flex-wrap">
-      <label>费力度 <select className={field} value={effort} onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
+      <label className="vc-task-field">费力度 <select className="vc-task-select" value={effort} onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
         <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option><option value="high">很费力</option><option value="pain">疼痛</option></select></label>
-      {(previous || (onset && step===1)) && <label>回听偏好 <select className={field} value={preference} onChange={e=>setPreference(e.target.value)}>
+      {(previous || (onset && step===1)) && <label className="vc-task-field">回听偏好 <select className="vc-task-select" value={preference} onChange={e=>setPreference(e.target.value)}>
         <option value="unsure">不确定</option><option value="previous">上一遍</option><option value="current">这一遍</option><option value="same">差不多</option></select></label>}
     </div>
     {stop && <p role="status">{insight()}</p>}

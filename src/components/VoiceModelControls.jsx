@@ -44,7 +44,7 @@ function QuotaRing({ quota, menuOpen }) {
       aria-controls={isOpen ? detailId : undefined} aria-describedby={isOpen ? detailId : undefined}
       className="vc-quota-trigger"
       onClick={() => setState(current => current === 'pinned' ? 'closed' : 'pinned')}>
-      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 26 26" fill="none" aria-hidden="true">
         <circle cx="13" cy="13" r="10" stroke="#f4cddd" strokeWidth="3" />
         {percent > 0 && <circle cx="13" cy="13" r="10" pathLength="100" stroke="currentColor"
           strokeWidth="3" strokeDasharray={`${percent} 100`} transform="rotate(-90 13 13)" />}
@@ -100,7 +100,7 @@ export default function VoiceModelControls({ catalog, model, onModel, disabled }
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content aria-labelledby={menuTitleId} className="vc-model-menu" side="top" sideOffset={8}
-          align="start" collisionPadding={8}>
+          align="end" collisionPadding={8}>
           <DropdownMenu.Label id={menuTitleId} className="vc-model-heading">选择模型</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={model || ''} onValueChange={onModel}>
             {rows.map(row => <DropdownMenu.RadioItem key={row.id} value={row.id} disabled={!row.available}

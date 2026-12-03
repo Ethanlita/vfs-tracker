@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { lastVoiceTurn, restoreVoiceTurn } from '../../../src/utils/voiceThreadRollback.js';
 import { useVoiceThreads } from '../../../src/hooks/useVoiceThreads.js';
 
 beforeEach(() => { sessionStorage.clear(); });
@@ -99,6 +100,41 @@ describe('assistant tab threads', () => {
     expect(restored.view).toBe('');
   });
 
+  it('deletes inactive and last active threads durably without touching another account', () => {
+    const bobKey='vfs-assistant:threads:v2:bob:shared';
+    sessionStorage.setItem(bobKey,JSON.stringify({thread:{id:'shared',conversation:[]}}));
+    sessionStorage.setItem('vfs-assistant:tab:v1:alice',JSON.stringify({version:1,id:'shared',draft:'旧记录'}));
+    const hook=renderHook(()=>useVoiceThreads('alice'));
+    expect(hook.result.current.activeId).toBe('shared');
+    act(()=>hook.result.current.newThread());
+    const second=hook.result.current.activeId;
+    act(()=>{expect(hook.result.current.deleteThread('shared')).toBe(true);});
+    expect(hook.result.current.activeId).toBe(second);
+    expect(sessionStorage.getItem('vfs-assistant:tab:v1:alice')).toBeNull();
+    expect(sessionStorage.getItem(bobKey)).not.toBeNull();
+    act(()=>{expect(hook.result.current.deleteThread(second)).toBe(true);});
+    const fresh=hook.result.current.activeId;
+    expect(fresh).not.toBe(second);
+    expect(hook.result.current.initialThread.conversation).toEqual([]);
+    hook.unmount();
+    const restored=renderHook(()=>useVoiceThreads('alice'));
+    expect(restored.result.current.threads.map(t=>t.id)).toEqual([fresh]);
+  });
+
+  it('retains a thread if storage refuses deletion and allows retry', () => {
+    const hook=renderHook(()=>useVoiceThreads('alice'));
+    const id=hook.result.current.activeId;
+    act(()=>hook.result.current.saveThread({id,draft:'草稿'}));
+    const remove=vi.spyOn(Storage.prototype,'removeItem').mockImplementationOnce(()=>{throw Error('storage_unavailable');});
+    try {
+      act(()=>{expect(hook.result.current.deleteThread(id)).toBe(false);});
+      expect(hook.result.current.initialThread.draft).toBe('草稿');
+      expect(hook.result.current.storageIssue).toBe(true);
+    } finally { remove.mockRestore(); }
+    act(()=>{expect(hook.result.current.deleteThread(id)).toBe(true);});
+    expect(hook.result.current.activeId).not.toBe(id);
+  });
+
   it('keeps the previous saved snapshot after quota errors and retries the active thread', () => {
     const hook = renderHook(() => useVoiceThreads('alice'));
     const id = hook.result.current.activeId;
@@ -114,5 +150,37 @@ describe('assistant tab threads', () => {
     } finally { write.mockRestore(); }
     act(() => hook.result.current.saveThread({id,draft:'还在内存'}));
     expect(hook.result.current.storageIssue).toBe(false);
+  });
+});
+
+describe('local turn rollback', () => {
+  it('restores shortcut turns and excludes later recordings, event drafts and tool evidence', () => {
+    const flow={skill:'sentence_analysis',itemId:'old'};
+    const kept={id:'old',status:'analyzed',hasRecording:true};
+    const savedBlob=new Blob(['sample']);
+    const audit=[{name:'audio.analyzed',data:kept},{name:'assistant.chat.request'},
+      {name:'audio.analyzed',data:{id:'new'}},{name:'events.record',data:{result:{eventId:'saved'}}}];
+    const marker={historyStart:0,auditStart:1,attemptCount:1,draftCount:1,draft:'原草稿',view:'capture',flow,skillAfterId:'card'};
+    const conversation=[{id:'card',role:'skill',content:'采样'},{id:'chosen',role:'assistant',intent:'exercise_recommendation',content:'选这张',rollback:marker},
+      {role:'assistant',model:'本机练习记录',content:'已保存',receipt:{eventId:'saved'}}];
+    const history=[{role:'user',content:'用户选择推荐'},{role:'assistant',content:'选这张',evidence:'此段随回复撤回'}];
+    const target=lastVoiceTurn(conversation,history,null,audit);
+    expect(target).toMatchObject({id:'chosen',conversationStart:1});
+    const before=restoreVoiceTurn(target,{conversation,history,attempts:[{...kept,blob:savedBlob},{id:'new'}],audit,
+      drafts:new Map([['old',{payload:{}}],['new',{payload:{}}]]),draft:'刚写的新草稿'});
+    expect(before).toMatchObject({conversation:[conversation[0]],history:[],attempts:[{...kept,blob:savedBlob}],
+      audit:[audit[0]],draft:'刚写的新草稿',view:'',flow:null,skillAfterId:''});
+    expect([...before.drafts.keys()]).toEqual(['old']);
+  });
+
+  it('checks repeated legacy turns against the matching request and checkpoint', () => {
+    const pair=[{role:'user',content:'问题'},{role:'assistant',content:'回答'}];
+    const audit=['first','second'].flatMap(requestId=>[
+      {name:'assistant.chat.request',data:{requestId,message:'问题'}},
+      {name:'assistant.chat.result',data:{requestId,result:{reply:'回答'}}}]);
+    const conversation=[pair[0],{...pair[1],id:'first',boundary:{auditEnd:2}},pair[0],{...pair[1],id:'second',boundary:{auditEnd:4}}];
+    expect(lastVoiceTurn(conversation,[...pair,...pair],{coveredMessages:2},audit)).toMatchObject({
+      id:'second',conversationStart:2,marker:{historyStart:2,auditStart:2}});
+    expect(lastVoiceTurn(conversation.slice(0,2),pair,{coveredMessages:2},audit.slice(0,2)).reason).toContain('摘要');
   });
 });

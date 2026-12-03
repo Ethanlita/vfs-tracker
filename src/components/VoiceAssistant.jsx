@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { lastVoiceTurn, restoreVoiceTurn } from '../utils/voiceThreadRollback.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useDocumentMeta } from '../hooks/useDocumentMeta.js';
 import { assistantChat, assistantRequest } from '../utils/voiceAssistantClient.js';
 import { requestPracticeCoach } from '../api.js';
 import { practiceCoachCatalog } from '../utils/practiceCoachBridge.js';
 import VoiceAssistantPlans from './VoiceAssistantPlans.jsx';
-import PreReleaseBadge from './PreReleaseBadge.jsx';
 import VoiceFeedbackDialog from './VoiceFeedbackDialog.jsx';
 import VoiceConversationView from './VoiceConversationView.jsx';
 import { useVoiceThreads } from '../hooks/useVoiceThreads.js';
@@ -24,7 +23,6 @@ const dayFormatter = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const getCatalog = async owner => practiceCoachCatalog(await requestPracticeCoach({mode:'practice_coach_catalog'},owner));
 const diagnostic = error => error?.message || '请求失败，请再试一次。';
 const recommendationIntent = 'exercise_recommendation';
-const libraryAction = {type:'skill',skill:'exercise_library',label:'自行选练习'};
 const menuRecommendation = '用户选择了「推荐练习卡」。请结合本次可用测量和近期记录，推荐一项练习，并说明依据与下一遍怎样验证。';
 const sampleRecommendation = '用户选择了「用这次测量推荐」。请根据这句朗读的测量推荐一项练习，并说明下一遍怎样验证。';
 
@@ -121,11 +119,11 @@ function Proposal({action,disabled,proposalId,receipt,onApply,onSaved}) {
 }
 export function VoiceAssistantWorkspace(props) {
   const threads=useVoiceThreads(props.ownerId);
-  return <VoiceThreadWorkspace key={threads.activeId} {...props} threads={threads} />;
+  return <VoiceThreadWorkspace key={props.ownerId+':'+threads.activeId} {...props} threads={threads} />;
 }
 function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loadCatalog=getCatalog,threads}) {
   const request=useCallback((op,input)=>customRequest?customRequest(op,input):assistantRequest(op,input,ownerId),[customRequest,ownerId]);
-  const chat=useCallback((input,options)=>customChat?customChat(input):assistantChat(input,ownerId,options),[customChat,ownerId]);
+  const chat=useCallback((input,options)=>customChat?customChat(input,options):assistantChat(input,ownerId,options),[customChat,ownerId]);
   const [tab]=useState(()=>threads.initialThread);
   const {saveThread}=threads;
   const [conversation,setConversation]=useState(tab.conversation || []);
@@ -133,6 +131,9 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const [draft,setDraft]=useState(tab.draft || '');
   const [pending,setPending]=useState('');
   const [compacting,setCompacting]=useState(false);
+  const [progress,setProgress]=useState([]);
+  const [chatPending,setChatPending]=useState(false);
+  const [panelVersion,setPanelVersion]=useState(0);
   const [retryLoad,setRetryLoad]=useState(false);
   const [recommendationRetry,setRecommendationRetry]=useState(tab.recommendationRetry || null);
   const [feedback,setFeedback]=useState(null);
@@ -159,6 +160,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const audit=useRef(tab.audit || []);
   const attemptsRef=useRef(attempts);
   const retryTurn=useRef(null);
+  const progressRequest=useRef(null);
   const eventDrafts=useRef(new Map(tab.drafts || []));
   const previousDay=useRef(day);
   const allBusy=busy||subBusy||opening;
@@ -232,9 +234,9 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     const {skill,cardId}=action;
     setSkillAfterId(anchorId);
     setTodayOpen(skill==='today_practice' && startToday);
-    if(skill===recommendationIntent || skill===libraryAction.skill || skill==='plan_management' || skill==='today_practice') {
+    if(skill===recommendationIntent || skill==='plan_management' || skill==='today_practice') {
       setFlow(null);
-      setView(skill===recommendationIntent?'cards':skill===libraryAction.skill?'library':'plans');
+      setView(skill===recommendationIntent?'cards':'plans');
       return null;
     }
     const exercise=skill==='interactive_practice' ? EXERCISES.find(card=>card.id===cardId) || EXERCISES[0] : null;
@@ -253,9 +255,6 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       return;
     }
     setRecommendationRetry(null);setError('');
-    if(skill===libraryAction.skill) {
-      openSkill(libraryAction,anchorId || addSkillCard(libraryAction));return;
-    }
     const definition=SKILLS.find(row=>row.id===skill);
     if(!definition)return;
     const exercise=skill==='interactive_practice' && EXERCISES.find(card=>card.id===cardId);
@@ -289,13 +288,18 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       requestId=retryTurn.current.id;
       setPending(content);
     }
-    lock.current=true;setBusy(true);setError('');
+    const rollback={historyStart:history.length,auditStart:audit.current.length,attemptCount:attemptsRef.current.length,
+      draftCount:eventDrafts.current.size,draft,view,flow,skillAfterId};
+    const progressToken={};progressRequest.current=progressToken;
+    lock.current=true;setBusy(true);setChatPending(true);setProgress([]);setError('');
     try {
       const payload={message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,localDate:localDay(),
         ...(recommendation?{intent:recommendationIntent}:{}),requestId,history:history.slice(checkpoint?.coveredMessages || 0),...(checkpoint?{checkpoint}:{}),...(observations?{observations}: {})};
       const {history:sentHistory,...meta}=payload;
       log('assistant.chat.request',{...meta,checkpoint:undefined,historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length});
-      const response=await chat(payload,{onCheckpoint:next=>{
+      const response=await chat(payload,{onProgress:steps=>{
+        if(alive.current && progressRequest.current===progressToken)setProgress(steps);
+      },onCheckpoint:next=>{
         if(alive.current && usableCheckpoint(next,history.length)){
           setCheckpoint(next);
           setCompacting(true);
@@ -304,7 +308,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       if(response.success===false || typeof response.reply!=='string')throw Error(response.error || '模型没有返回有效回复。');
       if(!alive.current)return;
       const answer={id:uid(),role:'assistant',content:response.reply,...(recommendation?{intent:recommendationIntent}:{}),
-        model:response.model || model,actions:Array.isArray(response.actions)?response.actions.filter(Boolean):[],citations:response.citations || [],toolActivity:response.toolActivity || []};
+        model:response.model || model,rollback,actions:Array.isArray(response.actions)?response.actions.filter(Boolean):[],citations:response.citations || [],toolActivity:response.toolActivity || []};
       const trace=response.trace?{...response.trace,context:{...response.trace.context,history:undefined,
         historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length}}:undefined;
       log('assistant.chat.result',{requestId,result:{...response,trace}});
@@ -330,7 +334,23 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       if(!recommendation)setDraft('');
       setRecommendationRetry(null);retryTurn.current=null;
     }catch(e){if(alive.current && usableCheckpoint(e.checkpoint,history.length))setCheckpoint(e.checkpoint);log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
-    finally{lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);}}
+    finally{progressRequest.current=null;lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);setProgress([]);setChatPending(false);}}
+  }
+  const latestTurn=lastVoiceTurn(conversation,history,checkpoint,audit.current);
+  function rollbackTurn(id) {
+    if(allBusy || lock.current || !latestTurn?.marker || latestTurn.id!==id)return;
+    const before=restoreVoiceTurn(latestTurn,{conversation,history,draft,attempts:attemptsRef.current,
+      audit:audit.current,drafts:eventDrafts.current});
+    audit.current=before.audit;eventDrafts.current=before.drafts;attemptsRef.current=before.attempts;
+    setConversation(before.conversation);setHistory(before.history);setAttempts(before.attempts);setDraft(before.draft);
+    setFlow(before.flow);setView(before.view);setSkillAfterId(before.skillAfterId);setPanelVersion(v=>v+1);
+    setFeedback(null);setTodayOpen(false);setRecommendationRetry(null);retryTurn.current=null;setError('');
+  }
+  function deleteThread(id) {
+    if(allBusy || lock.current)return false;
+    const removed=threads.deleteThread(id);
+    if(!removed)setError('这条对话未能从本标签页删除，请重试。');
+    return removed;
   }
   function updateAttempt(row) {
     const existing=attemptsRef.current;const i=existing.findIndex(r=>r.id===row.id);
@@ -418,7 +438,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const contextComplete=sessionRounds.every(row=>audioRows.has(row.recordingId || row.id));
   function makeSnapshot(){
     return {schemaVersion:1,sessionId:startId,recordedAt:cutoff?.recordedAt,localDate:cutoff?.day,timezone:dayFormatter,
-      conversation:messagesThroughReply.map(row=>{const message={...row};delete message.boundary;return message;}),toolCalls:toolsThroughReply,
+      conversation:messagesThroughReply.map(row=>{const message={...row};delete message.boundary;delete message.rollback;return message;}),toolCalls:toolsThroughReply,
       workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(stripAudio),
       modelId:cutoff?.modelId,contextScope:cutoff?'through-selected-reply':'conversation-only'};
   }
@@ -430,14 +450,11 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
           根据声音状态推荐{selected?' · 模型选卡 '+selected.multiplier+' 点':''}
         </button>}
     </section>}
-    {view==='library' && <section className={panel} aria-label="自行选练习"><h2 className="text-xl font-semibold">自行选练习</h2>
-      {EXERCISES.map(card=><button type="button" key={card.id} className={btn} disabled={allBusy} onClick={()=>launch('interactive_practice',card.id)}>{card.title}</button>)}
-      <Link to="/practice-coach" className="block text-violet-700 underline">进入 A/B 练声室，试听同字或单独授权 Gemini 听评<PreReleaseBadge /></Link></section>}
-    {view==='plans' && <VoiceAssistantPlans ref={plans} state={state} day={day} request={call} exercises={EXERCISES}
+    {view==='plans' && <VoiceAssistantPlans key={panelVersion} ref={plans} state={state} day={day} request={call} exercises={EXERCISES}
       busy={busy||opening} onBusyChange={setSubBusy} onStateChange={receiveState} onError={setError}
       onStart={({session,item})=>{const ex=EXERCISES.find(e=>e.id===item.exerciseId);if(ex)startFlow('interactive_practice',ex,session,item);
         else setError('当前版本无法打开该计划项目。请在计划编辑器中选择支持的练习卡。');}}/>}
-    {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId} flow={flow} attempts={attempts} busy={allBusy}
+    {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId+':'+panelVersion} flow={flow} attempts={attempts} busy={allBusy}
       recommendationCost={selected?.multiplier} onEffortChange={effort=>setFlow(f=>f?{...f,effort}:f)}
       onRecommend={(current,previous,effort,preference)=>send(sampleRecommendation,
         recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId})}
@@ -454,13 +471,16 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     if(window.location.hash==='#assistant-feedback')window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
   }
   return <VoiceConversationView threads={threads.threads} activeId={startId} onSelect={threads.selectThread} onNew={threads.newThread}
+    onDeleteThread={deleteThread} onRollback={rollbackTurn} latestModelReplyId={latestTurn?.id}
+    rollbackId={latestTurn?.marker?latestTurn.id:undefined} rollbackReason={latestTurn?.reason}
+    progress={progress} chatPending={chatPending}
     conversation={conversation} draft={draft} onDraft={setDraft} onSend={()=>send(draft)} model={model} onModel={setModel}
     catalog={catalog} disabled={allBusy} busy={busy} canSend={Boolean(selected)}
     error={error || (recommendationRetry && !busy && !opening?'上次推荐尚未完成，可以继续。':'')}
     onRetry={retryLoad?loadWorkspace:recommendationRetry?retryRecommendation:undefined} retryLabel={retryLoad?undefined:'重试推荐'}
     onFeedback={m=>setFeedback({reply:m || null})} onLaunch={launch} skillAfterId={skillAfterId} skillPanel={view?skillPanel:null}
     skillKey={flow?.itemId || view} storageWarning={threads.storageIssue?'本标签页存储空间不足或不可用。刷新可能丢失新内容。':''}
-    pendingMessage={pending} compacting={compacting} renderActions={m=>m.receipt ? <VoicePracticeReceipt receipt={m.receipt} attempts={attempts}/> : m.actions?.map((action,i)=>action.type==='skill' && (SKILLS.some(s=>s.id===action.skill) || (m.role==='skill' && action.skill===libraryAction.skill))
+    pendingMessage={pending} compacting={compacting} renderActions={m=>m.receipt ? <VoicePracticeReceipt receipt={m.receipt} attempts={attempts}/> : m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
             ? (view && m.id===skillAfterId ? null :
               <button type="button" className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId,m.id,action)}>
                 {view==='capture' || view==='plans'?'切换到':'打开'}{action.label || '练习卡'}

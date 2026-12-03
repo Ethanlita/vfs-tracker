@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
+import { withAssistantProgress } from '../../../src/utils/voiceAssistantClient.js';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 import { ProfilePracticeWorkspace } from '../../../src/components/ProfilePracticeSettings.jsx';
 import '../../../src/index.css';
@@ -39,7 +40,11 @@ export function Preview({ fixtureId, sampleMail }) {
       if (path !== '/practice-reminders' || expectedOwner !== owner) throw new Error('示例账户或提醒路径不匹配。');
       return request('reminder.preferences', body);
     };
-    return { request, reminderRequest, chat: input => request('chat', input), loadCatalog: () => request('catalog', {}) };
+    function chat(input, { onProgress } = {}) {
+      return withAssistantProgress({ ...input, mode:'voice_assistant' }, owner, onProgress, body =>
+        body.mode === 'assistant_action' ? request(body.op, body.input) : request('chat', body));
+    }
+    return { request, reminderRequest, chat, loadCatalog: () => request('catalog', {}) };
   }, [profile, fixtureId]);
   const ownerId = 'local-preview-' + fixtureId + '-' + profile;
   return <BrowserRouter>
