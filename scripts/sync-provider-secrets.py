@@ -24,16 +24,23 @@ class AwsError(RuntimeError):
 
 
 def aws_command(service, operation, payload):
-    """用标准输入传递请求 JSON，返回解析后的响应；拒绝输出原始 stderr。"""
-    cmd = ["aws", "--no-cli-pager", "--region", REGION, "--output", "json", service,
-           operation, "--cli-input-json", "file:///dev/stdin"]
+    """通过 Linux 匿名内存文件传递请求，供 CLI 多次读取，返回解析结果或脱敏错误。"""
     env = {k: v for k, v in os.environ.items() if k not in PROVIDERS.values()}
-    result = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, env=env)
+    # CLI v2 在处理 --cli-input-json 时可能多次打开参数文件；管道第二次读取会得到空数据。
+    with os.fdopen(os.memfd_create("vfs-provider-request"), "w+", encoding="utf-8") as request:
+        json.dump(payload, request)
+        request.seek(0)
+        fd = request.fileno()
+        cmd = ["aws", "--no-cli-pager", "--region", REGION, "--output", "json", service, operation,
+               "--cli-input-json", f"file:///proc/self/fd/{fd}"]
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, pass_fds=(fd,),
+                                capture_output=True, text=True, env=env)
     if result.returncode:
         # CLI 的参数校验错误也可能带有请求正文，因此只显示已知的错误分类。
         match = re.search(r"An error occurred \(([A-Za-z0-9]+)\)", result.stderr)
         safe_codes = {"ResourceNotFoundException", "ResourceExistsException", "AccessDeniedException",
-                      "InvalidRequestException", "ThrottlingException", "DecryptionFailure", "EncryptionFailure"}
+                      "InvalidRequestException", "ThrottlingException", "DecryptionFailure", "EncryptionFailure",
+                      "ParamValidation", "ExpiredToken", "InvalidClientTokenId", "SignatureDoesNotMatch"}
         code = match[1] if match and match[1] in safe_codes else "AWSCommandFailed"
         raise AwsError(operation, code)
     try:
