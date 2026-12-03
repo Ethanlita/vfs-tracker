@@ -3,6 +3,7 @@ import { BreathingPractice, OnsetObservation, PitchSteps } from './VoiceGuidedSt
 import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, selfReportText, stepPitch, VIBRATION_LOCATIONS } from '../utils/guidedVoicePractice.js';
 import { Link } from 'react-router-dom';
 import Recorder from './Recorder.jsx';
+import VoiceWaveformEditor from './VoiceWaveformEditor.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { analyzeVoiceSampleInWorker } from '../utils/voiceAssistantAcousticsClient.js';
 import { createTemporaryAudioContext } from '../utils/audioContextManager.js';
@@ -15,6 +16,7 @@ const timbreCards = new Set(['lightness','self-review','anchor-ab','transfer-rea
 const field = 'rounded border border-gray-300 px-2 py-1';
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 
+/** 将录音或本机导入文件解码成声学分析和波形编辑共用的单声道采样。 */
 async function decodeMono(blob) {
   if (!blob.size || blob.size > 32 * 1024 * 1024) throw Error('这次录音无效或超过 32 MB，请重新录制。');
   const {context,close} = createTemporaryAudioContext();
@@ -30,6 +32,16 @@ async function decodeMono(blob) {
   } finally { await close(); }
 }
 
+/** 在分配解码缓冲前验证用户选取的 WAV 文件头。 */
+async function checkWaveFile(file) {
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const container = String.fromCharCode(...header.slice(0, 4));
+  const format = String.fromCharCode(...header.slice(8, 12));
+  if (!/\.wave?$/i.test(file.name) || !['RIFF', 'RIFX', 'RF64'].includes(container) || format !== 'WAVE') {
+    throw Error('请选择同一材料的 WAV 录音文件。');
+  }
+}
+
 function sec(value) { return numberText(value,2); }
 
 function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk}) {
@@ -38,7 +50,8 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk}) {
   const end = useRef(null);
   const [url,setUrl] = useState('');
   const [selected,setSelected] = useState(0);
-  const [edit,setEdit] = useState(null);
+  const [editing,setEditing] = useState(false);
+  const [decoded,setDecoded] = useState(null);
   const [failure,setFailure] = useState('');
   useEffect(() => {
     if (!row.blob) return;
@@ -62,12 +75,19 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk}) {
     if(measured.length>=3)fields.push('可测得的音高点（Hz） '+measured.map(v=>numberText(v)).join('、'));
     return fields.join('，') || '本字可用测量不足';
   }
-  function editBounds() {
-    setEdit(material.syllables.map((_,i) => {
-      const s = analysis.syllables[i];
-      return s ? [String(s.startSec),String(s.endSec)] : ['',''];
-    }));
-    setFailure('');
+  useEffect(() => {
+    if (!editing) return;
+    let cancelled = false;
+    decodeMono(row.blob).then(data => {
+      if (!cancelled) setDecoded(data);
+    }).catch(e => {
+      if (!cancelled) { setFailure(e.message || '无法读取录音波形。'); setEditing(false); }
+    });
+    return () => { cancelled = true; };
+  }, [editing, row.blob]);
+  function closeEditor() {
+    setEditing(false);
+    setDecoded(null);
   }
   return <div className="space-y-3">
     {url && <audio controls ref={audio} src={url} className="w-full" aria-label="回放本次录音"
@@ -106,22 +126,13 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk}) {
         </details>}
       </div>}
       {!analysis.syllables.length && <p className="text-sm text-gray-600">{analysis.alignment.reason}</p>}
-      {material.syllables?.length > 1 && row.blob && <button className={button} onClick={editBounds}>手动校准字界</button>}
-      {edit && <fieldset className="space-y-2">
-        <legend>按原句顺序标记每个字的起止秒数</legend>
-        {edit.map((range,i) => <div key={i} className="flex flex-wrap gap-2 items-center">
-          <span>{i+1}. {material.syllables[i].char}</span>
-          {range.map((v,k) => <input key={k} className={field+' w-24'} aria-label={`第${i+1}字${k ? '结束' : '开始'}秒`}
-            value={v} type="number" min="0" step="0.01" onChange={e => setEdit(edit.map((r,j) => i===j ? r.map((n,b)=>k===b?e.target.value:n) : r))} />)}
-          <button className={button} onClick={() => {const [a,b]=range.map(Number); if (b>a && a>=0) replay(a,b);}}>回听</button>
-        </div>)}
-        <button className={button} onClick={async () => {
-          try {
-            if (edit.flat().some(v=>v.trim()==='')) throw Error('请为每个字填入起止秒数。');
-            await onEdit(row,edit.map(r=>r.map(Number))); setEdit(null); setFailure('');
-          } catch (e) { setFailure(e.message); }
-        }}>确认字界并重新计算</button> <button className={button} onClick={()=>setEdit(null)}>取消</button>
-      </fieldset>}
+      {material.syllables?.length > 1 && row.blob && !editing &&
+        <button type="button" className={button} onClick={() => { setFailure(''); setEditing(true); }}>手动校准字界</button>}
+      {editing && (decoded ? <VoiceWaveformEditor decoded={decoded} syllables={material.syllables}
+        initialSelected={selected} initialBounds={analysis.syllables} guides={analysis.alignment.candidateBoundarySec} playerRef={audio}
+        onSave={async (bounds, data, index) => { await onEdit(row, bounds, data); setSelected(index); closeEditor(); }}
+        onCancel={closeEditor} /> : <p role="status">正在读取本机录音波形…
+          <button type="button" className={button} onClick={closeEditor}>取消</button></p>)}
     </>}
     {row.error && <p role="alert">{row.error}</p>}
     {failure && <p role="alert">{failure}</p>}
@@ -188,28 +199,38 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
   const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
   const stop = ['high','pain'].includes(effort);
   const disabled = busy || working || recording || tonePlaying;
-  async function analyzeRecording(blob) {
-    if (!blob || locked.current || busy || tonePlaying) return;
+  /** 麦克风录音和用户选取的同句 WAV 共用解码、分析与本机回放流程。 */
+  async function analyzeRecording(blob, source = 'microphone') {
+    const importing = source === 'local_import';
+    if (!blob || locked.current || busy || tonePlaying || (importing && recording)) return;
     const row = {id:crypto.randomUUID(),sessionId:flow.sessionId,itemId:flow.itemId,materialId,
-      createdAt:new Date().toISOString(),source:'microphone',blob,status:'analyzing',
+      createdAt:new Date().toISOString(),source,blob,status:'analyzing',
       ...((scale || onset) ? { guided: { mode, version:GUIDED_VERSION, step, ...(scale && step>0 ? {anchor:scaleBaseRow.id, targetHz:targets[step]} : {}) } } : {})};
-    locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);setError('');onAttempt(row);
+    locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);setError('');
+    let added = !importing;
+    if (added) onAttempt(row);
     try {
+      if (importing) await checkWaveFile(blob);
       const {pcm,rate} = await decodeMono(blob);
+      if (!alive.current) return;
+      if (importing) { onAttempt(row); added = true; }
       const reference = references.current.get(materialId);
       const analysis = await analyzeVoiceSampleInWorker(pcm,rate,materialId,reference ? {reference} : {},controller.signal);
       const guided = onset ? {...row.guided, riseMs:analysis.quality.usable ? onsetRiseMs(pcm,rate) : null} : row.guided;
       if (alive.current) onAttempt({...row,...(guided?{guided}:{}),analysis,status:analysis.quality.usable ? 'analyzed' : 'low_quality'});
     } catch(e) {
-      if (alive.current) onAttempt({...row,status:'failed',error:e.message || '无法读取这份音频。'});
+      if (alive.current) {
+        const message = e.message || '无法读取这份音频。';
+        if (added) onAttempt({...row,status:'failed',error:message});
+        else setError(message);
+      }
     } finally {locked.current=false;if(alive.current)setWorking(false);}
   }
-  async function edit(row,bounds) {
+  async function edit(row,bounds,{pcm,rate}) {
     if (locked.current) throw Error('上一份音频仍在处理。');
     locked.current=true;setWorking(true);
     const controller=new AbortController();pending.current=controller;
     try{
-      const {pcm,rate}=await decodeMono(row.blob);
       const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,{manualBounds:bounds},controller.signal);
       if(!alive.current)return;
       references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
@@ -285,6 +306,15 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
     {!stop && <fieldset disabled={busy || working || tonePlaying} className="space-y-2">
       <Recorder key={materialId+':'+step} onRecordingComplete={analyzeRecording} onStartRecording={()=>setRecording(true)} onStopRecording={()=>setRecording(false)} onDiscardRecording={()=>setRecording(false)} maxDurationSec={30}/>
     </fieldset>}
+    {!test && !practice && !stop && <label className="block text-sm font-medium">
+      导入同一材料的 WAV
+      <input type="file" accept=".wav,.wave,audio/wav,audio/x-wav" disabled={disabled}
+        className="mt-1 block w-full text-sm" onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void analyzeRecording(file, 'local_import');
+        }} />
+    </label>}
     {working && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} comparison={previous}
       onWordFeedback={onAskWord && (message=>onAskWord(reported ? message+' '+reported : message))} canAsk={!disabled && !stop}/>}

@@ -3,7 +3,6 @@ import { rehearsalWave } from '../../browser/voice-assistant-preview/rehearsal-w
 
 // A deterministic synthetic microphone feeds the normal MediaRecorder and WAV conversion.
 export async function recordTones(page, work, count) {
-  await expect(work.locator('input[type="file"]')).toHaveCount(0);
   const fixture = await page.evaluateHandle(async data => {
     const context = new AudioContext();
     const signal = context.createBufferSource();
@@ -51,6 +50,8 @@ export async function verifyAssistantSyllables(page) {
   await skill.getByRole('button', { name: '试听第 10 字 江' }).click();
   await expect(skill.getByRole('button', { name: '试听第 10 字 江' })).toHaveAttribute('aria-pressed', 'true');
   await skill.getByRole('button', { name: '手动校准字界' }).click();
+  await skill.getByRole('button', { name: '标记第 1 字 他' }).click();
+  await skill.getByText('精确输入秒数', { exact:true }).click();
   await skill.getByRole('spinbutton', { name: '第1字开始秒' }).fill('0.11');
   await skill.getByRole('button', { name: '确认字界并重新计算' }).click();
   await expect(skill.getByText('已手动标记每个字。')).toBeVisible({ timeout: 20000 });

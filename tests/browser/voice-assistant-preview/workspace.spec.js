@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { recordTones } from '../../e2e/helpers/voice-assistant-audio.js';
+import { rehearsalWave } from './rehearsal-wave.mjs';
 
 const preview = '/tests/browser/voice-assistant-preview/index.html';
 // Exercise the full production menu without calling a model provider.
@@ -305,6 +306,101 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   const history = (await fixtureCall(page,'a','events.query')).data;
   expect(history.events).toHaveLength(2);
   expect(new Set(history.events.map(e => e.link.itemId))).toEqual(new Set(['sample-vowel','sample-onset']));
+});
+
+test('导入的 WAV 缺少候选字界时可以在本机波形上划定、回听和调整', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width:390, height:844 });
+  await page.goto(preview);
+  await openSkill(page, '分析一句话');
+  const work = page.getByRole('region', { name:'本轮声音任务' });
+  const input = work.getByLabel('导入同一材料的 WAV');
+  // 扩展名正确、文件头错误也不能产生新的录音或测量。
+  await input.setInputFiles({ name:'damaged.wav', mimeType:'audio/wav', buffer:Buffer.from('bad header') });
+  await expect(work.getByRole('alert')).toBeVisible();
+  await expect(work.getByLabel('回放本次录音')).toHaveCount(0);
+  await expect(work.getByRole('heading', { name:'本轮实测' })).toHaveCount(0);
+  // 原句十个字，文件中只有六段声音。浏览器使用真实的 WAV 解码和分析。
+  const wav = Buffer.from(rehearsalWave(6));
+  const duration = (wav.byteLength - 44) / (2 * 16000);
+  await input.setInputFiles({ name:'practice.wav', mimeType:'audio/wav', buffer:wav });
+  await expect(work.getByRole('heading', { name:'本轮实测' })).toBeVisible();
+  await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(0);
+  await work.getByRole('button', { name:'手动校准字界' }).click();
+  const waveform = work.getByRole('group', { name:'录音波形', exact:true });
+  const graphic = waveform.getByRole('img', { name:'本次录音的振幅波形' });
+  await expect(graphic).toBeVisible();
+  expect(await graphic.locator('path[fill]').evaluate(path => path.getBBox().height)).toBeGreaterThan(0);
+  const confirm = work.getByRole('button', { name:'确认字界并重新计算' });
+  await expect(confirm).toBeDisabled();
+
+  const mark = async (from, to) => {
+    await waveform.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await waveform.boundingBox();
+    const middle = y + height / 2;
+    await page.mouse.move(x + from * width, middle);
+    await page.mouse.down();
+    await page.mouse.move(x + to * width, middle, { steps:5 });
+    await page.mouse.up();
+  };
+  const boundary = (word, edge) => work.getByRole('slider', { name:`第${word}字${edge}边界` });
+  const seconds = async slider => {
+    await expect(slider).toBeVisible();
+    return Number(await slider.getAttribute('aria-valuenow'));
+  };
+  await work.getByRole('button', { name:'标记第 1 字 他' }).click();
+  await mark(0.10, 0.50);
+  const firstStart = await seconds(boundary(1, '开始'));
+  const firstEnd = await seconds(boundary(1, '结束'));
+  expect(firstStart).toBeCloseTo(duration * 0.10, 1);
+  expect(firstEnd).toBeCloseTo(duration * 0.50, 1);
+  // 宽拖柄便于触摸；在偏离中心的位置按下时，边界应停在原处，随后只跟随位移。
+  const startHandle = boundary(1, '开始');
+  await startHandle.click({ position:{ x:4, y:8 } });
+  expect(await seconds(startHandle)).toBe(firstStart);
+  const handleBox = await startHandle.boundingBox();
+  const plotWidth = (await waveform.boundingBox()).width;
+  const offset = Math.round(plotWidth * 0.06);
+  await page.mouse.move(handleBox.x + 4, handleBox.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(handleBox.x + 4 + offset, handleBox.y + 8, { steps:5 });
+  await page.mouse.up();
+  expect(await seconds(startHandle)).toBeCloseTo(firstStart + duration * offset / plotWidth, 2);
+  await work.getByRole('button', { name:'回听选区' }).click();
+  await expect(work.getByRole('button', { name:'停止回听' })).toBeVisible();
+  await expect(work.getByRole('button', { name:'回听选区' })).toBeVisible();
+
+  await work.getByRole('button', { name:'标记第 2 字 去' }).click();
+  await mark(0.62, 0.85);
+  const secondStart = boundary(2, '开始');
+  const before = await seconds(secondStart);
+  await secondStart.press('ArrowLeft');
+  expect(await seconds(secondStart)).toBeLessThan(before);
+  await secondStart.press('Home');
+  expect(await seconds(secondStart)).toBeGreaterThanOrEqual(firstEnd);
+  await expect(confirm).toBeDisabled();
+  await work.getByRole('group', { name:'在波形上校准字界' }).screenshot({
+    path:testInfo.outputPath('voice-chat-manual-syllable-waveform.png'), animations:'disabled',
+  });
+  await work.getByRole('button', { name:'取消', exact:true }).click();
+  await expect(waveform).toHaveCount(0);
+  await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(0);
+
+  // 从完全未标记的录音开始，用键盘选择字、输入区间并完成复算。
+  await work.getByRole('button', { name:'手动校准字界' }).press('Enter');
+  await work.getByText('精确输入秒数', { exact:true }).press('Enter');
+  const chars = [...'他去无锡市我到黑龙江'];
+  for (const [i, char] of chars.entries()) {
+    const word = i + 1;
+    await work.getByRole('button', { name:`标记第 ${word} 字 ${char}` }).press('Enter');
+    await work.getByRole('spinbutton', { name:`第${word}字开始秒` }).fill((i * 0.14).toFixed(2));
+    await work.getByRole('spinbutton', { name:`第${word}字结束秒` }).fill((i * 0.14 + 0.12).toFixed(2));
+  }
+  await expect(confirm).toBeEnabled();
+  await confirm.press('Enter');
+  await expect(work.getByText('已手动标记每个字。')).toBeVisible({ timeout:20000 });
+  await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(10);
+  await work.getByRole('button', { name:'试听第 10 字 江' }).press('Enter');
+  await expect(work.getByText(/「江」1\.26–1\.38 秒/)).toBeVisible();
 });
 
 test('完整授权后按原字节提交录音和上下文，另一账户不能读取，撤回后不可再取', async ({ page }, testInfo) => {
