@@ -33,8 +33,10 @@ export function lastVoiceTurn(conversation, history, checkpoint, audit) {
         entry.data?.requestId === result.data.requestId && entry.data.message === question.content);
       if (auditStart < 0) return blocked;
     }
-    marker = { historyStart, auditStart, draft:hasQuestion ? question.content : '' };
+    marker = { historyStart, auditStart };
   }
+  // 卡片也能发起提问。新旧对话统一从已核对的模型历史恢复原问题，快捷推荐单独保留输入框草稿。
+  if (hasQuestion) marker = { ...marker, draft:question.content };
   return { id:answer.id, conversationStart:index - Number(hasQuestion), marker };
 }
 

@@ -289,7 +289,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       setPending(content);
     }
     const rollback={historyStart:history.length,auditStart:audit.current.length,attemptCount:attemptsRef.current.length,
-      draftCount:eventDrafts.current.size,draft,view,flow,skillAfterId};
+      draftCount:eventDrafts.current.size,...(recommendation ? {draft} : {}),view,flow,skillAfterId};
     const progressToken={};progressRequest.current=progressToken;
     lock.current=true;setBusy(true);setChatPending(true);setProgress([]);setError('');
     try {

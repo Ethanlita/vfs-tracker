@@ -112,6 +112,27 @@ describe('VoiceAssistantWorkspace',()=>{
     expect(request.mock.calls.map(([op])=>op)).not.toContain('events.record');
   });
 
+  it('restores the question actually sent from a recording card and lets the user edit and resend it', async () => {
+    const { chat } = setup();
+    await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
+    const composer = screen.getByRole('textbox', { name:'给练声助手发消息' });
+    fireEvent.change(composer, { target:{ value:'另外想问的问题' } });
+    fireEvent.click(screen.getByRole('button', { name:'交互式嗓音测试', exact:true }));
+    fireEvent.click(await screen.findByRole('button', { name:'录制测试音' }));
+    fireEvent.click(await screen.findByRole('button', { name:'发送本轮实测，请模型给建议' }));
+    await screen.findByText('请核对医院检查日期。');
+    const question = chat.mock.calls[0][0].message;
+    expect(question).toContain('请根据这轮实测');
+    fireEvent.click(screen.getByRole('button', { name:'回滚上一轮' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name:'回滚上一轮' })).getByRole('button', { name:'确认回滚' }));
+    expect(composer).toHaveValue(question);
+    const revised = question + '先说第一步。';
+    fireEvent.change(composer, { target:{ value:revised } });
+    fireEvent.click(screen.getByRole('button', { name:'发送', exact:true }));
+    await screen.findByText('请核对医院检查日期。');
+    expect(chat.mock.calls[1][0]).toMatchObject({ message:revised, history:[] });
+  });
+
   it('requests a recommendation once from the menu, preserving the unfinished message until the selected card appears', async () => {
     const { chat, request } = setup();
     await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));

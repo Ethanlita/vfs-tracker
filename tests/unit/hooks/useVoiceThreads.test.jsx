@@ -173,6 +173,13 @@ describe('local turn rollback', () => {
     expect([...before.drafts.keys()]).toEqual(['old']);
   });
 
+  it('recovers a saved card question even if its older rollback marker holds unrelated text', () => {
+    const history = [{role:'user',content:'点评这个字。'}, {role:'assistant',content:'请回听。'}];
+    const marker = {historyStart:0,auditStart:0,draft:'另一个草稿'};
+    const conversation = [history[0], {...history[1],id:'reply',rollback:marker}];
+    expect(lastVoiceTurn(conversation,history,null,[]).marker.draft).toBe(history[0].content);
+  });
+
   it('checks repeated legacy turns against the matching request and checkpoint', () => {
     const pair=[{role:'user',content:'问题'},{role:'assistant',content:'回答'}];
     const audit=['first','second'].flatMap(requestId=>[

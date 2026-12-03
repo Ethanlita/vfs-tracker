@@ -19,7 +19,9 @@ describe('练声助手回复', () => {
     const region = screen.getByRole('region', { name:'回复表格' });
     expect(region).toHaveAttribute('tabindex', '0');
     const table = within(region).getByRole('table');
-    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['项目', '报告 A', '报告 B']);
+    const headers = within(table).getAllByRole('columnheader');
+    expect(headers.map(cell => cell.textContent)).toEqual(['项目', '报告 A', '报告 B']);
+    for (const header of headers) expect(header).toHaveAttribute('scope', 'col');
     const row = within(table).getAllByRole('row')[1];
     expect(within(row).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['自发语句基频中位数', '215 Hz', '285 Hz']);
     expect(screen.getByRole('list').tagName).toBe('OL');

@@ -33,7 +33,12 @@ function ReplyTable({ children }) {
   </div>;
 }
 
-const components = { a: ReplyLink, table: ReplyTable };
+/** GFM 表格的首行定义列标题，显式关联列并保留 Markdown 指定的对齐方式。 */
+function ReplyColumnHeader({ children, style }) {
+  return <th scope="col" style={style}>{children}</th>;
+}
+
+const components = { a: ReplyLink, table: ReplyTable, th: ReplyColumnHeader };
 
 /** 用 GFM 显示模型原文。跳过原始 HTML 与图片，避免打开对话就向外部请求资源。 */
 export function VoiceReplyContent({ content }) {
