@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateTurn } from '../../../lambda-functions/gemini-proxy/voiceAssistant.mjs';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 
 vi.mock('../../../src/components/Recorder.jsx',()=>({
@@ -31,7 +32,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 describe('VoiceAssistantWorkspace',()=>{
   it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
     const {request,chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     expect(screen.queryByRole('region',{name:'产品反馈'})).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'我的反馈',exact:true}));
     const feedback=await screen.findByRole('dialog',{name:'我的反馈'});
@@ -43,6 +44,8 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
     await screen.findByText('请核对医院检查日期。');
     expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}));
+    // 用正式服务的校验器验证页面实际发送的请求，避免本机会话字段进入线上协议。
+    expect(validateTurn({ ...chat.mock.calls[0][0], mode:'voice_assistant' }).message).toBe('帮我记录医院复诊');
     const citation=new URL(screen.getByRole('link',{name:'练习说明'}).href);
     expect(citation.origin).toBe(window.location.origin);
     expect(citation.pathname).toBe('/docs');
@@ -55,7 +58,7 @@ describe('VoiceAssistantWorkspace',()=>{
   });
   it('opens feedback on a specific reply and keeps both turns in the model history',async()=>{
     const {chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     const input=screen.getByRole('textbox',{name:'给练声助手发消息'});
     const send=screen.getByRole('button',{name:'发送',exact:true});
     const log=screen.getByRole('log');
@@ -83,7 +86,7 @@ describe('VoiceAssistantWorkspace',()=>{
   });
   it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
     const {request,chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'交互式嗓音测试',exact:true}));
     for(let step=0;step<4;step++){
       await screen.findByText('第 '+(step+1)+' / 4 项');

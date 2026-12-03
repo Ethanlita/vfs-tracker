@@ -91,13 +91,12 @@
    - `VITE_AWS_REGION`
    - `VITE_API_ENDPOINT`
    - `VITE_S3_BUCKET`
-   - `VITE_GOOGLE_GEMINI_API` (可选, 用于 AI 相关功能)
 4) 构建：`npm run build`（会复制 posts 与 public，产出 dist）
 5) 预览：`npm run preview`
 
 ## 7. 安全与隐私
 - 提供最小化公开信息。公开仪表板仅呈现匿名聚合数据。
-- 禁止提交包含机密的配置/密钥；以 VITE_* 环境变量在部署平台注入。
+- `VITE_*` 变量用于可公开的客户端配置。模型密钥放在后端部署使用的 GitHub Actions Secrets 中，由后端代理调用模型。
 - 附件在生产环境存储于私有 S3 桶，上传/下载均通过临时授权。
 
 ## 8. 代码评审关注点

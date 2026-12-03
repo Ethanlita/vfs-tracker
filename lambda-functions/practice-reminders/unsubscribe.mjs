@@ -1,3 +1,4 @@
+/** @file 处理邮件中的每日练习提醒退订链接和一键退订请求。 */
 import { unsubscribe } from './preferences.mjs';
 
 const headers = {
@@ -26,7 +27,12 @@ async function confirmed(event) {
   } catch { return false; }
 }
 
-/** Link scanners may GET or HEAD an email URL; only an explicit POST disables reminders. */
+/**
+ * GET 显示确认表单，HEAD 返回空正文，经确认的 POST 才尝试关闭该订阅。
+ * @param {Object} event API Gateway 代理事件，查询参数 u 和 t 对应账户及退订令牌。
+ * @param {Object} [options] 可注入订阅存储 store 和时钟 now。
+ * @returns {Promise<{statusCode: number, headers: Object, body: string}>} HTML 代理响应。已关闭或已失效的订阅共用确认页。
+ */
 export async function handleUnsubscribe(event, options = {}) {
   const method = event.httpMethod || event.requestContext?.http?.method;
   if (method === 'HEAD') return { statusCode:200, headers, body:'' };
@@ -44,4 +50,9 @@ export async function handleUnsubscribe(event, options = {}) {
     return page(503, '<p>本次退订未能确认。请稍后重试，或在个人中心关闭提醒。</p>');
   }
 }
+/**
+ * 处理来自浏览器或邮件客户端的退订请求，使用生产环境依赖。
+ * @param {Object} event 包含请求方法、查询参数及可选确认表单的代理事件。
+ * @returns {Promise<{statusCode: number, headers: Object, body: string}>} 带状态码、响应头及页面正文的代理响应，HEAD 的正文为空。
+ */
 export const handler = event => handleUnsubscribe(event);

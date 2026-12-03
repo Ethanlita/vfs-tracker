@@ -230,6 +230,36 @@
         "events:UntagResource"
       ],
       "Resource": "arn:aws:events:us-east-1:296821242554:rule/vfs-tracker-reminders-*"
+    },
+    {
+      "Sid": "SyncLiveProviderSecrets",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:CreateSecret",
+        "secretsmanager:PutSecretValue"
+      ],
+      "Resource": [
+        "arn:aws:secretsmanager:us-east-1:296821242554:secret:/vfs-tracker/live/providers/anthropic-??????",
+        "arn:aws:secretsmanager:us-east-1:296821242554:secret:/vfs-tracker/live/providers/openai-??????",
+        "arn:aws:secretsmanager:us-east-1:296821242554:secret:/vfs-tracker/live/providers/gemini-??????"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:sub": "repo:Ethanlita/vfs-tracker:ref:refs/heads/master"
+        }
+      }
+    },
+    {
+      "Sid": "ResolveGeminiForCloudFormation",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:us-east-1:296821242554:secret:/vfs-tracker/live/providers/gemini-??????",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": "cloudformation.amazonaws.com"
+        }
+      }
     }
   ]
 }

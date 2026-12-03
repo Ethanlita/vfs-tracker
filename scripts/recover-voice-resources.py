@@ -17,11 +17,16 @@ BUCKET_ID = 'AssistantFeedbackBucket'
 
 
 def require(value, reason):
+    """条件为假时抛出带 reason 的 RuntimeError，阻止后续 AWS 操作。"""
     if not value:
         raise RuntimeError(reason)
 
 
 def aws(*args, missing=()):
+    """在固定的生产区域运行给定的 AWS CLI 子命令并解析 JSON。
+
+    无输出时返回空字典。只有调用方明确列入 missing 的错误码才返回 None；
+    其他 AWS 错误会中止恢复。读写行为由传入的子命令决定。"""
     cmd = ['aws', '--no-cli-pager', '--region', REGION, '--output', 'json', *args]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode:
@@ -34,10 +39,15 @@ def aws(*args, missing=()):
 
 
 def timestamp(value):
+    """将 CloudFormation 或 DynamoDB 返回的 ISO 8601 时间换算为 Unix 秒。"""
     return dt.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
 
 
 def check_provenance(events, stack_id, logical, physical, tags, created=None):
+    """从栈事件与资源元数据核实指定物理资源的来源。
+
+    创建和保留事件必须对应同一栈、逻辑 ID 和物理 ID。归属标签冲突时拒绝；
+    标签不全时，仅可用给定的创建时间与栈事件相互印证。核实失败抛出 RuntimeError。"""
     rows = [e for e in events if e.get('StackId') == stack_id
             and e.get('LogicalResourceId') == logical and e.get('PhysicalResourceId') == physical]
     created_events = [e for e in rows if e['ResourceStatus'] == 'CREATE_COMPLETE' or
@@ -55,10 +65,15 @@ def check_provenance(events, stack_id, logical, physical, tags, created=None):
 
 
 def keys(sequence):
+    """将 DynamoDB 键定义转换为有序的（属性名，键类型）列表，供精确比对。"""
     return [(x['AttributeName'], x['KeyType']) for x in sequence]
 
 
 def table_spec():
+    """读取并验证提醒表的标识、状态、键、索引和加密配置。
+
+    表不存在时返回 None，通过时返回（导入属性、标签、创建时间）；
+    结构或状态异常时中止。只请求表元数据。"""
     lookup = aws('dynamodb', 'describe-table', '--table-name', TABLE,
                  missing=('ResourceNotFoundException',))
     if lookup is None:
@@ -79,6 +94,7 @@ def table_spec():
     if sse:
         require(sse.get('Status') == 'ENABLED' and sse.get('SSEType') == 'KMS',
                 'Unexpected reminder table encryption state')
+    # 导入模板先还原表当前的加密方式，后续发布再应用目标配置。
     # Without SSEDescription DynamoDB uses its AWS-owned key. Describe that state for import;
     # the subsequent normal release can then enable the template's AWS-managed key.
     else:
@@ -91,7 +107,12 @@ def table_spec():
 
 
 def bucket_spec():
+    """读取反馈桶的区域、访问控制、加密、生命周期和归属标签。
+
+    桶不存在时返回 None，通过时返回（导入属性、标签、None）；
+    配置不匹配时中止。桶没有可用的创建时间，归属检查依赖栈标签。"""
     def get(action, missing=()):
+        """对固定反馈桶执行元数据查询，并传入预期的桶所有者账户。"""
         return aws('s3api', action, '--bucket', BUCKET, '--expected-bucket-owner', ACCOUNT, missing=missing)
     location = get('get-bucket-location', ('NoSuchBucket',))
     if location is None:
@@ -123,12 +144,17 @@ def bucket_spec():
 
 
 def augmented_template(original, new):
+    """将待导入资源加入原栈模板并返回可交给 CloudFormation 的文本。
+
+    original 可以是 YAML 文本、JSON 文本或解析后的字典。字典输入会直接更新；
+    资源名重复或模板结构无法识别时中止，避免覆盖原有定义。"""
     if isinstance(original, str):
         try:
             parsed = json.loads(original)
         except json.JSONDecodeError:
             parsed = None
         if parsed is None:
+            # 直接插入资源，保留原 YAML 的内建标签、输出和缩进。
             # Preserve CloudFormation YAML tags and the complete deployed template verbatim.
             matches = list(re.finditer(r'^Resources:[ \t]*(?:#[^\n]*)?\r?$', original, re.MULTILINE))
             require(len(matches) == 1, 'Unexpected deployed YAML structure')
@@ -150,6 +176,11 @@ def augmented_template(original, new):
 
 
 def recover():
+    """从 STACK_NAME 读取原栈，核对 AWS_REGION、账户与现有资源后执行导入。
+
+    已由该栈管理或无需接管的资源会跳过。需要导入时，创建变更集，核对其只含
+    预期的 Import，执行后等待完成并验证归属。超过内联限制的模板先写入 SAM
+    产物桶。校验或 AWS 调用失败时抛出异常。"""
     name = os.environ['STACK_NAME']
     require(os.environ.get('AWS_REGION') == REGION and
             aws('sts','get-caller-identity')['Account'] == ACCOUNT, 'Unexpected deployment account/region')
@@ -172,6 +203,7 @@ def recover():
                     f'Unexpected currently managed identity: {logical}')
             print(logical + ' already managed')
             continue
+        # 对创建桶被拒的历史，仅检查拒绝时间之后属于该栈的新创建证据。
         # A denied CreateBucket can have an earlier 'creation initiated' event without creating a bucket.
         # Skip that attempt; any later attempt with a verified physical ID is evaluated independently.
         denied = [timestamp(e['Timestamp']) for e in events if logical == BUCKET_ID

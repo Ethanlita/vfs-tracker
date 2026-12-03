@@ -42,7 +42,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # PR 代码只接收隔离配置；浏览器测试拦截请求，不向真实服务写入数据。
-      VITE_GOOGLE_GEMINI_API: test-only
       VITE_COGNITO_USER_POOL_ID: us-east-1_testpool
       VITE_COGNITO_USER_POOL_WEB_CLIENT_ID: 00000000000000000000000000
       VITE_AWS_REGION: us-east-1
@@ -93,7 +92,18 @@ jobs:
         run: npm run test:e2e:pwa
 
       - name: Build production bundle and enforce budgets
-        run: npm run build
+        # 合成标记验证旧版前端变量不会进入发布文件；本步骤只使用测试数据。
+        env:
+          VITE_GOOGLE_GEMINI_API: vfs-public-bundle-canary-d018de5375
+        run: |
+          npm run build
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          marker = os.environ['VITE_GOOGLE_GEMINI_API'].encode('ascii')
+          if any(marker in path.read_bytes() for path in Path('dist').rglob('*') if path.is_file()):
+              raise SystemExit('The frontend bundle contains the synthetic provider-key marker')
+          PY
 
   backend:
     runs-on: ubuntu-latest
@@ -123,6 +133,9 @@ jobs:
 
       - name: Verify retained resource recovery guards
         run: python3 scripts/test_recover_voice_resources.py
+
+      - name: Verify production provider credential synchronization
+        run: python3 scripts/test_sync_provider_secrets.py
 
       - name: Run backend and infrastructure tests
         run: >-

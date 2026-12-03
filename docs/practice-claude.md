@@ -49,4 +49,4 @@ node --test scripts/practice-claude.test.mjs
 
 管理员进入「速率限制 → 练习教练额度」，可修改默认点数（0–1000）、每款模型的每次点数（1–1000）和启用状态。用户详情里可为单一账户输入专属点数，清除后继承默认值。调低上限会保留过去 24 小时的用量。用户看到报价后若管理员改价，该次请求会要求按新报价重新确认。
 
-GitHub Actions 用仓库 Secrets 对合成样例做真实调用。线上网站从 Lambda 的服务端环境变量或对应的 SSM SecureString 读取三家供应商凭据。管理员额度保存在普通 SSM 参数 `/vfs-tracker/rate-limit/practice-coach`；后台需要该参数的读写权限，练习服务需要读取权限。已部署角色、线上模型访问权限和账户余额需在目标环境中核验。
+GitHub Actions 用仓库 Secrets 对合成样例做真实调用。正式站在后端部署时从 GitHub Actions Secrets 同步到 AWS Secrets Manager，练声助手使用执行角色读取对应供应商的当前凭据。配置步骤见[生产模型密钥的同步和轮换](../infra/README.md#生产模型密钥的同步和轮换)。管理员额度保存在普通 SSM 参数 `/vfs-tracker/rate-limit/practice-coach`；后台需要该参数的读写权限，练习服务需要读取权限。已部署角色、线上模型访问权限和账户余额需在目标环境中核验。

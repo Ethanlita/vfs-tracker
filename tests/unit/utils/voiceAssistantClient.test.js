@@ -17,11 +17,11 @@ describe('chat timeout feedback', () => {
   });
 });
 
-describe('resume after a completed summary and a provider timeout', () => {
+describe('resume after a completed summary and a timeout', () => {
   const history = [{role:'user', content:'first'}, {role:'assistant',content:'answer'}, {role:'user',content:'recent'}, {role:'assistant',content:'last answer'}];
-  it('sends the same request ID and only the uncovered suffix, while the original transcript stays intact', async () => {
+  it.each(['provider_timeout', 'assistant_context_count_failed'])('resumes %s with the same request ID and only the uncovered suffix', async code => {
     const checkpoint = {version:1,coveredMessages:2,summary:'remember first answer'};
-    authenticatedPost.mockRejectedValueOnce(Object.assign(new Error(),{code:'provider_timeout',checkpoint}));
+    authenticatedPost.mockRejectedValueOnce(Object.assign(new Error(),{code,checkpoint}));
     authenticatedPost.mockResolvedValueOnce({success:true,reply:'done',checkpoint});
     const onCheckpoint=vi.fn();
     const payload={message:'next',history,requestId:'stable'};

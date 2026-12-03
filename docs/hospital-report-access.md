@@ -18,7 +18,7 @@ Google 官方 Files API 文档说明上传文件保存 48 小时后自动删除�
 
 上传提示现在在文件选择前明确说明默认第三方处理、授权访问、非公开范围、原文件保留方式、删除顺序和 48 小时的 Gemini 临时副本期限，并直接链接《数据保护指南》《使用协议》和 Google 官方文件说明。两份用户文档使用同一口径，移除“无人访问”的绝对承诺。
 
-生产 SAM 模板为 `autoApproveEvent` 与 `deleteEvent` 统一注入 `ATTACHMENTS_BUCKET`，并为自动审核函数注入 SSM 中的 Gemini 密钥。删除 Lambda 删除附件失败时不再先丢失数据库记录，也不再吞掉 S3 错误。
+生产 SAM 模板为 `autoApproveEvent` 与 `deleteEvent` 统一注入 `ATTACHMENTS_BUCKET`，并为自动审核函数注入部署时从 AWS Secrets Manager 读取的指定版本 Gemini 密钥。删除 Lambda 删除附件失败时不再先丢失数据库记录，也不再吞掉 S3 错误。
 
 ## 验证
 

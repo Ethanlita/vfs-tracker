@@ -40,8 +40,8 @@ export function validModelId(model) {
 }
 
 /**
- * 解析单次选模的服务端凭证，在环境密钥缺失时只读取本供应商对应的 SSM 参数。
- * @param {object} settings 模型、可选进程密钥及参数名。
+ * 解析单次选模的服务端凭证，从当前部署指定的来源读取本供应商的凭据。
+ * @param {object} settings 模型、可选进程密钥及服务端凭据标识。
  * @param {Function} readSecret 根据参数名读取配置的凭据。
  * @returns {Promise<{apiKey:string,model:string}>} 仅留在服务端的凭据与模型。
  */
@@ -52,8 +52,8 @@ export async function resolveProviderConfig({ model, apiKey: rawKey, parameterNa
         try {
             apiKey = (await readSecret(parameterName))?.trim();
         } catch (error) {
-            if (error.name === 'ParameterNotFound') throw new CoachProviderError('provider_unconfigured');
-            if (['AccessDeniedException', 'AccessDenied', 'InvalidKeyId'].includes(error.name)) {
+            if (['ParameterNotFound', 'ResourceNotFoundException'].includes(error.name)) throw new CoachProviderError('provider_unconfigured');
+            if (['AccessDeniedException', 'AccessDenied', 'InvalidKeyId', 'DecryptionFailure'].includes(error.name)) {
                 throw new CoachProviderError('provider_access_denied');
             }
             throw new CoachProviderError('provider_unavailable');

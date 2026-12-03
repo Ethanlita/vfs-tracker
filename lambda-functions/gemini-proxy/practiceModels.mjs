@@ -52,7 +52,7 @@ export function resolvePracticeModel(id, modelMultipliers = {}) {
 }
 
 /**
- * Availability is either a map of explicitly enabled providers or a per-model
+ * Availability is either a provider map (true, false, or a configuration error code) or a per-model
  * predicate (e.g. for a loopback preview locked to one API model). It represents
  * configuration only. Authorization and model access are confirmed on each call.
  */
@@ -61,10 +61,14 @@ export function getPracticeModelCatalog(availability = {}, modelMultipliers = {}
   const models = catalog.map(base => {
     const model = withMultiplier(base, overrides);
     const filterByModel = typeof availability === 'function';
-    const available = filterByModel ? availability(model) === true :
-      Object.hasOwn(availability, model.provider) && availability[model.provider] === true;
-    const reason = available ? null : (filterByModel ? 'model_unavailable' : 'provider_unconfigured');
-    return { ...model, available, reason };
+    const state = filterByModel ? availability(model) : Object.hasOwn(availability, model.provider) && availability[model.provider];
+    const available = state === true;
+    let reason = filterByModel ? 'model_unavailable' : 'provider_unconfigured';
+    if (!filterByModel && typeof state === 'string') {
+      // Send a public category even if a caller supplied an unexpected diagnostic.
+      reason = ['provider_unconfigured', 'provider_access_denied'].includes(state) ? state : 'provider_unavailable';
+    }
+    return { ...model, available, reason: available ? null : reason };
   });
   return {
     verifiedAt: PRACTICE_MODEL_VERIFIED_AT,

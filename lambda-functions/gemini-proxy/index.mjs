@@ -11,7 +11,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { adminFeedback } from './adminFeedback.mjs';
 import { dispatchVoiceAssistant } from './voiceAssistantService.mjs';
-import { practiceCoachResponse } from './practiceCoachService.mjs';
+import { getPracticeProviderAvailability, practiceCoachResponse, providerConfig } from './practiceCoachService.mjs';
 import { practiceCoachCatalogResponse } from './practiceCoachCatalogService.mjs';
 import {
     createStructuredLogger,
@@ -142,6 +142,11 @@ const KNOWLEDGE_BASE = `
  * @returns {Promise<object>} 一个 API Gateway 响应，其中包含 Gemini 的分析或错误消息。
  */
 export const handler = async (event, context = {}) => {
+    // 仅接受通过 Lambda Invoke 直接传入的运维事件；公网网关会添加请求上下文和 HTTP 字段。
+    if (event?.source === 'vfs-tracker.deploy' && event.kind === 'provider-readiness'
+        && !('body' in event) && !('requestContext' in event) && !('httpMethod' in event)) {
+        return getPracticeProviderAvailability(selected => providerConfig(selected, true));
+    }
     const logger = createStructuredLogger({
         service: 'gemini-proxy',
         requestId: context.awsRequestId || event.requestContext?.requestId,
@@ -197,8 +202,13 @@ export const handler = async (event, context = {}) => {
         return createResponse(result.status, result.body);
     }
     // 普通建议继续使用 Gemini 原有配置与处理流程。
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    let apiKey;
+    try {
+        apiKey = process.env.GEMINI_API_KEY_SECRET_ID
+            ? (await providerConfig({ provider: 'gemini', modelId: 'gemini-4-hydrogen' })).apiKey
+            : process.env.GEMINI_API_KEY;
+        if (!apiKey) throw new Error('Unconfigured');
+    } catch {
         logger.error('configuration_missing', { variable: 'GEMINI_API_KEY' });
         return createResponse(500, { success: false, error: 'Server configuration error.' });
     }

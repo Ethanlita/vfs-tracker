@@ -228,7 +228,7 @@ export default function VoiceConversationView({
             </div>}
             <VoiceModelControls catalog={catalog} model={model} onModel={onModel} disabled={disabled} />
             <button type="submit" className="vc-send" aria-label="发送" title="发送" disabled={!sendable}>
-              <ArrowUp size={20} strokeWidth={2.5} aria-hidden="true" /><span>发送</span>
+              <ArrowUp size={20} strokeWidth={2.5} aria-hidden="true" />
             </button>
           </div>
         </form>

@@ -45,7 +45,7 @@ export function Preview({ fixtureId, sampleMail }) {
   return <BrowserRouter>
     <aside className="mx-auto my-5 max-w-4xl space-y-2 rounded-xl border bg-violet-50 p-4" aria-label="本机试玩设置">
       <h2 className="text-xl font-semibold">本机试玩</h2>
-      <p>甲有两项练习，乙从空计划开始。可用合成示例或自己的录音测试。聊天使用固定示范回复，语音分析与计划和反馈的校验均使用应用代码。</p>
+      <p>甲有两项练习，乙从空计划开始。请打开麦克风，按卡片提示录制这一轮。聊天使用固定示范回复，语音分析与计划和反馈的校验均使用应用代码。</p>
       <p className="text-sm">录音与反馈仅在这台电脑上处理。关闭预览服务后，临时账户和已提交的录音随之清空。</p>
       <label>示例账户 <select className="rounded border bg-white p-1" value={profile} onChange={e => {
         sessionStorage.setItem(key, e.target.value); setProfile(e.target.value);

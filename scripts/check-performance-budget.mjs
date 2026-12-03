@@ -62,6 +62,17 @@ for (const required of offlineAssets) {
   }
 }
 
+for (const weight of [400, 500, 600, 700]) {
+  const prefix = `assets/inter-latin-${weight}-normal-`;
+  const fonts = precacheUrls.filter(url => url.startsWith(prefix));
+  if (!fonts.some(url => url.endsWith('.woff2'))) {
+    throw new Error(`Offline Inter WOFF2 font missing for weight ${weight}`);
+  }
+  if (fonts.some(url => url.endsWith('.woff'))) {
+    throw new Error(`Redundant Inter WOFF fallback in precache for weight ${weight}`);
+  }
+}
+
 const precacheSizes = await Promise.all(precacheUrls.map(async url => (await stat(distributionPath(url))).size));
 const summary = {
   entryJavaScript: await enforceSize('Initial JavaScript', entryUrl, LIMITS.entryJavaScript),

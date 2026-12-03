@@ -74,7 +74,7 @@ npm run test:contract
 
 ### 可选变量
 
-- `VITE_GOOGLE_GEMINI_API` - 用于生成 AI 鼓励消息
+- `VITE_ENABLE_AI` - 设为 `false` 可关闭 AI 鼓励消息。启用时，登录后的请求由 `/gemini-proxy` 调用模型，前端配置仅需公开的 AWS 与 API 信息。
 
 ### 配置步骤
 

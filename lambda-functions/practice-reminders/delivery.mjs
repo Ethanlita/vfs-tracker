@@ -1,3 +1,4 @@
+/** @file 按账户的本地日期领取到期提醒并通过 SES 投递。 */
 import { randomUUID } from 'node:crypto';
 import { deliveryConfigured, isMailbox, nextReminderAt, occurrenceDay } from './schedule.mjs';
 
@@ -185,6 +186,12 @@ export function verifiedDestination(ownerId, user) {
   return attrs.sub === ownerId && attrs.email_verified === 'true' && isMailbox(attrs.email) ? attrs.email : null;
 }
 
+/**
+ * 处理定时触发的派送任务。发送前核对订阅和已验证邮箱，在执行时间耗尽前结束本轮扫描。
+ * @param {Object} _event 定时触发事件。任务范围由存储中的到期时间决定。
+ * @param {Object} context Lambda 执行上下文，通过 getRemainingTimeInMillis 取得剩余时间。
+ * @returns {Promise<{configured: boolean, checked?: number, accepted?: number, skipped?: number, changed?: number, uncertain?: number, rejected?: number, throttled?: number, noVerifiedEmail?: number, identityUnavailable?: number, errors?: number}>} 未启用时返回 configured 为 false。启用时还返回本次扫描及各类投递结果计数。
+ */
 export async function handler(_event, context) {
   if (!deliveryConfigured(process.env)) return { configured: false };
   production ||= await createDependencies(process.env);

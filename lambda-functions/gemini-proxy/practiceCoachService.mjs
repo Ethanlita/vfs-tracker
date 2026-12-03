@@ -1,5 +1,6 @@
 /** @file 为已认证的练习请求读取所选模型、按滚动点数预留与结算，并只调用该供应商。 */
 import { randomUUID } from 'node:crypto';
+import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { generateGemini } from './geminiCoach.mjs';
 export { generateGemini } from './geminiCoach.mjs';
@@ -12,6 +13,24 @@ import { reservePracticeCoachPoints, commitPracticeCoachPoints, releasePracticeC
 import { readPracticeCoachSettings } from './practiceCoachSettings.mjs';
 
 const ssm = new SSMClient({});
+const secretsManager = new SecretsManagerClient({});
+const currentSecrets = new Map();
+const refreshMs = 60_000;
+
+/**
+ * 读取指定生产密钥的 AWSCURRENT 字符串；每个 Lambda 实例最多复用一分钟。
+ * @param {string} name 由部署模板设置的供应商密钥名。
+ * @param {boolean} fresh 部署验收时强制读取当前版本。
+ * @returns {Promise<string|undefined>} 只供本次服务端请求使用的凭据。
+ */
+async function readCurrentSecret(name, fresh = false) {
+    const cached = currentSecrets.get(name);
+    if (!fresh && cached && Date.now() < cached.expiresAt) return cached.value;
+    const result = await secretsManager.send(new GetSecretValueCommand({ SecretId: name, VersionStage: 'AWSCURRENT' }));
+    const value = result.SecretString?.trim();
+    if (value) currentSecrets.set(name, { value, expiresAt: Date.now() + refreshMs });
+    return value;
+}
 const PROVIDERS = Object.freeze({
     anthropic: { key: 'ANTHROPIC_API_KEY', param: 'ANTHROPIC_API_KEY_PARAM', path: '/vfs-tracker/anthropic-api-key', entry: 'claude-haiku' },
     gemini: { key: 'GEMINI_API_KEY', param: 'GEMINI_API_KEY_PARAM', path: '/vfs-tracker/gemini-api-key', entry: 'gemini-4-hydrogen' },
@@ -24,9 +43,11 @@ async function readSecret(name) {
     return result.Parameter?.Value;
 }
 
-/** @param {object} selected 已由目录验证的型号。@returns {Promise<object>} 服务器凭证与上游模型名。 */
-export function providerConfig(selected) {
+/** @param {object} selected 已由目录验证的型号。@param {boolean} fresh 强制读取当前版本。@returns {Promise<object>} 服务器凭证与上游模型名。 */
+export function providerConfig(selected, fresh = false) {
     const config = PROVIDERS[selected.provider];
+    const secretId = process.env[config.key + '_SECRET_ID'];
+    if (secretId) return resolveProviderConfig({ model: selected.modelId, parameterName: secretId }, name => readCurrentSecret(name, fresh));
     return resolveProviderConfig({
         model: selected.modelId, apiKey: process.env[config.key],
         parameterName: process.env[config.param] || config.path,
@@ -35,12 +56,19 @@ export function providerConfig(selected) {
 
 /**
  * 分别检查每个服务端凭证是否可读取，不发出模型请求、不向客户端展示凭据。
- * @returns {Promise<object>} 键为供应商的可配置性布尔值；具体账户的模型权限在调用时判明。
+ * @returns {Promise<object>} 每个供应商返回 true 或配置检查错误码。具体模型权限在调用时判明。
  */
-export async function getPracticeProviderAvailability() {
-    const keys = Object.keys(PROVIDERS);
-    const states = await Promise.allSettled(keys.map(key => providerConfig(resolvePracticeModel(PROVIDERS[key].entry))));
-    return Object.fromEntries(keys.map((key, index) => [key, states[index].status === 'fulfilled']));
+export async function getPracticeProviderAvailability(resolveConfig = providerConfig) {
+    const entries = await Promise.all(Object.entries(PROVIDERS).map(async ([provider, config]) => {
+        try {
+            await resolveConfig(resolvePracticeModel(config.entry));
+            return [provider, true];
+        } catch (error) {
+            const code = error instanceof CoachProviderError ? error.code : 'provider_unavailable';
+            return [provider, code];
+        }
+    }));
+    return Object.fromEntries(entries);
 }
 
 /** @param {object} selected 已确定的产品。@param {object} config 密钥与模型。@param {string} prompt 有限摘要。 */

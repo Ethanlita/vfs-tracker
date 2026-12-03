@@ -152,6 +152,47 @@ npm run deploy:backend
 
 部署命令会在 CloudFormation 成功后幂等初始化两篇朗读稿件；已存在的 `passageId` 不会被覆盖，管理员编辑内容会保留。
 
+### #192 回滚后的保留资源恢复
+
+#192 回滚时，CloudFormation 可能已保留提醒表 `VoiceFemPracticeReminders-live` 或反馈桶 `vfs-tracker-feedback-296821242554-us-east-1-live`。当物理资源仍在、原栈已失去其管理记录，下一次部署可能会遇到同名资源冲突。#193 的恢复脚本用于将这些资源导回原栈。工作流仅在推送至 `master` 且 `github.event.before` 为 `7e25f934bf93d33fb217fb29131e2882b858e008` 时调用它。手动触发部署和之后的常规推送均跳过此步骤。
+
+如需人工复查同一事故，先在仓库根目录运行离线演练 `python3 scripts/test_recover_voice_resources.py`。实际恢复使用 Python 3、AWS CLI 和已登录的部署身份。先用 `aws sts get-caller-identity` 核对账户为 `296821242554`，再从发生回滚的部署记录核对原栈名和区域。这里的命令使用 Bash，`STACK_NAME` 应取自该次部署使用的同名配置。
+
+```bash
+export AWS_REGION=us-east-1
+export STACK_NAME='<原部署栈名>'
+aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$STACK_NAME" \
+  --query 'Stacks[0].[StackId,StackStatus]' --output table
+python3 scripts/recover-voice-resources.py
+```
+
+脚本仅在栈处于 `UPDATE_ROLLBACK_COMPLETE`、`IMPORT_COMPLETE`、`UPDATE_COMPLETE` 或 `CREATE_COMPLETE` 时继续。它匹配栈 ID、逻辑 ID、物理 ID 的创建和 `DELETE_SKIPPED` 事件，并核对实际配置。反馈桶必须同时有匹配的栈和逻辑 ID 标签。提醒表若缺少标签，创建时间须与栈创建该表的事件相差不足十分钟。任一已有归属标签冲突都会中止。
+
+最后一条命令会执行已核对的 `IMPORT` 变更集。脚本沿用原参数值，对照待导入资源检查每项变更，再等待 `IMPORT_COMPLETE` 并复查物理 ID。超过 51,200 字节的模板会先写入该账户的 SAM 产物桶。读取范围为栈、桶和表的元数据，反馈录音与表内记录不参与导入。若资源已在原栈管理中会跳过；若资源不存在，常规部署可以创建它。出现归属、结构或变更集检查失败时，应根据 CloudFormation 事件核实原因后再继续。
+
+### 生产模型密钥的同步和轮换
+
+在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 维护三家供应商的 Key。后端发布在 `master` 上使用 OIDC 登录账户 `296821242554`，在 `us-east-1` 同步下列 Secrets Manager 记录。每条记录保存一家供应商的原始密钥字符串。
+
+| 供应商 | GitHub Actions Secret | AWS Secret 名称 |
+| --- | --- | --- |
+| Anthropic | `ANTHROPIC_API_KEY` | `/vfs-tracker/live/providers/anthropic` |
+| OpenAI | `OPENAI_API_KEY` | `/vfs-tracker/live/providers/openai` |
+| Google | `GOOGLE_GEMINI_API`，也支持 `GEMINI_API_KEY`、`GOOGLE_API_KEY`，按此顺序取首个已设置值 | `/vfs-tracker/live/providers/gemini` |
+
+**首次启用。** 在 IAM 控制台打开 `vfs-tracker-github-actions-role`，核对它是仓库 Secret `AWS_ROLE_TO_ASSUME` 指定的角色。将 [部署角色信任策略](scripts/github-actions-trust-policy.json) 中的 GitHub OIDC 条件应用到该角色的信任关系，确认 audience 为 `sts.amazonaws.com`，subject 仅匹配 `repo:Ethanlita/vfs-tracker:ref:refs/heads/master`。在现有 `VFSTrackerDeployPolicy` 的 `Statement` 中合入 [仓库权限策略](scripts/github-actions-policy.json) 中的 `SyncLiveProviderSecrets` 和 `ResolveGeminiForCloudFormation` 两条，保留生产角色的其余授权。仓库中的 IAM 策略变更由管理员应用。
+
+同步步骤使用 `GetSecretValue` 比较当前值，初次创建用 `CreateSecret`，更新用 `PutSecretValue`。三条资源 ARN 末尾的 `-??????` 匹配 AWS 为密钥添加的六个随机字符。CloudFormation 用于解析 Gemini 引用的权限仅覆盖 Gemini 的 `GetSecretValue`。可以用下面的只读命令核对实际栈身份；若返回服务角色 ARN，该角色也须具备同一条 `ResolveGeminiForCloudFormation` 权限。未指定服务角色的栈使用部署身份。
+
+```bash
+aws cloudformation describe-stacks --region us-east-1 --stack-name "$STACK_NAME" \
+  --query 'Stacks[0].RoleARN' --output text
+```
+
+**日常轮换。** 更新 GitHub Secret 后，在 `Actions → Deploy Backend → Run workflow` 选择 `master` 运行一次。缺少任一输入时，同步会在写入前停止；相同的值沿用当前版本。若发生 AWS 请求失败，可修复后重跑，已同步的值会在比较时跳过。Gemini 轮换后应等 SAM 部署成功，再验证练声助手、医院报告审核和歌曲推荐。练声助手按运行时缓存刷新凭据；后两项由 CloudFormation 使用同步取得的 Gemini 版本更新 Lambda 环境。旧版部署曾使用的 SSM 参数可在迁移与回滚验证完成后另行处置。
+
+SAM 更新完成后，部署工作流直接调用线上 `gemini-proxy` 的凭据检查，验证该函数的执行角色可以读取三家供应商的当前凭据。该检查只返回供应商可用状态，无需测试账号或付费模型请求。若检查失败，工作流会显示受影响的供应商，前端发布会等待后端重跑成功。
+
 ### 自动发布顺序与门禁
 
 推送到 `master` 后固定执行一条发布路径：`Deploy Backend` 先判断本次提交是否包含后端改动；存在改动时，先运行 ESLint、Lambda/基础设施单元测试与 API 集成测试，再构建 Python 镜像并执行其中的完整 `pytest` 声学测试。镜像阶段只推送 `github.sha` 标签；SAM validate/build/deploy 成功后，统一工作流使用仓库配置的 ECR URI 与同一提交 SHA 组成不可变镜像地址并发布到 Python Lambda，随后初始化朗读稿件。这条地址不依赖复用 job 输出，因此仅重跑失败的部署 job 时仍能定位同一份已验证镜像。没有后端改动时该工作流只完成变更分类，不写入 AWS。
@@ -244,11 +285,11 @@ infra/
 
 ## 🔒 安全注意事项
 
-1. **SSM Parameter Store**：敏感信息（如 GEMINI_API_KEY）存储在 SSM Parameter Store (`/vfs-tracker/gemini-api-key`)
+1. **模型密钥和限速配置**：正式站模型凭据保存在 Secrets Manager 的 `/vfs-tracker/live/providers/` 下；限速与点数规则继续使用 SSM Parameter Store。
 2. **DeletionPolicy**：所有数据资源设置为 `Retain`，防止意外删除
 3. **IAM 角色**：Lambda 使用现有的 4 个 IAM 角色，通过 ARN 引用
 4. **Termination Protection**：Stack 已启用终止保护
-5. **医院报告处理**：`autoApproveEvent` 和 `deleteEvent` 从 `ExistingS3BucketName` 统一取得 `ATTACHMENTS_BUCKET`；自动审核函数从 SSM 取得 Gemini 密钥。删除事件时先清理 S3 附件，成功后再删除 DynamoDB 记录
+5. **医院报告处理**：`autoApproveEvent` 和 `deleteEvent` 从 `ExistingS3BucketName` 统一取得 `ATTACHMENTS_BUCKET`；CloudFormation 从 Secrets Manager 取得指定版本的 Gemini 密钥并注入自动审核函数。删除事件时先清理 S3 附件，成功后再删除 DynamoDB 记录
 
 医院报告会发送副本到 Google Gemini Files API 做自动一致性审核，授权管理员或运维人员也可通过独立 AWS 权限在管理后台生成附件限时链接。用户可见口径与验证范围见[医院报告处理与访问边界](../docs/hospital-report-access.md)。
 
