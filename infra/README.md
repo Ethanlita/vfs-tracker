@@ -139,6 +139,20 @@ GitHub Actions 使用控制台管理的 `vfs-tracker-github-actions-role` 部署
 
 同一内联策略还必须仅对 `arn:aws:dynamodb:us-east-1:296821242554:table/VoiceFemReadingPassages` 允许 `dynamodb:PutItem`，供 `Seed default reading passages` 步骤幂等写入默认稿件。无需授予其他表的写入权限，也无需为播种步骤授予 `UpdateItem`、`DeleteItem` 或 `Scan`。
 
+### 管理后台的限速配置与朗读稿件权限
+
+后台使用登录 `/admin` 时提供的 AWS 身份访问 SSM 和 DynamoDB。生产账号 `296821242554` 的 `vfs-tracker-admin` 用户或所属用户组可在 IAM 中添加[限速与稿件补充策略](scripts/admin-settings-passages-policy.json)。资源均位于 `us-east-1`。只需查看时，选用 `ReadRateLimitSettings` 和 `ReadReadingPassages` 两条声明。需要维护数据时，再按职责选用相应写入声明。
+
+| 后台操作 | IAM 动作 | 资源范围 |
+| --- | --- | --- |
+| 读取 AI 建议、歌曲推荐的限速设置及练声助手点数和倍率 | `ssm:GetParameters` | `/vfs-tracker/rate-limit/` 下的 `advice-window-hours`、`advice-max-requests`、`song-window-hours`、`song-max-requests`、`practice-coach` |
+| 保存限速或点数设置 | `ssm:PutParameter` | 同上五个参数 |
+| 打开朗读稿件列表 | `dynamodb:Scan` | `VoiceFemReadingPassages` 表 |
+| 新建、编辑或启停稿件 | `dynamodb:PutItem` | 同一张表 |
+| 删除稿件 | `dynamodb:DeleteItem` | 同一张表 |
+
+策略生效后，可在限速页点“重试读取配置”，再打开朗读稿件列表验证读取。维护单个用户的点数配额另需 `VoiceFemUsers` 表的 `dynamodb:UpdateItem`。处理生产反馈的管理员另需 `execute-api:Invoke`，资源为 `arn:aws:execute-api:us-east-1:296821242554:wg3q2nomc3/dev/POST/admin/assistant-feedback`。该端点通过请求体区分操作，授予调用权会同时允许查看与回复反馈，仅应授予负责处理反馈的人员。[反馈管理说明](../docs/voice-assistant.md)
+
 ---
 
 ## 🚀 快速开始
@@ -315,3 +329,4 @@ infra/
 ## 资料字段补丁部署顺序（#171）
 
 更新资料使用显式profilePatch请求及DynamoDB嵌套字段更新。先部署updateUserProfile后端，再发布前端；新前端请求旧后端会被拒绝，避免部分资料被整体替换。详情见[资料字段更新](../docs/profile-field-updates.md)。
+
