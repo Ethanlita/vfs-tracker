@@ -210,6 +210,34 @@ test('手机端可从历史列表切换对话，刷新后保留消息，键盘�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+test('320 像素宽度下模型菜单可完整显示，支持键盘导航和点击外部关闭', async ({ page }) => {
+  await page.setViewportSize({ width:320, height:568 });
+  await useGeminiFixtureCatalog(page);
+  await page.goto(preview);
+  const picker = page.getByRole('button', { name:'模型', exact:true });
+  await expect(picker).toHaveText('Hydrogen');
+  await picker.press('ArrowDown');
+  const menu = page.getByRole('menu', { name:'选择模型' });
+  await expect(menu).toBeInViewport({ ratio:0.99 });
+  const hydrogen = menu.getByRole('menuitemradio', { name:/Gemini 4 Hydrogen/ });
+  const neon = menu.getByRole('menuitemradio', { name:/Gemini 4 Neon/ });
+  await page.keyboard.press('End');
+  await expect(neon).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(hydrogen).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(neon).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(hydrogen).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(picker).toBeFocused();
+  await picker.click();
+  await expect(menu).toBeVisible();
+  await page.mouse.click(1, 1);
+  await expect(menu).toHaveCount(0);
+});
+
 test('个人中心与助手共用练习计划，提醒按示例账户隔离并可关闭', async ({ page }) => {
   const outside = [];
   page.on('request', request => {
