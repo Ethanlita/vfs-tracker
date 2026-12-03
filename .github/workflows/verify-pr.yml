@@ -155,7 +155,7 @@ jobs:
           AWS_DEFAULT_REGION: us-east-1
           AWS_EC2_METADATA_DISABLED: 'true'
         run: |
-          python -m pip install 'aws-sam-translator==1.118.0'
+          python -m pip install 'aws-sam-translator==1.118.0' 'PyYAML==6.0.3'
           python scripts/test_feedback_api_integration.py
 
       - name: Validate production SAM template
