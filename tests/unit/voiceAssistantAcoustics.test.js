@@ -63,6 +63,29 @@ describe('local fixed-material voice measurements', () => {
     });
   });
 
+  it('merges valleys in the same unvoiced gap unless a new voiced nucleus intervenes', () => {
+    const rate = 16000;
+    const pcm = pulses(rate, [[0.1, 0.4, 180], [0.8, 1.1, 200]]);
+    // A modulated burst of unvoiced noise has multiple envelope dips between the two vowels.
+    let seed = 19;
+    for (let i = Math.round(0.43 * rate); i < 0.76 * rate; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const envelope = Math.sin(Math.PI * (i / rate - 0.43) / 0.12) ** 2;
+      pcm[i] = 0.032 * envelope * (seed / 2 ** 31 - 1);
+    }
+    const { alignment, syllables } = analyzeVoiceSample(pcm, rate, 'cat');
+    expect(alignment.status).toBe('candidate');
+    expect(alignment.candidateBoundarySec).toHaveLength(1);
+    expect(alignment.candidateBoundarySec[0]).toBeGreaterThan(0.39);
+    expect(alignment.candidateBoundarySec[0]).toBeLessThan(0.81);
+    expect(syllables.map(s => s.char)).toEqual(['猫', '咪']);
+
+    const mismatch = analyzeVoiceSample(pcm, rate, 'map');
+    expect(mismatch.alignment.reason).toContain('需要 6 处字间分界，本次找到 1 处候选');
+    expect(mismatch.alignment.candidateBoundarySec).toEqual(alignment.candidateBoundarySec);
+    expect(mismatch.syllables).toEqual([]);
+  });
+
   it('segments the actual stored Mandarin fixture and abstains on unresolved F0', () => {
     const { rate, pcm } = storedSentence();
     const r = analyzeVoiceSample(pcm, rate, 'map');
