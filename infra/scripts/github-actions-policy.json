@@ -245,8 +245,8 @@
         "arn:aws:secretsmanager:us-east-1:296821242554:secret:/vfs-tracker/live/providers/gemini-??????"
       ],
       "Condition": {
-        "StringEquals": {
-          "token.actions.githubusercontent.com:sub": "repo:Ethanlita/vfs-tracker:ref:refs/heads/master"
+        "Bool": {
+          "aws:ViaAWSService": "false"
         }
       }
     },
