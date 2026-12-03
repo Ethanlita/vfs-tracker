@@ -2,51 +2,9 @@
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
-import { rehearsalWave } from './rehearsal-wave.mjs';
+import { recordTones } from '../../e2e/helpers/voice-assistant-audio.js';
 
 const preview = '/tests/browser/voice-assistant-preview/index.html';
-// A deterministic synthetic microphone feeds the normal MediaRecorder and WAV conversion.
-async function recordTones(page, work, count) {
-  await expect(work.locator('input[type="file"]')).toHaveCount(0);
-  const fixture = await page.evaluateHandle(async data => {
-    const context = new AudioContext();
-    const signal = context.createBufferSource();
-    signal.buffer = await context.decodeAudioData(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer);
-    const destination = context.createMediaStreamDestination();
-    signal.connect(destination);
-    const devices = navigator.mediaDevices;
-    const original = devices.getUserMedia;
-    devices.getUserMedia = async () => {
-      await context.resume();
-      return destination.stream;
-    };
-    return {
-      play() {
-        return new Promise(resolve => {
-          signal.onended = () => resolve();
-          signal.start();
-        });
-      },
-      async close() {
-        devices.getUserMedia = original;
-        destination.stream.getTracks().forEach(track => track.stop());
-        await context.close();
-      },
-    };
-  }, Buffer.from(rehearsalWave(count)).toString('base64'));
-  try {
-    await work.getByRole('button', { name:'开始录音', exact:true }).click();
-    const stop = work.getByRole('button', { name:'停止录音且继续', exact:true });
-    await expect(stop).toBeVisible();
-    await fixture.evaluate(mic => mic.play());
-    await stop.click();
-    await expect(work.getByRole('heading', { name:'本轮实测' }).first()).toBeVisible();
-  } finally {
-    await fixture.evaluate(mic => mic.close());
-    await fixture.dispose();
-  }
-}
-
 // Exercise the full production menu without calling a model provider.
 async function useGeminiFixtureCatalog(page) {
   const catalog = getPracticeModelCatalog({ gemini:true });

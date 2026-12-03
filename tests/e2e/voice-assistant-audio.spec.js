@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { verifyAssistantSyllables } from './helpers/voice-assistant-audio.js';
 
-test('导入带十个音节的 WAV 后可回听、修改字界并在本机复算', async ({ page }) => {
+test('现场录下十个合成音节后可回听、修改字界并在本机复算', async ({ page }) => {
   const submissions = [];
   page.on('request', req => {
     if (req.method() === 'POST') submissions.push(req.url());
