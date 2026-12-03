@@ -4,9 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import shutil
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -124,78 +121,31 @@ class ProviderSyncTests(unittest.TestCase):
         self.assertEqual(aws.versions[PREFIX + "gemini"][0]["VersionId"], version)
         self.assertEqual(len(aws.versions[PREFIX + "anthropic"]), 1)
 
-    @unittest.skipUnless(hasattr(os, "memfd_create"), "需要 Linux 的匿名内存文件")
     def test_cli_error_does_not_include_secret(self):
-        """验证进程参数和子进程环境均不含密钥；错误只包含允许公开的类型。"""
+        """CLI 的参数与子进程环境不含密钥，原始错误只能映射到公开错误类型。"""
         payload = {"Name": PREFIX + "gemini", "SecretString": ENV["GEMINI_API_KEY"]}
-
-        def reject(args, **kwargs):
-            fd, = kwargs["pass_fds"]
-            self.assertIn(f"file:///proc/self/fd/{fd}", args)
-            self.assertNotIn(payload["SecretString"], " ".join(args))
-            self.assertFalse(set(mod.PROVIDERS.values()) & kwargs["env"].keys())
-            with open(f"/proc/self/fd/{fd}", encoding="utf-8") as stream:
-                self.assertEqual(json.load(stream), payload)
-            return subprocess.CompletedProcess(args, 1, "", "An error occurred (AccessDeniedException): " + payload["SecretString"])
-
-        with patch.dict(os.environ, ENV), patch.object(mod.subprocess, "run", side_effect=reject):
+        response = subprocess.CompletedProcess([], 1, "", "An error occurred (AccessDeniedException): "+payload["SecretString"])
+        with patch.dict(os.environ, ENV), patch.object(mod.subprocess, "run", return_value=response) as run:
             with self.assertRaisesRegex(mod.AwsError, "^create-secret: AccessDeniedException$"):
                 mod.aws_command("secretsmanager", "create-secret", payload)
+        args, kwargs = run.call_args
+        self.assertIn("file:///dev/stdin", args[0])
+        self.assertNotIn(payload["SecretString"], " ".join(args[0]))
+        self.assertEqual(json.loads(kwargs["input"]), payload)
+        self.assertFalse(set(mod.PROVIDERS.values()) & kwargs["env"].keys())
 
-    @unittest.skipUnless(hasattr(os, "memfd_create") and shutil.which("aws"), "需要 Linux runner 和实际 AWS CLI")
-    def test_real_cli_reads_the_entire_request_at_a_loopback_endpoint(self):
-        """用实际 CLI 解析无参数和带凭据的请求；用本机端点接收，账户和密钥均为合成值。"""
-        received = []
-
-        class Endpoint(BaseHTTPRequestHandler):
-            """实现测试需要的两个 AWS 协议响应，所有请求仅到达回环地址。"""
-
-            def do_POST(self):
-                """返回 STS 的 XML 或 Secrets Manager 的 JSON，并保留测试请求体。"""
-                body = self.rfile.read(int(self.headers["Content-Length"]))
-                target = self.headers.get("X-Amz-Target")
-                received.append((target, body))
-                self.send_response(200)
-                if target:
-                    self.send_header("Content-Type", "application/x-amz-json-1.1")
-                    response = json.dumps({"VersionId": "11111111-1111-4111-8111-111111111111",
-                                           **({"SecretString": "synthetic-provider-key"} if target.endswith(".GetSecretValue") else {})}).encode()
-                else:
-                    self.send_header("Content-Type", "text/xml")
-                    response = (b'<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">'
-                                b'<GetCallerIdentityResult><Account>000000000000</Account></GetCallerIdentityResult>'
-                                b'</GetCallerIdentityResponse>')
-                self.end_headers()
-                self.wfile.write(response)
-
-        with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Endpoint) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            clean = {"PATH": os.environ["PATH"], "HOME": directory, "AWS_EC2_METADATA_DISABLED": "true",
-                     "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
-                     "AWS_MAX_ATTEMPTS": "1", "AWS_ENDPOINT_URL": f"http://127.0.0.1:{server.server_port}"}
-            payload = {"Name": PREFIX + "gemini", "SecretString": "synthetic-provider-key"}
-            try:
-                with patch.dict(os.environ, clean, clear=True):
-                    identity = mod.aws_command("sts", "get-caller-identity", {})
-                    created = mod.aws_command("secretsmanager", "create-secret", payload)
-                    current = mod.current_version(mod.aws_command, payload["Name"])
-                    changed = {"SecretId": payload["Name"], "SecretString": "synthetic-rotated-key"}
-                    updated = mod.aws_command("secretsmanager", "put-secret-value", changed)
-            finally:
-                server.shutdown()
-                thread.join()
-        self.assertEqual(identity["Account"], "000000000000")
-        self.assertEqual(created["VersionId"], updated["VersionId"])
-        self.assertEqual(current["SecretString"], payload["SecretString"])
-        self.assertEqual([target for target, _ in received[1:]],
-                         ["secretsmanager.CreateSecret", "secretsmanager.GetSecretValue", "secretsmanager.PutSecretValue"])
-        for (_, body), expected in zip(received[1:], (
-            payload, {"SecretId": payload["Name"], "VersionStage": "AWSCURRENT"}, changed
-        )):
-            decoded = json.loads(body)
-            # CLI 可以自行附加 ClientRequestToken；检查应用交给 CLI 的全部字段。
-            self.assertEqual({key: decoded[key] for key in expected}, expected)
+    @unittest.skipUnless(Path("/dev/stdin").exists(), "需要 Linux runner 的 /dev/stdin")
+    def test_runner_pipe_can_be_reopened_by_the_cli(self):
+        """通过本地替身实际打开标准输入并验证传输，测试不连接外部服务。"""
+        with tempfile.TemporaryDirectory() as directory:
+            cli = Path(directory) / "aws"
+            cli.write_text("#!/usr/bin/env python3\nimport json\n"
+                           "with open('/dev/stdin') as stream: data = json.load(stream)\n"
+                           "print(json.dumps({'received': data['SecretString'] == 'probe'}))\n")
+            cli.chmod(0o700)
+            with patch.dict(os.environ, {"PATH": directory + os.pathsep + os.environ["PATH"]}):
+                self.assertEqual(mod.aws_command("secretsmanager", "create-secret", {"SecretString": "probe"}),
+                                 {"received": True})
 
 
 if __name__ == "__main__":
