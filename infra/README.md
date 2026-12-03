@@ -153,6 +153,8 @@ GitHub Actions 使用控制台管理的 `vfs-tracker-github-actions-role` 部署
 
 策略生效后，可在限速页点“重试读取配置”，再打开朗读稿件列表验证读取。维护单个用户的点数配额另需 `VoiceFemUsers` 表的 `dynamodb:UpdateItem`。处理生产反馈的管理员另需 `execute-api:Invoke`，资源为 `arn:aws:execute-api:us-east-1:296821242554:wg3q2nomc3/dev/POST/admin/assistant-feedback`。该端点通过请求体区分操作，授予调用权会同时允许查看与回复反馈，仅应授予负责处理反馈的人员。[反馈管理说明](../docs/voice-assistant.md)
 
+反馈端点的 `Authorizer: AWS_IAM` 验证管理员的签名。`InvokeRole: NONE` 让 API Gateway 使用 SAM 为该方法生成的 Lambda 资源策略调用 `gemini-proxy`。管理员只需上述端点调用权，函数通过自己的执行角色访问反馈存储。
+
 ---
 
 ## 🚀 快速开始

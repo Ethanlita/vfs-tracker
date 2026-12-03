@@ -917,6 +917,8 @@ Resources:
             Method: POST
             Auth:
               Authorizer: AWS_IAM
+              # 网关验证管理员的签名，并通过此路由的 Lambda 资源策略调用函数。
+              InvokeRole: NONE
 
   GetSongRecommendationsFunction:
     Type: AWS::Serverless::Function

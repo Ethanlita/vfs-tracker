@@ -150,6 +150,14 @@ jobs:
       - name: Check the versioned public knowledge snapshot
         run: node scripts/index-assistant-knowledge.mjs --check
 
+      - name: Verify feedback authorizer and Lambda integration after the SAM transform
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          python -m pip install 'aws-sam-translator==1.118.0'
+          python scripts/test_feedback_api_integration.py
+
       - name: Validate production SAM template
         working-directory: ./infra
         run: sam validate --template template-production.yaml
