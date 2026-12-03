@@ -1,7 +1,43 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import { SKILLS } from '../components/VoiceAssistantSkills.js';
+import { EXERCISES, SKILLS } from '../components/VoiceAssistantSkills.js';
 
 const skillTitles = new Map(SKILLS.map(skill => [skill.id, skill.label]));
+
+// 旧版菜单用两条同名消息标记本地面板。只识别当时实际使用的标签及消息结构。
+const legacyCardActions = new Map([
+  ...SKILLS.map(({id, label}) => [label, {type:'skill', skill:id, label}]),
+  ...EXERCISES.map(({id, title}) => [title, {type:'skill', skill:'interactive_practice', cardId:id, label:title}]),
+  ['今天的练习', {type:'skill', skill:'today_practice', label:'今天的练习'}],
+]);
+
+/**
+ * 合并旧版 markCard 留下的界面占位消息，保留真实对话、回执以及正在进行的练习。
+ * @param {object} thread 刚从标签页还原的对话，消息均已有 id。
+ */
+function restoreCardAnchors(thread) {
+  const turns = [];
+  for (const row of thread.conversation) {
+    const user = turns.at(-1);
+    const action = legacyCardActions.get(row.content);
+    if (row.model !== '练习卡' || row.role !== 'assistant' || !action ||
+        !Number.isSafeInteger(row.boundary?.auditEnd) || user?.role !== 'user' || user.content !== row.content ||
+        !Object.keys(user).every(key => ['id','role','content'].includes(key)) ||
+        !Object.keys(row).every(key => ['id','role','content','model','boundary'].includes(key))) {
+      turns.push(row);
+      continue;
+    }
+    turns.pop();
+    const answer = turns.at(-1);
+    const offered = answer?.role === 'assistant' && answer.actions?.length === 1 ? answer.actions[0] : null;
+    const offeredCard = offered?.skill === 'interactive_practice' ? offered.cardId || EXERCISES[0]?.id : undefined;
+    if (offered?.type === 'skill' && offered.skill === action.skill && offeredCard === action.cardId) {
+      if (thread.skillAfterId === row.id) thread.skillAfterId = answer.id;
+    } else {
+      turns.push({id:row.id, role:'skill', content:row.content, actions:[action], boundary:row.boundary});
+    }
+  }
+  thread.conversation = turns;
+}
 
 function emptyThread() {
   return { id: crypto.randomUUID(), conversation: [], history: [], attempts: [], audit: [], drafts: [],
@@ -18,6 +54,7 @@ function fromStorage(data) {
   thread.conversation = (Array.isArray(data.conversation) ? data.conversation : [])
     .filter(row => row && typeof row.content === 'string')
     .map(row => row.id ? row : { ...row, id: crypto.randomUUID() });
+  restoreCardAnchors(thread);
   return thread;
 }
 

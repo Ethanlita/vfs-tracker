@@ -94,6 +94,14 @@
 .vc-turn-who small { color: var(--vc-muted); font-size: .71rem; font-weight: 450; }
 .vc-turn-who .vc-context-summary { color: #695565; border: 1px solid var(--vc-line); border-radius: .35rem; padding-inline: .35rem; }
 .vc-message { white-space: pre-wrap; line-height: 1.75; font-size: .96rem; }
+.vc-assistant .vc-turn-inner { flex: 1; }
+.vc-markdown { white-space: normal; }
+.vc-markdown p { white-space: pre-line; }
+.vc-markdown > * + * { margin-block-start: .5em; }
+.vc-markdown ul, .vc-markdown ol { padding-inline-start: 1.5em; }
+.vc-markdown ul { list-style-type: disc; }
+.vc-markdown ol { list-style-type: decimal; }
+.vc-markdown pre { overflow-x: auto; white-space: pre-wrap; }
 .vc-user { justify-content: flex-end; }
 .vc-user .vc-turn-inner { max-width: 84%; }
 .vc-user .vc-turn-who { justify-content: flex-end; padding-right: .1rem; }
@@ -107,7 +115,8 @@
 .vc-sources { display: flex; flex-wrap: wrap; gap: .4rem; margin: .6rem 0; }
 .vc-sources li { display: inline-flex; align-items: center; gap: .3rem; border-radius: .4rem; background: #f5f3f5; padding: .15rem .45rem; font-size: .76rem; }
 .vc-sources a { text-decoration: underline; text-underline-offset: 2px; }
-.vc-inline-skill { min-width: 0; width: 100%; }
+.vc-local-skill, .vc-inline-skill { min-width: 0; width: 100%; }
+.vc-turn-inner > .vc-inline-skill { margin-block: .65rem .2rem; }
 .vc-dock { position: relative; flex-shrink: 0; padding: .45rem clamp(.75rem, 2.5vw, 1.65rem) .55rem; }
 .vc-jump {
   position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); display: flex; align-items: center; gap: .2rem;

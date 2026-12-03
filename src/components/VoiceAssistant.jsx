@@ -164,28 +164,49 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const c=await loadCatalog(ownerId);if(c){setCatalog(c);setModel(v=>c.models.find(r=>r.id===v && r.available)?.id || c.models.find(r=>r.available)?.id || '');setRetryLoad(false);}
     }catch(e){setError(diagnostic(e));}finally{lock.current=false;if(alive.current)setBusy(false);}
   }
-  function markCard(label) {
-    const id=uid();const cutoff=boundary();setSkillAfterId(id);
-    setConversation(v=>[...v,{id:uid(),role:'user',content:label},
-      {id,role:'assistant',model:'练习卡',content:label,boundary:cutoff}]);
+  /**
+   * 给手动打开的功能留一个时间线位置，保留它的重新打开入口。
+   * @param {object} action 本地选中的功能。@returns {string} 卡片的消息锚点。
+   */
+  function addSkillCard(action) {
+    const id=uid();
+    setConversation(rows=>[...rows,{id,role:'skill',content:action.label,actions:[action]}]);
+    return id;
   }
+
+  /** 准备本轮采集状态；录音仍由用户点击卡片后开始。 */
   function startFlow(skill,exercise,session,item) {
-    markCard(exercise?.title || SKILLS.find(row=>row.id===skill)?.label || '开始练习');
-    setSubBusy(false);setView('capture');const id=item?.id || uid();
-    setFlow({skill,exercise,sessionId:session?.id || uid(),itemId:id,planId:session?.planId,linked:!!session,
-      date:session?.date || localDay(),eventRequestId:uid()});
-    log('skill.start',{skill,exerciseId:exercise?.id,sessionId:session?.id,itemId:id});setError('');
+    const next={skill,exercise,sessionId:session?.id || uid(),itemId:item?.id || uid(),planId:session?.planId,
+      linked:!!session,date:session?.date || localDay(),eventRequestId:uid()};
+    setSubBusy(false);setView('capture');setFlow(next);
+    log('skill.start',{skill,exerciseId:exercise?.id,sessionId:next.sessionId,itemId:next.itemId});setError('');
+    return next;
   }
-  function launch(skill,cardId) {
-    if(allBusy) return;
-    const card=EXERCISES.find(e=>e.id===cardId) || EXERCISES[0];
-    if (skill==='interactive_test' || skill==='sentence_analysis' || skill==='interactive_practice') {
-      startFlow(skill,skill==='interactive_practice' ? card : null);return;
+
+  /**
+   * 将已识别的功能展示在指定回复或本地卡片内。
+   * @param {object} action 已识别的功能动作。@param {string} anchorId 所属时间线项。
+   * @param {boolean} startToday 用户是否主动选择了开始今天的练习。
+   * @returns {object|null} 新创建的采集上下文，供本轮反馈快照使用。
+   */
+  function openSkill(action,anchorId,startToday=false) {
+    const {skill,cardId}=action;
+    setSkillAfterId(anchorId);
+    setTodayOpen(skill==='today_practice' && startToday);
+    if(skill==='exercise_recommendation' || skill==='plan_management' || skill==='today_practice') {
+      setFlow(null);setView(skill==='exercise_recommendation'?'cards':'plans');return null;
     }
-    if (skill==='exercise_recommendation'){markCard('推荐练习卡');setFlow(null);setView('cards');return;}
-    if (skill==='plan_management' || skill==='today_practice'){
-      markCard(SKILLS.find(s=>s.id===skill).label);setFlow(null);setView('plans');if(skill==='today_practice')setTodayOpen(true);
-    }
+    const exercise=skill==='interactive_practice' ? EXERCISES.find(card=>card.id===cardId) || EXERCISES[0] : null;
+    return startFlow(skill,exercise);
+  }
+
+  /** 用户从菜单选择功能或重新打开历史卡片时，在该时间线位置显示内容。 */
+  function launch(skill,cardId,anchorId) {
+    const definition=SKILLS.find(row=>row.id===skill);
+    if(allBusy || !definition)return;
+    const exercise=skill==='interactive_practice' && EXERCISES.find(card=>card.id===cardId);
+    const action={type:'skill',skill,label:exercise?.title || definition.label,...(exercise?{cardId:exercise.id}:{})};
+    openSkill(action,anchorId || addSkillCard(action),true);
   }
   useEffect(()=>{
     if(view==='plans' && todayOpen && state && plans.current) {
@@ -220,11 +241,15 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       if(response.success===false || typeof response.reply!=='string')throw Error(response.error || '模型没有返回有效回复。');
       if(!alive.current)return;
       const user={id:uid(),role:'user',content},answer={id:uid(),role:'assistant',content:response.reply,
-        model:response.model || model,actions:response.actions || [],citations:response.citations || [],toolActivity:response.toolActivity || []};
+        model:response.model || model,actions:Array.isArray(response.actions)?response.actions.filter(Boolean):[],citations:response.citations || [],toolActivity:response.toolActivity || []};
       const trace=response.trace?{...response.trace,context:{...response.trace.context,history:undefined,
         historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length}}:undefined;
       log('assistant.chat.result',{requestId,result:{...response,trace}});
-      answer.boundary=boundary(response.model || model);
+      // 仅处理刚收到的动作。保留正在采集的录音或计划编辑器，刷新历史不会重启动作。
+      const suggested=answer.actions.find(action=>action.type==='skill' && SKILLS.some(row=>row.id===action.skill));
+      let replyFlow=flow;
+      if(suggested && view!=='capture' && view!=='plans')replyFlow=openSkill(suggested,answer.id);
+      answer.boundary=boundary(response.model || model,replyFlow);
       if(usableCheckpoint(response.checkpoint,history.length))setCheckpoint(response.checkpoint);
       answer.contextUsage=response.contextUsage;
       const evidence=turnEvidence(response,observations);
@@ -299,12 +324,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       setConversation(messages=>[...messages,report]);
       if(f.linked && interrupted)note('这项练习已暂停，可以在「今天的练习」里继续。');
       setFlow(null);setView(f.linked?'plans':'');
-      if(f.linked)markCard('今天的练习');
+      if(f.linked)setSkillAfterId(addSkillCard({type:'skill',skill:'today_practice',label:'今天的练习'}));
     }finally {lock.current=false;if(alive.current)setBusy(false);}
   }
-  function boundary(modelId=model) {
+  function boundary(modelId=model,activeSkill=flow) {
     return {auditEnd:audit.current.length, recordedAt:new Date().toISOString(),modelId,
-      workspace:latestState.current,activeSkill:flow,day};
+      workspace:latestState.current,activeSkill,day};
   }
   const reply=feedback?.reply, cutoff=reply?.boundary;
   const messagesThroughReply=reply?conversation.slice(0,conversation.findIndex(row=>row.id===reply.id)+1):[];
@@ -351,7 +376,10 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     onFeedback={m=>setFeedback({reply:m || null})} onLaunch={launch} skillAfterId={skillAfterId} skillPanel={view?skillPanel:null}
     skillKey={flow?.itemId || view} storageWarning={threads.storageIssue?'本标签页存储空间不足或不可用。刷新可能丢失新内容。':''}
     pendingMessage={pending} compacting={compacting} renderActions={m=>m.receipt ? <VoicePracticeReceipt receipt={m.receipt} attempts={attempts}/> : m.actions?.map((action,i)=>action.type==='skill' && SKILLS.some(s=>s.id===action.skill)
-            ? <button className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId)}>{action.label || '开始'}</button>
+            ? (view && m.id===skillAfterId ? null :
+              <button type="button" className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId,m.id)}>
+                {view==='capture' || view==='plans'?'切换到':'打开'}{action.label || '练习卡'}
+              </button>)
             : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
               onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}>
     {feedback && <VoiceFeedbackDialog key={startId+':'+(reply?.id || 'history')} reply={reply} threadId={startId}

@@ -88,6 +88,10 @@ describe('VoiceAssistantWorkspace',()=>{
     const {request,chat}=setup();
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'交互式嗓音测试',exact:true}));
+    const transcript=screen.getByRole('log');
+    await within(transcript).findByRole('region',{name:'本轮声音任务'});
+    expect(within(transcript).queryByRole('article',{name:'你的消息'})).not.toBeInTheDocument();
+    expect(within(transcript).queryByRole('article',{name:'助手回复'})).not.toBeInTheDocument();
     for(let step=0;step<4;step++){
       await screen.findByText('第 '+(step+1)+' / 4 项');
       fireEvent.click(screen.getByRole('button',{name:'录制测试音'}));

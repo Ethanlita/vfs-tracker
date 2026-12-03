@@ -47,6 +47,49 @@ describe('assistant tab threads', () => {
     expect(hook.result.current.initialThread.attempts).toEqual([{id:'take',hasRecording:true}]);
   });
 
+
+  it('returns a legacy test panel to the model reply without changing model history or recording state', () => {
+    const label = '交互式嗓音测试';
+    const question = {id:'question', role:'user', content:label};
+    const answer = {id:'reply', role:'assistant', model:'gpt-6-luna', content:'请读出材料。',
+      actions:[{type:'skill', skill:'interactive_test', label}], boundary:{auditEnd:2}};
+    const snapshot = {id:'old', view:'capture', flow:{skill:'interactive_test', itemId:'practice'},
+      skillAfterId:'marker', attempts:[{id:'take', status:'ready'}], audit:[{name:'skill.start'}],
+      history:[{role:'user',content:label},{role:'assistant',content:answer.content}],
+      checkpoint:{coveredMessages:2,summary:'测试'}, conversation:[
+        question, answer, {id:'echo', role:'user', content:label},
+        {id:'marker', role:'assistant', model:'练习卡', content:label, boundary:{auditEnd:3}},
+      ]};
+    sessionStorage.setItem('vfs-assistant:threads:v2:alice:old', JSON.stringify({thread:snapshot}));
+    const {result} = renderHook(() => useVoiceThreads('alice'));
+    expect(result.current.initialThread).toMatchObject({...snapshot, conversation:[question, answer], skillAfterId:'reply'});
+  });
+
+  it('restores an explicitly launched card as a timeline entry and preserves genuine lookalikes and receipts', () => {
+    const label = '轻松起音';
+    const realUser = {id:'real-q',role:'user',content:label};
+    const realReply = {id:'real-a',role:'assistant',model:'gpt-6-luna',content:label};
+    const receipt = {id:'result',role:'assistant',content:label,model:'本机练习记录',receipt:{eventId:'evt'}};
+    const boundary = {auditEnd:4};
+    const local = {id:'menu',role:'assistant',content:label,model:'练习卡',boundary};
+    const protectedPair = [{id:'u2',role:'user',content:label},
+      {...local,id:'non-marker',receipt:{eventId:'evt-2'}}];
+    sessionStorage.setItem('vfs-assistant:tab:v1:alice', JSON.stringify({version:1,id:'old',
+      conversation:[realUser,realReply,{id:'u1',role:'user',content:label},local,receipt,...protectedPair],
+      skillAfterId:'menu',view:'',flow:null}));
+    const hook = renderHook(() => useVoiceThreads('alice'));
+    const current = hook.result.current.initialThread;
+    expect(current.conversation).toEqual([realUser,realReply,
+      {id:'menu',role:'skill',content:label,actions:[{type:'skill',skill:'interactive_practice',cardId:'closure',label}],boundary},
+      receipt,...protectedPair]);
+    expect(current).toMatchObject({view:'',flow:null,skillAfterId:'menu'});
+    act(() => hook.result.current.saveThread(current));
+    hook.unmount();
+    const restored = renderHook(() => useVoiceThreads('alice')).result.current.initialThread;
+    expect(restored.conversation).toEqual(current.conversation);
+    expect(restored.view).toBe('');
+  });
+
   it('keeps the previous saved snapshot after quota errors and retries the active thread', () => {
     const hook = renderHook(() => useVoiceThreads('alice'));
     const id = hook.result.current.activeId;

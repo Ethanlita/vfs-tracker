@@ -34,6 +34,70 @@ async function sendText(page, content) {
   await page.getByRole('button', { name:'发送', exact:true }).click();
 }
 
+test('语音测试随助手回复直接出现，刷新与追问都不会伪造对话或开启麦克风', async ({ page }, testInfo) => {
+  const question = '看看我的声音怎么样';
+  const answer = '先用舒服的音高发一个「啊」，**准备好后开始录音**。';
+  const followup = '我现在可以用日常音量吗？';
+  const requests = [];
+  const operations = [];
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices;
+    const getUserMedia = media.getUserMedia.bind(media);
+    window.testMicrophoneRequests = 0;
+    media.getUserMedia = (...args) => {
+      window.testMicrophoneRequests++;
+      return getUserMedia(...args);
+    };
+  });
+  await page.route('**/__voice_assistant_preview/call', async route => {
+    const { op, input } = route.request().postDataJSON();
+    operations.push(op);
+    if (op !== 'chat') return route.continue();
+    requests.push(input);
+    const first = input.message === question;
+    return route.fulfill({ json: {
+      success: true, model: '本机示范回复', reply: first ? answer : '用日常音量就好。',
+      actions: first
+        ? [{ type:'skill', skill:'interactive_test', label:'交互式嗓音测试' }]
+        : [{ type:'skill', skill:'sentence_analysis', label:'分析一句话' }],
+    } });
+  });
+  await page.goto(preview);
+  await sendText(page, question);
+  const log = page.getByRole('log');
+  const users = log.getByRole('article', { name:'你的消息' });
+  const replies = log.getByRole('article', { name:'助手回复' });
+  const firstReply = replies.filter({ hasText:'先用舒服的音高发一个「啊」' });
+  await expect(firstReply.locator('strong').filter({ hasText:'准备好后开始录音' })).toBeVisible();
+  const testCard = firstReply.getByRole('region', { name:'本轮声音任务' });
+  await expect(testCard.getByRole('heading', { name:'交互式嗓音测试' })).toBeVisible();
+  await expect(testCard.getByText('第 1 / 4 项')).toBeVisible();
+  await expect(testCard.getByRole('button', { name:'开始录音' })).toBeEnabled();
+  await expect(users).toHaveCount(1);
+  await expect(replies).toHaveCount(1);
+  await expect(users.first()).toContainText(question);
+  expect(requests).toHaveLength(1);
+  expect(await page.evaluate(() => window.testMicrophoneRequests)).toBe(0);
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-inline-test.png'), animations:'disabled' });
+
+  await page.reload();
+  await expect(testCard.getByText('第 1 / 4 项')).toBeVisible();
+  expect(requests).toHaveLength(1);
+  await sendText(page, followup);
+  await expect(replies.filter({ hasText:'用日常音量就好。' })).toHaveCount(1);
+  await expect(testCard.getByText('第 1 / 4 项')).toBeVisible();
+  await expect(log.getByRole('region', { name:'本轮声音任务' })).toHaveCount(1);
+  await expect(users).toHaveCount(2);
+  await expect(replies).toHaveCount(2);
+  expect(requests).toHaveLength(2);
+  expect(requests[1].history.map(({role,content}) => ({role,content}))).toEqual([
+    { role:'user', content:question }, { role:'assistant', content:answer },
+  ]);
+  expect(operations).not.toContain('events.record');
+  expect(operations).not.toContain('session.save');
+  expect(await page.evaluate(() => window.testMicrophoneRequests)).toBe(0);
+});
+
 test('完成第一项，刷新并切换示例账户以后从第二项继续', async ({ page }) => {
   await page.goto(preview);
   await openSkill(page, '开始或继续今天的练习');
@@ -74,7 +138,9 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   const transcript = page.getByRole('log');
   const replies = transcript.getByRole('article', { name:'助手回复' });
   const firstReply = replies.filter({ hasText:'这个示例账户有' }).first();
-  await expect(firstReply).toBeVisible();
+  await expect(firstReply.getByRole('region', { name:'练习计划' })).toBeVisible();
+  // 助手可以展示今天的计划；建立练习会话要等用户选择开始。
+  expect((await fixtureCall(page, 'a', 'state.get')).data.session ?? null).toBeNull();
   await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-desktop.png'), animations:'disabled' });
   await openSkill(page, '分析一句话');
   const work = page.getByRole('region', { name:'本轮声音任务' });
