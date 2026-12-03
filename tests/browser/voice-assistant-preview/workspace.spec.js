@@ -73,6 +73,13 @@ test('语音测试随助手回复直接出现，刷新与追问都不会伪造�
   await expect(testCard.getByRole('heading', { name:'交互式嗓音测试' })).toBeVisible();
   await expect(testCard.getByText('第 1 / 4 项')).toBeVisible();
   await expect(testCard.getByRole('button', { name:'开始录音' })).toBeEnabled();
+  const colors = await testCard.evaluate(el => {
+    const style = getComputedStyle(el);
+    return { border:style.borderTopColor.match(/\d+/g).slice(0,3).map(Number), background:style.backgroundColor };
+  });
+  expect(Math.min(...colors.border)).toBeGreaterThan(150);
+  expect(colors.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(colors.background).not.toBe('rgb(255, 255, 255)');
   await expect(users).toHaveCount(1);
   await expect(replies).toHaveCount(1);
   await expect(users.first()).toContainText(question);
@@ -96,6 +103,86 @@ test('语音测试随助手回复直接出现，刷新与追问都不会伪造�
   expect(operations).not.toContain('events.record');
   expect(operations).not.toContain('session.save');
   expect(await page.evaluate(() => window.testMicrophoneRequests)).toBe(0);
+});
+
+test('查看工具进度、复制报告、多轮回滚与删除对话', async ({ page, context }, testInfo) => {
+  await context.grantPermissions(['clipboard-read','clipboard-write'], { origin:'http://127.0.0.1:4175' });
+  const requests = [];
+  const compare = '比较这两次示例自测';
+  const second = '下一次什么时候测';
+  const revised = '换个问题，我要回听哪一段';
+  let active, markdown, finishQuery;
+  const queryMayFinish = new Promise(resolve => { finishQuery = resolve; });
+  await page.route('**/__voice_assistant_preview/call', async route => {
+    const { profile, op, input } = route.request().postDataJSON();
+    if (op === 'turn.progress' && active && profile === active.profile &&
+        input.requestId === active.requestId && input.progressId === active.progressId) {
+      return route.fulfill({ json:{ success:true, stages:active.stages } });
+    }
+    if (op !== 'chat') return route.continue();
+    requests.push(input);
+    if (input.message !== compare) return route.fulfill({ json:{ success:true, reply:'已收到「'+input.message+'」。', model:'本机示范回复', actions:[] } });
+    active = { profile, requestId:input.requestId, progressId:input.progressId, stages:['analyze','query_events'] };
+    const query = await fixtureCall(page, profile, 'events.query', { limit:2 });
+    try {
+      // Release the report only after its lookup progress has reached the browser.
+      await queryMayFinish;
+      const values = query.data.events.map(event => event.details.metrics.f0MedianHz).sort((a,b) => a - b);
+      markdown = ['### 两份测试报告', '', '| 项目 | 报告 A | 报告 B |', '| --- | --- | --- |',
+        '| 基频中位数 | '+values[0]+' Hz | '+values[1]+' Hz |'].join('\n');
+      return await route.fulfill({ json:{ success:true, reply:markdown, model:'本机示范回复', actions:[] } });
+    } finally { active = null; }
+  });
+  await page.goto(preview);
+  for (const hz of [215,285]) {
+    const saved = await fixtureCall(page,'a','events.record',{ type:'self_test', date:'2026-02-23', requestId:'report-'+hz,
+      details:{ materialId:'wuxi',algorithmVersion:'fixture-v1',coverage:0.95,metrics:{ f0MedianHz:hz,coverage:0.95 } } });
+    expect(saved.status).toBe(200);
+  }
+  await expect(page.getByRole('button', { name:'自行选练习',exact:true })).toHaveCount(0);
+  const log = page.getByRole('log');
+  const replies = log.getByRole('article', { name:'助手回复' });
+  try {
+    await sendText(page, compare);
+    await expect(page.getByRole('status').filter({ hasText:'正在查询你的练习和测试记录' })).toBeVisible();
+    await page.getByText('查看处理步骤', { exact:true }).click();
+    await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-tool-progress.png'), animations:'disabled' });
+  } finally { finishQuery(); }
+  const report = replies.filter({ hasText:'两份测试报告' });
+  await expect(report.getByRole('columnheader', { name:'报告 B' })).toBeVisible();
+  await expect(report.getByRole('cell', { name:'215 Hz', exact:true })).toBeVisible();
+  await expect(report.getByRole('cell', { name:'285 Hz', exact:true })).toBeVisible();
+  await report.getByRole('button', { name:'复制这条回复' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(markdown);
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-markdown-table.png'), animations:'disabled' });
+  await sendText(page, second);
+  await expect(replies).toHaveCount(2);
+  const latest = replies.last();
+  await expect(latest.getByRole('button', { name:'回滚上一轮' })).toBeEnabled();
+  await latest.getByRole('button', { name:'回滚上一轮' }).click();
+  await page.getByRole('dialog', { name:'回滚上一轮' }).getByRole('button', { name:'确认回滚' }).click();
+  await expect(page.getByLabel('给练声助手发消息')).toHaveValue(second);
+  await expect(log).not.toContainText(second);
+  await page.reload();
+  await expect(replies).toHaveCount(1);
+  await expect(page.getByLabel('给练声助手发消息')).toHaveValue(second);
+  await sendText(page, revised);
+  await expect(replies).toHaveCount(2);
+  expect(requests.at(-1).history.map(({content}) => content)).toEqual([compare,markdown]);
+
+  const history = page.getByRole('navigation', { name:'历史对话' });
+  const erase = history.getByRole('button', { name:'删除对话「'+compare+'」' });
+  await erase.click();
+  const confirmation = page.getByRole('dialog', { name:'删除对话' });
+  await confirmation.getByRole('button', { name:'取消' }).click();
+  await expect(replies).toHaveCount(2);
+  await erase.click();
+  await confirmation.getByRole('button', { name:'删除对话',exact:true }).click();
+  await expect(page.getByRole('heading', { name:'今天想练什么？' })).toBeVisible();
+  await page.reload();
+  await expect(history.getByRole('button', { name:'打开对话「'+compare+'」' })).toHaveCount(0);
+  await expect(replies).toHaveCount(0);
+  expect((await fixtureCall(page,'a','events.query')).data.events).toHaveLength(2);
 });
 
 test('推荐按本人实测直接选卡；另一账户可先读一句，用测量继续且无需保存事件', async ({ page }, testInfo) => {
@@ -283,7 +370,16 @@ test('手机端可从历史列表切换对话，刷新后保留消息，键盘�
   const controls = page.getByRole('group', { name:'模型与额度' });
   const picker = controls.getByRole('button', { name:'模型', exact:true });
   await expect(picker).toHaveText('Hydrogen');
-  await expect(page.getByRole('button', { name:'发送', exact:true })).toHaveText('');
+  const send = page.getByRole('button', { name:'发送', exact:true });
+  await expect(send).toHaveText('');
+  const modelBox = await controls.boundingBox();
+  const sendBox = await send.boundingBox();
+  const controlGap = sendBox.x - (modelBox.x + modelBox.width);
+  expect(controlGap).toBeGreaterThanOrEqual(0);
+  expect(controlGap).toBeLessThanOrEqual(18);
+  expect(sendBox.width).toBeLessThanOrEqual(44);
+  expect(await page.locator('.vc-composer').evaluate(el => getComputedStyle(el).paddingBottom)).toBe('0px');
+  expect(await controls.evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
   await expect(page.getByRole('menu', { name:'选择模型' })).toHaveCount(0);
   await picker.click();
   const menu = page.getByRole('menu', { name:'选择模型' });

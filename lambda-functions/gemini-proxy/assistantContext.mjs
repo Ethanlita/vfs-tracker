@@ -74,13 +74,14 @@ function historyForModel(history, checkpoint) {
  *   生成摘要的请求带有 compaction 标记。
  * @param {(checkpoint: AssistantCheckpoint) => void} [options.onCheckpoint] 每完成一块摘要
  *   就同步通知调用方，以便后续失败时从最近的检查点恢复。
+ * @param {(code: string) => Promise<void>} [options.onProgress] 通知服务端正在执行的阶段。
  * @param {number} [options.window=200000] 本次请求的 token 总预算，包含输出和工具预留。
  * @returns {Promise<{conversation: Object, checkpoint: (AssistantCheckpoint|null|undefined), contextUsage: Object}>}
  *   可继续调用的会话、最新检查点和计量。coveredMessages 是从对话起点累计覆盖的条数；
  *   newlyCompactedMessages 只统计本次调用从 history 中新纳入的条数，recentMessages 为剩余条数。
  * @throws {Error} 输入无法容纳或摘要生成失败时抛出异常。
  */
-export async function prepareContext({ base, history, checkpoint, createConversation, onCheckpoint, window = CONTEXT_WINDOW }) {
+export async function prepareContext({ base, history, checkpoint, createConversation, onCheckpoint, onProgress, window = CONTEXT_WINDOW }) {
   const originalCovered = checkpoint?.coveredMessages || 0;
   let remaining = history;
   let summarized = 0;
@@ -109,6 +110,7 @@ export async function prepareContext({ base, history, checkpoint, createConversa
       const input = compactor.measure ? await compactor.measure() : { tokens: Buffer.byteLength(JSON.stringify(source)) + 2048 };
       if (input.tokens + OUTPUT_RESERVE > window) { size = Math.floor(size / 2); continue; }
       try {
+        await onProgress?.('compact');
         const step = await compactor.next([]);
         if (step.calls.length || typeof step.text !== 'string' || !step.text.trim() || step.text.length > 12000)
           throw contextError('assistant_compaction_failed');

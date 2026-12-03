@@ -26,7 +26,7 @@ export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange
     } catch (e) { setError(e.message); }
     finally { saving.current = false; }
   }
-  return <section className="space-y-4 rounded-2xl border bg-white p-5" aria-label="基础呼吸练习">
+  return <section className="vc-task-card space-y-4" aria-label="基础呼吸练习">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-xl font-semibold">{flow.exercise.title}</h2>
       <button className={btn} disabled={busy} onClick={onClose}>返回对话</button>
@@ -38,8 +38,8 @@ export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange
       <button className={btn} disabled={busy} onClick={()=>setCompleted(n=>Math.min(n+1,breathingSteps.length))}>已完成这一步</button>
     </div>}
     {completed === breathingSteps.length && <p role="status">三个步骤已完成，选一下这一轮的体感。</p>}
-    <label className="block text-sm">呼吸时的费力度 <select value={effort} disabled={busy}
-      className="rounded border px-2 py-1" onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
+    <label className="vc-task-field">呼吸时的费力度 <select value={effort} disabled={busy}
+      className="vc-task-select" onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
       <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option>
       <option value="high">很费力或头晕</option><option value="pain">疼痛</option></select></label>
     {stop && <p role="status">停在这里，回到自然呼吸。可以记录这次体感。</p>}

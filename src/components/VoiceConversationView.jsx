@@ -1,13 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp, AudioLines, BookOpen, CalendarDays, ChevronDown, CirclePlay, History,
-  Layers, ListChecks, MessageCircle, MessageSquare, Mic, Plus, SlidersHorizontal
+  Layers, ListChecks, MessageCircle, MessageSquare, Mic, Plus, SlidersHorizontal, Trash2
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ModalDialog from './ModalDialog.jsx';
+import { VoiceReplyActions, VoiceReplyContent } from './VoiceReplyContent.jsx';
+import { assistantProgressLabels } from '../utils/voiceAssistantClient.js';
 import PreReleaseBadge from './PreReleaseBadge.jsx';
 import VoiceModelControls from './VoiceModelControls.jsx';
 import { SKILLS } from './VoiceAssistantSkills.js';
 import './VoiceConversationView.css';
+import './VoiceConversationHistory.css';
 
 const skillIcons = {
   sentence_analysis: AudioLines,
@@ -33,8 +36,6 @@ function SkillChoices({ disabled, onSelect, recommendationPoints }) {
       推荐练习卡会参考近期测量摘要。缺少测量时可免费读一句。{recommendationPoints
         ? '模型选卡每次 ' + recommendationPoints + ' 点。' : '模型选卡按所选模型计点。'}原始录音留在本机。
     </p>
-    <button type="button" className="mt-1 min-h-9 text-sm text-pink-800 underline underline-offset-2"
-      disabled={disabled} onClick={() => onSelect('exercise_library')}>自行选练习</button>
   </fieldset>;
 }
 
@@ -61,14 +62,20 @@ function Sources({ citations }) {
   </ul>;
 }
 
-const replyMarkdownElements = ['p', 'strong', 'em', 'ul', 'ol', 'li', 'code', 'pre', 'br'];
+/** 仅展示服务端确认的动作，完成后保留回复实际使用过的工具供查阅。 */
+function StepList({ labels, title }) {
+  if (!labels.length) return null;
+  return <details className="vc-step-list"><summary>{title}</summary>
+    <ol>{labels.map((label, index) => <li key={index}>{label.replace(/^正在/, '').replace(/[…。]+$/, '')}</li>)}</ol>
+  </details>;
+}
 
 /**
  * 显示一轮对话及其关联卡片；手动启动的练习只有卡片自身。
  * @param {object} props 消息、反馈回调、操作控件与属于本轮的活动面板。
  * @returns {JSX.Element} 对话时间线的一项。
  */
-function Turn({ message, onFeedback, renderActions, skillPanel }) {
+function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, rollbackReason, disabled }) {
   if (message.role === 'skill') {
     return <div className="vc-local-skill">{skillPanel || renderActions?.(message)}</div>;
   }
@@ -77,6 +84,7 @@ function Turn({ message, onFeedback, renderActions, skillPanel }) {
   }
   const fromUser = message.role === 'user';
   const covered = message.contextUsage?.coveredMessages;
+  const steps = (message.toolActivity || []).map(entry => assistantProgressLabels[entry.name]).filter(label => typeof label === 'string');
   return <article className={'vc-turn ' + (fromUser ? 'vc-user' : 'vc-assistant')} aria-label={fromUser ? '你的消息' : '助手回复'}>
     {!fromUser && <div className="vc-avatar" aria-hidden="true"><AudioLines size={18} /></div>}
     <div className="vc-turn-inner">
@@ -85,16 +93,13 @@ function Turn({ message, onFeedback, renderActions, skillPanel }) {
         {!fromUser && Number.isSafeInteger(covered) && covered > 0 && <small className="vc-context-summary">已用历史摘要 · {covered} 条消息</small>}
       </div>
       {fromUser ? <div className="vc-message">{message.content}</div> :
-        <div className="vc-message vc-markdown">
-          <ReactMarkdown skipHtml allowedElements={replyMarkdownElements} unwrapDisallowed>{message.content}</ReactMarkdown>
-        </div>}
+        <VoiceReplyContent content={message.content} />}
       <Sources citations={message.citations} />
       {renderActions?.(message)}
       {skillPanel}
-      {!fromUser && <button type="button" className="vc-feedback-icon" aria-label="反馈这条回复"
-        title="反馈这条回复" onClick={() => onFeedback(message)}>
-        <MessageSquare size={15} aria-hidden="true" />
-      </button>}
+      {!fromUser && <StepList labels={steps} title="本轮处理步骤" />}
+      {!fromUser && <VoiceReplyActions content={message.content} onFeedback={() => onFeedback(message)}
+        onRollback={onRollback} rollbackDisabled={disabled} rollbackReason={rollbackReason} />}
     </div>
   </article>;
 }
@@ -105,11 +110,13 @@ function Turn({ message, onFeedback, renderActions, skillPanel }) {
  * @returns {JSX.Element} 完整的练声助手对话视图。
  */
 export default function VoiceConversationView({
-  threads = [], activeId, onSelect, onNew, conversation = [], draft = '', onDraft, onSend,
+  threads = [], activeId, onSelect, onNew, onDeleteThread, onRollback, rollbackId, rollbackReason, latestModelReplyId,
+  progress = [], chatPending, conversation = [], draft = '', onDraft, onSend,
   model, onModel, catalog, disabled, busy, compacting, canSend, error, onRetry, retryLabel = '重试加载账户数据', onFeedback,
   onLaunch, renderActions, skillPanel, skillKey, skillAfterId, storageWarning, pendingMessage, children
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [confirm, setConfirm] = useState(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const historyId = useId(), toolsId = useId(), inputId = useId();
@@ -169,6 +176,7 @@ export default function VoiceConversationView({
   }, [toolsOpen]);
 
   const recommendationPoints = catalog?.models?.find(option => option.id === model && option.available)?.multiplier;
+  const labels = progress.map(code => assistantProgressLabels[code]).filter(label => typeof label === 'string');
   const sendable = !disabled && canSend && Boolean(draft.trim());
   const submit = event => {
     event.preventDefault();
@@ -195,10 +203,17 @@ export default function VoiceConversationView({
         <p className="vc-scope-note">对话仅保存在本标签页</p>
         {threads.length === 0 ? <p>还没有历史对话</p> : threads.map(thread => {
           const title = thread.title || '新对话';
-          return <button type="button" key={thread.id} disabled={disabled} aria-current={thread.id === activeId ? 'page' : undefined}
+          return <div key={thread.id} className="vc-thread-row">
+            <button type="button" disabled={disabled} aria-current={thread.id === activeId ? 'page' : undefined}
             aria-label={'打开对话「' + title + '」'} title={title} onClick={() => activateThread(() => onSelect(thread.id))}>
             <MessageCircle size={16} aria-hidden="true" /><span>{title}</span>
-          </button>;
+            </button>
+            {onDeleteThread && <button type="button" disabled={disabled} className="vc-thread-delete"
+              aria-label={'删除对话「' + title + '」'} title="删除对话"
+              onClick={() => setConfirm({kind:'delete', id:thread.id, title})}>
+              <Trash2 size={15} aria-hidden="true" />
+            </button>}
+          </div>;
         })}
       </nav>
     </aside>
@@ -221,7 +236,9 @@ export default function VoiceConversationView({
           <SkillChoices disabled={disabled} onSelect={chooseSkill} recommendationPoints={recommendationPoints} />
         </div>}
         <div role="log" aria-live="polite" aria-label="对话消息" className="vc-timeline">
-          {conversation.map(message => <Turn key={message.id} message={message} onFeedback={onFeedback}
+          {conversation.map(message => <Turn key={message.id} message={message} onFeedback={onFeedback} disabled={disabled}
+            onRollback={message.id === rollbackId && onRollback ? () => setConfirm({kind:'rollback', id:message.id}) : undefined}
+            rollbackReason={message.id === latestModelReplyId && message.id !== rollbackId ? rollbackReason : undefined}
             renderActions={renderActions} skillPanel={skillBound && message.id === skillAfterId ? inlineSkill : null} />)}
           {pending && <div className="vc-turn vc-user"><div className="vc-turn-inner">
             <div className="vc-turn-who">你</div><p className="vc-message">{pending}</p>
@@ -236,7 +253,10 @@ export default function VoiceConversationView({
           following.current = true;
           setAwayFromBottom(false);
         }}><ChevronDown size={14} aria-hidden="true" />回到对话底部</button>}
-        {busy && <p className="vc-status" role="status">{compacting ? '正在整理较早对话…' : '正在处理…'}</p>}
+        {busy && <div className="vc-status">
+          <p role="status">{chatPending ? labels.at(-1) || (compacting ? '正在整理较早对话…' : '正在等待助手…') : '正在处理…'}</p>
+          {chatPending && labels.length > 1 && <StepList labels={labels} title="查看处理步骤" />}
+        </div>}
         {error && <div className="vc-warning" role="alert">{error}{onRetry &&
           <button type="button" disabled={disabled} onClick={onRetry}>{retryLabel}</button>}</div>}
         {storageWarning && <p className="vc-warning" role="alert">{storageWarning}</p>}
@@ -268,6 +288,24 @@ export default function VoiceConversationView({
         </details>
       </div>
     </section>
+    {confirm && <ModalDialog label={confirm.kind === 'delete' ? '删除对话' : '回滚上一轮'} onClose={() => setConfirm(null)}
+      className="flex items-center justify-center p-4">
+      <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+        <h2 className="text-lg font-semibold text-slate-900">{confirm.kind === 'delete' ? '删除这段对话？' : '回滚上一轮？'}</h2>
+        <p className="mt-2 text-sm leading-relaxed text-slate-700">{confirm.kind === 'delete'
+          ? '将从本标签页删除「' + confirm.title + '」的消息和本地录音。已保存到账号的练习和反馈会保留。'
+          : '将移除这轮问答及之后的本地练习进度。已保存到账号的记录和已用点数会保留。'}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="rounded-lg border border-slate-200 px-4 py-2 text-sm" data-modal-close onClick={() => setConfirm(null)}>取消</button>
+          <button type="button" className="rounded-lg bg-pink-800 px-4 py-2 text-sm text-white" onClick={() => {
+            const action = confirm;
+            setConfirm(null);
+            if (action.kind === 'delete') onDeleteThread(action.id);
+            else onRollback(action.id);
+          }}>{confirm.kind === 'delete' ? '删除对话' : '确认回滚'}</button>
+        </div>
+      </div>
+    </ModalDialog>}
     {children}
   </div>;
 }
