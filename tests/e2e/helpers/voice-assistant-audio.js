@@ -55,6 +55,33 @@ export async function verifyAssistantSyllables(page) {
   await skill.getByRole('spinbutton', { name: '第1字开始秒' }).fill('0.11');
   await skill.getByRole('button', { name: '确认字界并重新计算' }).click();
   await expect(skill.getByText('已手动标记每个字。')).toBeVisible({ timeout: 20000 });
-  await skill.getByRole('button', { name: '试听第 1 字 他' }).click();
-  await expect(skill.getByText(/「他」0\.11/)).toBeVisible();
+  // 记录真实 Web Audio 调度参数，保留实际播放与片段终止行为。
+  const schedule = await page.evaluateHandle(() => {
+    const prototype = AudioBufferSourceNode.prototype;
+    const original = prototype.start;
+    const calls = [];
+    prototype.start = function (...args) {
+      calls.push(args);
+      return original.apply(this, args);
+    };
+    return { calls, restore() { prototype.start = original; } };
+  });
+  try {
+    const whole = skill.getByLabel('回放本次录音');
+    const before = await whole.evaluate(player => player.currentTime);
+    await skill.getByRole('button', { name: '试听第 1 字 他' }).click();
+    const detail = skill.getByText(/「他」0\.11–[\d.]+ 秒/);
+    await expect(detail).toBeVisible();
+    const end = Number((await detail.innerText()).match(/–([\d.]+) 秒/)[1]);
+    await expect.poll(() => schedule.evaluate(probe => probe.calls.length)).toBe(1);
+    const [, offset, duration] = await schedule.evaluate(probe => probe.calls[0]);
+    expect(offset).toBeCloseTo(0.11, 4);
+    expect(duration).toBeGreaterThan(0);
+    // 字界说明按百分之一秒显示；播放使用原始未截短的区间。
+    expect(Math.abs(offset + duration - end)).toBeLessThanOrEqual(0.0051);
+    expect(await whole.evaluate(player => player.currentTime)).toBe(before);
+  } finally {
+    await schedule.evaluate(probe => probe.restore());
+    await schedule.dispose();
+  }
 }

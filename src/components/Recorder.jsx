@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { createTemporaryAudioContext } from '../utils/audioContextManager';
 import { ClientError } from '../utils/apiError';
 import { ApiErrorNotice } from './ApiErrorNotice';
@@ -15,10 +15,11 @@ import { usePwaUpdateBlocker } from '../hooks/usePwaUpdateBlocker.js';
  * @param {function(): void} [props.onStopRecording] - Optional callback for when recording stops.
  * @param {function(): void} [props.onDiscardRecording] - Optional callback when user chooses to stop and discard the current take (不会上传/回调 Blob)。
  * @param {boolean} [props.isRecording] - Prop to externally control the recording state (e.g., disable the button).
+ * @param {(busy: boolean) => void} [props.onBusyChange] - 通知宿主录音器从授权等待到转码或放弃的占用状态。
  * @param {number} [props.maxDurationSec] - Optional maximum duration for recording in seconds. Default is 60 seconds.
  * @returns {JSX.Element} The rendered recorder component.
  */
-const Recorder = ({ onRecordingComplete, onStartRecording, onStopRecording, onDiscardRecording, isRecording: propIsRecording, maxDurationSec = 60 }) => {
+const Recorder = ({ onRecordingComplete, onStartRecording, onStopRecording, onDiscardRecording, onBusyChange, isRecording: propIsRecording, maxDurationSec = 60 }) => {
   const [isRecording, setIsRecording] = useState(false); // 内部真实录音状态，仅由 start/stop 控制
   const [isPaused, setIsPaused] = useState(false);
   const [levelDb, setLevelDb] = useState(null);
@@ -28,7 +29,14 @@ const Recorder = ({ onRecordingComplete, onStartRecording, onStopRecording, onDi
   const [phase, setPhase] = useState('idle');
   const [conversionError, setConversionError] = useState(null);
   // 授权、采集、停止等待、转码和失败待重试都持有不可恢复的内存音频。
-  usePwaUpdateBlocker(phase !== 'idle' || isRecording, '录音任务');
+  const recorderBusy = phase !== 'idle' || isRecording;
+  usePwaUpdateBlocker(recorderBusy, '录音任务');
+  // 父组件在下一次输入前同步禁用导入和重算；失败待重试期间继续保留本次录音。
+  useLayoutEffect(() => {
+    if (!recorderBusy || !onBusyChange) return;
+    onBusyChange(true);
+    return () => onBusyChange(false);
+  }, [recorderBusy, onBusyChange]);
   const pendingRecordingRef = useRef(null);
   const phaseRef = useRef('idle');
   const generationRef = useRef(0);
