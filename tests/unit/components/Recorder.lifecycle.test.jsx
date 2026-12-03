@@ -1,9 +1,11 @@
 /** @file 录音生命周期回归：授权取消、卸载、处理期间重入与资源释放。 */
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Recorder from '../../../src/components/Recorder.jsx';
 import { Blob as NodeBlob } from 'node:buffer';
+import VoiceAssistantCapture from '../../../src/components/VoiceAssistantCapture.jsx';
+import * as acoustics from '../../../src/utils/voiceAssistantAcousticsClient.js';
 
 let recorders, contexts, getUserMedia, complete;
 /** 创建具有可验证释放行为的音轨替身。 */
@@ -42,6 +44,34 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
 describe('Recorder 请求和资源归属',()=>{
+ it('一句话练习在等待授权和转码期间持续禁用导入，一次麦克风录音仍能完成分析',async()=>{
+  const permission=deferred(), conversion=deferred(), onAttempt=vi.fn();
+  getUserMedia.mockReturnValueOnce(permission.promise);
+  vi.spyOn(AudioContext.prototype,'decodeAudioData').mockImplementationOnce(()=>conversion.promise);
+  vi.spyOn(acoustics,'analyzeVoiceSampleInWorker').mockResolvedValue({quality:{usable:true}});
+  render(<VoiceAssistantCapture flow={{skill:'sentence_analysis',sessionId:'s',itemId:'sample'}}
+    attempts={[]} onAttempt={onAttempt} />);
+  const upload=screen.getByLabelText('导入同一材料的 WAV');
+  fireEvent.click(screen.getByRole('button',{name:'开始录音'}));
+  expect(upload).toBeDisabled();
+  await act(async()=>permission.resolve(stream()));
+  act(()=>recorders[0].ondataavailable({data:new Blob(['mic capture'])}));
+  fireEvent.click(screen.getByRole('button',{name:'停止录音且继续'}));
+  expect(upload).toBeDisabled();
+  let stopped;
+  await act(async()=>{stopped=recorders[0].onstop();});
+  expect(upload).toBeDisabled();
+  expect(onAttempt).not.toHaveBeenCalled();
+  await act(async()=>{
+   conversion.resolve({duration:1,length:4,sampleRate:48000,numberOfChannels:1,getChannelData:()=>new Float32Array(4)});
+   await stopped;
+  });
+  await waitFor(()=>expect(upload).toBeEnabled());
+  expect(onAttempt.mock.calls.map(([row])=>[row.source,row.status])).toEqual([
+   ['microphone','analyzing'], ['microphone','analyzed']
+  ]);
+ });
+
  it.each(['retry','discard','leave'])('转换失败后%s保留正确行为且不重复提交',async action=>{
   const later=deferred();let calls=0;
   AudioContext.prototype.decodeAudioData=vi.fn(async()=>{
