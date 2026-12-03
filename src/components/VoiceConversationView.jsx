@@ -62,7 +62,7 @@ function Sources({ citations }) {
   </ul>;
 }
 
-/** 仅展示服务端确认的动作，完成后保留回复实际使用过的工具供查阅。 */
+/** 仅在请求运行期间列出服务端确认的处理步骤。 */
 function StepList({ labels, title }) {
   if (!labels.length) return null;
   return <details className="vc-step-list"><summary>{title}</summary>
@@ -84,7 +84,6 @@ function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, roll
   }
   const fromUser = message.role === 'user';
   const covered = message.contextUsage?.coveredMessages;
-  const steps = (message.toolActivity || []).map(entry => assistantProgressLabels[entry.name]).filter(label => typeof label === 'string');
   return <article className={'vc-turn ' + (fromUser ? 'vc-user' : 'vc-assistant')} aria-label={fromUser ? '你的消息' : '助手回复'}>
     {!fromUser && <div className="vc-avatar" aria-hidden="true"><AudioLines size={18} /></div>}
     <div className="vc-turn-inner">
@@ -97,7 +96,6 @@ function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, roll
       <Sources citations={message.citations} />
       {renderActions?.(message)}
       {skillPanel}
-      {!fromUser && <StepList labels={steps} title="本轮处理步骤" />}
       {!fromUser && <VoiceReplyActions content={message.content} onFeedback={() => onFeedback(message)}
         onRollback={onRollback} rollbackDisabled={disabled} rollbackReason={rollbackReason} />}
     </div>

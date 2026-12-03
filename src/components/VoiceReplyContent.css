@@ -36,6 +36,25 @@
 .vc-reply-actions button:hover:not(:disabled) { color: #922552; background: var(--vc-tint, #f9edf3); }
 .vc-reply-actions button:disabled { opacity: .5; cursor: default; }
 .vc-reply-actions span, .vc-reply-actions small { font-size: .75rem; }
+.vc-reply-action { position: relative; display: inline-flex; }
+.vc-reply-tooltip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(18rem, 65vw);
+  padding: .3rem .55rem;
+  border-radius: .4rem;
+  color: white;
+  background: #493943;
+  line-height: 1.4;
+}
+.vc-reply-action:has(:focus-visible) > .vc-reply-tooltip { display: block; }
+@media (hover: hover) {
+  .vc-reply-action:hover > .vc-reply-tooltip { display: block; }
+}
 .vc-copy-fallback { padding-block: .25rem; font-size: .85rem; }
 .vc-copy-fallback textarea {
   display: block; width: 100%; max-width: 100%; margin-block: .35rem; padding: .45rem .65rem;

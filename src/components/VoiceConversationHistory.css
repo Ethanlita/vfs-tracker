@@ -1,19 +1,44 @@
-.vc-thread-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .1rem;
+.vc-thread-row { position: relative; }
+
+.vc-thread-row:has(.vc-thread-delete) > button:first-child {
+  padding-inline-end: 2.75rem;
 }
 .vc-thread-row .vc-thread-delete {
+  position: absolute;
+  inset-inline-end: .25rem;
+  top: 50%;
+  transform: translateY(-50%);
   width: 2rem;
-  min-height: 2.25rem;
+  min-height: 2rem;
   justify-content: center;
   padding: 0;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.vc-thread-row:has(:focus-visible) .vc-thread-delete {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .vc-thread-row:hover .vc-thread-delete {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (hover: none) {
+  /* 触屏从当前会话进入删除确认。 */
+  .vc-thread-row:has([aria-current="page"]) .vc-thread-delete {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .vc-thread-row .vc-thread-delete:hover svg { color: var(--vc-pink); }
 .vc-step-list { margin-block: .35rem; font-size: .8rem; color: var(--vc-muted); }
 .vc-step-list summary { width: fit-content; cursor: pointer; }
 .vc-step-list ol { padding-inline-start: 1.4rem; list-style: decimal; max-height: 7rem; overflow: auto; }
 @media (pointer: coarse) {
+  .vc-thread-row > button:first-child { min-height: 3rem; }
+  .vc-thread-row:has(.vc-thread-delete) > button:first-child { padding-inline-end: 3.25rem; }
   .vc-thread-row .vc-thread-delete { width: 2.75rem; min-height: 2.75rem; }
 }

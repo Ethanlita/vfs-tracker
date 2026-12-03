@@ -57,6 +57,27 @@ describe('VoiceAssistantWorkspace',()=>{
     expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(1);
     expect(screen.getByRole('button',{name:'已提交'})).toBeDisabled();
   });
+  it('只在请求进行中显示工具步骤，完成后隐藏进度及回复内的步骤', async () => {
+    const { chat } = setup();
+    let finishChat;
+    chat.mockImplementationOnce((_payload, { onProgress }) => {
+      onProgress(['analyze', 'query_events']);
+      return new Promise(resolve => { finishChat = resolve; });
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name:'模型', exact:true })).toHaveTextContent('开发模型'));
+    fireEvent.change(screen.getByRole('textbox', { name:'给练声助手发消息' }), { target:{ value:'查最近的记录' } });
+    fireEvent.click(screen.getByRole('button', { name:'发送', exact:true }));
+    await screen.findByText('查看处理步骤');
+    expect(screen.getByText('正在查询你的练习和测试记录')).toHaveAttribute('role', 'status');
+
+    await act(async () => {
+      finishChat({ success:true, reply:'已查到记录。', toolActivity:[{ name:'query_events' }] });
+    });
+    expect(screen.getByText('已查到记录。')).toBeVisible();
+    expect(screen.queryByText('查看处理步骤')).not.toBeInTheDocument();
+    expect(screen.queryByText('本轮处理步骤')).not.toBeInTheDocument();
+  });
+
   it('opens feedback on a specific reply and keeps both turns in the model history',async()=>{
     const {chat}=setup();
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
