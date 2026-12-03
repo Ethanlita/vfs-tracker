@@ -71,6 +71,12 @@ const availabilityLabels = {
   model_unavailable: '此环境暂不可用',
 };
 
+/**
+ * 为收起的模型菜单提取简称，例如将 Claude Sonnet 5.5、Gemini 4 Hydrogen 和 GPT-6.2 Sol
+ * 分别显示为 Sonnet、Hydrogen 和 Sol；无法识别的名称保留原文。
+ * @param {string} label 模型目录中的完整显示名称。
+ * @returns {string} 当前模型的简称或原显示名称。
+ */
 function compactLabel(label) {
   const parts = /^(?:Claude |Gemini [\d.]+ |GPT-[\d.]+ )([A-Za-z]+)(?: [\d.]+)?$/.exec(label);
   return parts?.[1] || label;

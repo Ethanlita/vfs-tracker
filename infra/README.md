@@ -152,6 +152,24 @@ npm run deploy:backend
 
 部署命令会在 CloudFormation 成功后幂等初始化两篇朗读稿件；已存在的 `passageId` 不会被覆盖，管理员编辑内容会保留。
 
+### #192 回滚后的保留资源恢复
+
+#192 回滚时，CloudFormation 可能已保留提醒表 `VoiceFemPracticeReminders-live` 或反馈桶 `vfs-tracker-feedback-296821242554-us-east-1-live`。当物理资源仍在、原栈已失去其管理记录，下一次部署可能会遇到同名资源冲突。#193 的恢复脚本用于将这些资源导回原栈。工作流仅在推送至 `master` 且 `github.event.before` 为 `7e25f934bf93d33fb217fb29131e2882b858e008` 时调用它。手动触发部署和之后的常规推送均跳过此步骤。
+
+如需人工复查同一事故，先在仓库根目录运行离线演练 `python3 scripts/test_recover_voice_resources.py`。实际恢复使用 Python 3、AWS CLI 和已登录的部署身份。先用 `aws sts get-caller-identity` 核对账户为 `296821242554`，再从发生回滚的部署记录核对原栈名和区域。这里的命令使用 Bash，`STACK_NAME` 应取自该次部署使用的同名配置。
+
+```bash
+export AWS_REGION=us-east-1
+export STACK_NAME='<原部署栈名>'
+aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$STACK_NAME" \
+  --query 'Stacks[0].[StackId,StackStatus]' --output table
+python3 scripts/recover-voice-resources.py
+```
+
+脚本仅在栈处于 `UPDATE_ROLLBACK_COMPLETE`、`IMPORT_COMPLETE`、`UPDATE_COMPLETE` 或 `CREATE_COMPLETE` 时继续。它匹配栈 ID、逻辑 ID、物理 ID 的创建和 `DELETE_SKIPPED` 事件，并核对实际配置。反馈桶必须同时有匹配的栈和逻辑 ID 标签。提醒表若缺少标签，创建时间须与栈创建该表的事件相差不足十分钟。任一已有归属标签冲突都会中止。
+
+最后一条命令会执行已核对的 `IMPORT` 变更集。脚本沿用原参数值，对照待导入资源检查每项变更，再等待 `IMPORT_COMPLETE` 并复查物理 ID。超过 51,200 字节的模板会先写入该账户的 SAM 产物桶。读取范围为栈、桶和表的元数据，反馈录音与表内记录不参与导入。若资源已在原栈管理中会跳过；若资源不存在，常规部署可以创建它。出现归属、结构或变更集检查失败时，应根据 CloudFormation 事件核实原因后再继续。
+
 ### 自动发布顺序与门禁
 
 推送到 `master` 后固定执行一条发布路径：`Deploy Backend` 先判断本次提交是否包含后端改动；存在改动时，先运行 ESLint、Lambda/基础设施单元测试与 API 集成测试，再构建 Python 镜像并执行其中的完整 `pytest` 声学测试。镜像阶段只推送 `github.sha` 标签；SAM validate/build/deploy 成功后，统一工作流使用仓库配置的 ECR URI 与同一提交 SHA 组成不可变镜像地址并发布到 Python Lambda，随后初始化朗读稿件。这条地址不依赖复用 job 输出，因此仅重跑失败的部署 job 时仍能定位同一份已验证镜像。没有后端改动时该工作流只完成变更分类，不写入 AWS。

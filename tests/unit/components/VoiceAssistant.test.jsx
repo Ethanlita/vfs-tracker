@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateTurn } from '../../../lambda-functions/gemini-proxy/voiceAssistant.mjs';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 
 vi.mock('../../../src/components/Recorder.jsx',()=>({
@@ -43,6 +44,8 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
     await screen.findByText('请核对医院检查日期。');
     expect(chat).toHaveBeenCalledWith(expect.objectContaining({message:'帮我记录医院复诊',modelId:'test',expectedPoints:2}));
+    // 用正式服务的校验器验证页面实际发送的请求，避免本机会话字段进入线上协议。
+    expect(validateTurn({ ...chat.mock.calls[0][0], mode:'voice_assistant' }).message).toBe('帮我记录医院复诊');
     const citation=new URL(screen.getByRole('link',{name:'练习说明'}).href);
     expect(citation.origin).toBe(window.location.origin);
     expect(citation.pathname).toBe('/docs');
