@@ -1,0 +1,35 @@
+name: Verify AWS CLI input transport on loopback
+on:
+  push:
+    branches: [verify/cli-provider-pipe-20261203]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare pipe and file using fixture credentials and a loopback STS server
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, tempfile, threading
+          from pathlib import Path
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class Stub(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  self.rfile.read(int(self.headers["Content-Length"]))
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/xml")
+                  self.end_headers()
+                  self.wfile.write(b'<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><UserId>fixture</UserId><Account>000000000000</Account><Arn>arn:aws:iam::000000000000:root</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>')
+          server = HTTPServer(("127.0.0.1",0),Stub)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          with tempfile.TemporaryDirectory() as temp:
+              env=dict(PATH=os.environ["PATH"],HOME=temp,AWS_ACCESS_KEY_ID='fixture',AWS_SECRET_ACCESS_KEY='fixture',AWS_EC2_METADATA_DISABLED='true',AWS_RETRY_MODE='standard',AWS_MAX_ATTEMPTS='1')
+              print(subprocess.run(['aws','--version'],capture_output=True,text=True,env=env).stdout)
+              common=['aws','--no-cli-pager','--region','us-east-1','--output','json','--endpoint-url','http://127.0.0.1:'+str(server.server_port),'sts','get-caller-identity']
+              inp=Path(temp)/'params.json'
+              inp.write_text('{}')
+              for name,args in [('pipe',['--cli-input-json','file:///dev/stdin']),('tempfile',['--cli-input-json','file://'+str(inp)]),('none',[])]:
+                  result=subprocess.run(common+args,env=env,input='{}',capture_output=True,text=True)
+                  print(name, result.returncode, result.stderr.strip(), result.stdout.strip())
+          PY
