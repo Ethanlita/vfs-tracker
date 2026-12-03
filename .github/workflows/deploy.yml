@@ -25,7 +25,6 @@ jobs:
     # 升级到支持 26.04 的 Playwright 后可改回 ubuntu-latest。
     runs-on: ubuntu-24.04
     env:
-      VITE_GOOGLE_GEMINI_API: ${{ secrets.GOOGLE_GEMINI_API }}
       VITE_COGNITO_USER_POOL_ID: ${{ secrets.COGNITO_USER_POOL_ID }}
       VITE_COGNITO_USER_POOL_WEB_CLIENT_ID: ${{ secrets.COGNITO_USER_POOL_WEB_CLIENT_ID }}
       VITE_AWS_REGION: ${{ secrets.AWS_REGION }}

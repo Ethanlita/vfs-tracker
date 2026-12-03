@@ -10,6 +10,11 @@ Description: >
 # 参数定义
 # ============================================
 Parameters:
+  GeminiProviderVersionId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9-]{32,64}$'
+    Description: Secrets Manager version synchronized by the production backend release
   PracticeReminderDelivery:
     Type: String
     Default: 'off'
@@ -91,6 +96,7 @@ Globals:
 # 资源定义
 # ============================================
 Conditions:
+  PinGeminiProviderVersion: !Not [!Equals [!Ref GeminiProviderVersionId, '']]
   PracticeRemindersConfigured: !And
     - !Equals [!Ref PracticeReminderDelivery, 'on']
     - !Not [!Equals [!Ref PracticeReminderFrom, '']]
@@ -549,7 +555,10 @@ Resources:
         Variables:
           EVENTS_TABLE: !Ref VoiceFemEventsTable
           ATTACHMENTS_BUCKET: !Ref ExistingS3BucketName
-          GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'
+          GEMINI_API_KEY: !If
+            - PinGeminiProviderVersion
+            - !Sub '{{resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString:::${GeminiProviderVersionId}}}'
+            - '{{resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString}}'
       # 注意: DynamoDB Stream 事件源映射已在 AWS 控制台配置
       # UUID: 7bfcd575-9ba9-4a37-a229-57394642a9f0
       # 不在此处重复定义，避免冲突
@@ -858,11 +867,11 @@ Resources:
                 Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem]
                 Resource: !GetAtt VoiceFemEventsTable.Arn
               - Effect: Allow
-                Action: ssm:GetParameter
+                Action: secretsmanager:GetSecretValue
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/openai-api-key'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/anthropic-api-key'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/gemini-api-key'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/vfs-tracker/live/providers/anthropic-??????'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/vfs-tracker/live/providers/gemini-??????'
+                  - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/vfs-tracker/live/providers/openai-??????'
               - Effect: Allow
                 Action: ssm:GetParameters
                 Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/rate-limit/*'
@@ -886,7 +895,9 @@ Resources:
       Role: !GetAtt AssistantRuntimeRole.Arn
       Environment:
         Variables:
-          GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'
+          ANTHROPIC_API_KEY_SECRET_ID: /vfs-tracker/live/providers/anthropic
+          GEMINI_API_KEY_SECRET_ID: /vfs-tracker/live/providers/gemini
+          OPENAI_API_KEY_SECRET_ID: /vfs-tracker/live/providers/openai
           USERS_TABLE: !Ref VoiceFemUsersTable
           EVENTS_TABLE: !Ref VoiceFemEventsTable
           ASSISTANT_FEEDBACK_BUCKET: !Ref AssistantFeedbackBucket
@@ -925,7 +936,10 @@ Resources:
       Role: arn:aws:iam::296821242554:role/service-role/addVoiceEvent-role-l30o387r
       Environment:
         Variables:
-          GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'
+          GEMINI_API_KEY: !If
+            - PinGeminiProviderVersion
+            - !Sub '{{resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString:::${GeminiProviderVersionId}}}'
+            - '{{resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString}}'
           USERS_TABLE: VoiceFemUsers
       Events:
         ApiEvent:

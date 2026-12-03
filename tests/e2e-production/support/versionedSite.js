@@ -18,7 +18,6 @@ const VITE_BIN = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 
 /** 与 PR 校验一致的隔离配置；VITE_API_STAGE 由版本区分。 */
 const ISOLATED_ENV = {
-  VITE_GOOGLE_GEMINI_API: 'test-only',
   VITE_COGNITO_USER_POOL_ID: 'us-east-1_testpool',
   VITE_COGNITO_USER_POOL_WEB_CLIENT_ID: '00000000000000000000000000',
   VITE_AWS_REGION: 'us-east-1',

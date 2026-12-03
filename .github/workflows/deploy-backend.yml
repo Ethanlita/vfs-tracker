@@ -6,6 +6,11 @@ on:
       - master
   workflow_dispatch:
 
+# 以整次发布为单位排队，避免较慢的镜像构建在新版本之后再写回生产密钥和函数。
+concurrency:
+  group: vfs-production-backend-${{ github.ref }}
+  queue: max
+
 permissions:
   id-token: write
   contents: read
@@ -14,6 +19,7 @@ permissions:
 jobs:
   # 检查是否需要构建 Python Lambda 镜像
   check-image-changes:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     outputs:
       image_changed: ${{ steps.check.outputs.image_changed }}
@@ -40,7 +46,7 @@ jobs:
               CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "${{ github.sha }}")
             fi
 
-            if grep -Eq '^(lambda-functions/|infra/|posts/|knowledge/approved/|scripts/(index-assistant-knowledge|publish-assistant-knowledge)\.mjs$|scripts/seed-reading-passages\.mjs$|scripts/(recover-voice-resources|test_recover_voice_resources)\.py$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
+            if grep -Eq '^(lambda-functions/|infra/|posts/|knowledge/approved/|scripts/(index-assistant-knowledge|publish-assistant-knowledge)\.mjs$|scripts/seed-reading-passages\.mjs$|scripts/(recover-voice-resources|test_recover_voice_resources|sync-provider-secrets|test_sync_provider_secrets)\.py$|package(-lock)?\.json$|\.github/workflows/(deploy-backend|build-python-lambda)\.yml$)' <<< "$CHANGED_FILES"; then
               echo "backend_changed=true" >> "$GITHUB_OUTPUT"
             else
               echo "backend_changed=false" >> "$GITHUB_OUTPUT"
@@ -78,6 +84,9 @@ jobs:
 
       - name: Verify retained resource recovery guards
         run: python3 scripts/test_recover_voice_resources.py
+
+      - name: Verify production provider credential synchronization
+        run: python3 scripts/test_sync_provider_secrets.py
 
       - name: Lint backend and infrastructure sources
         run: npm run lint
@@ -133,6 +142,16 @@ jobs:
           use-installer: true
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Refuse a stale manual production deployment
+        if: github.event_name == 'workflow_dispatch' || github.run_attempt > 1
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote --exit-code origin refs/heads/master | cut -f1)
+          if [[ "$GITHUB_SHA" != "$current" ]]; then
+            echo "Run Deploy Backend on the current master commit." >&2
+            exit 1
+          fi
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -181,6 +200,14 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, 'store=' + vectorStoreId + '\n');
           NODE
 
+      - name: Synchronize production model credentials
+        id: provider_credentials
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API || secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+        run: python3 scripts/sync-provider-secrets.py
+
       # One-time recovery of the #192 rollback. Other releases use the normal SAM path.
       - name: Reconcile retained voice resources from this stack
         if: github.event_name == 'push' && github.event.before == '7e25f934bf93d33fb217fb29131e2882b858e008'
@@ -192,23 +219,52 @@ jobs:
       - name: Deploy to AWS
         env:
           KNOWLEDGE_STORE_ID: ${{ steps.knowledge.outputs.store }}
+          GEMINI_VERSION: ${{ steps.provider_credentials.outputs.gemini_version }}
           REMINDER_FROM: ${{ vars.PRACTICE_REMINDERS_FROM }}
           REMINDER_IDENTITY: ${{ vars.PRACTICE_REMINDERS_SES_IDENTITY }}
         working-directory: ./infra
         run: |
           test -n "$KNOWLEDGE_STORE_ID"
+          test -n "$GEMINI_VERSION"
           reminder_parameters=(PracticeReminderDelivery=off)
           if [[ -n "$REMINDER_FROM" && -n "$REMINDER_IDENTITY" ]]; then
             reminder_parameters=(PracticeReminderDelivery=on "PracticeReminderFrom=$REMINDER_FROM" "PracticeReminderIdentity=$REMINDER_IDENTITY")
           fi
           sam deploy \
             --stack-name ${{ secrets.STACK_NAME }} \
-            --parameter-overrides Environment=dev "AssistantVectorStoreId=$KNOWLEDGE_STORE_ID" "${reminder_parameters[@]}" \
+            --parameter-overrides Environment=dev "AssistantVectorStoreId=$KNOWLEDGE_STORE_ID" "GeminiProviderVersionId=$GEMINI_VERSION" "${reminder_parameters[@]}" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
             --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
             --resolve-s3 \
             --region ${{ secrets.AWS_REGION }}
+
+      - name: Verify the deployed assistant can read its three provider credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/vfs-provider-readiness.json"
+          invoke_error=$(aws lambda invoke --function-name gemini-proxy \
+            --cli-binary-format raw-in-base64-out \
+            --payload '{"source":"vfs-tracker.deploy","kind":"provider-readiness"}' \
+            --query FunctionError --output text "$result")
+          if [[ "$invoke_error" != None ]]; then
+            echo 'The deployed Lambda could not run its provider configuration check.' >&2
+            exit 1
+          fi
+          python3 - "$result" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          states = json.loads(Path(sys.argv[1]).read_text())
+          providers = ('anthropic', 'openai', 'gemini')
+          if not isinstance(states, dict) or set(states) != set(providers):
+              raise SystemExit('Unexpected provider readiness response')
+          failed = [p for p in providers if states[p] is not True]
+          if failed:
+              raise SystemExit('Provider credentials unavailable to the deployed Lambda: ' + ', '.join(failed))
+          print('Production assistant read the Anthropic, OpenAI and Gemini credentials.')
+          PY
 
       - name: Publish verified Python Lambda image
         if: needs.check-image-changes.outputs.image_changed == 'true'

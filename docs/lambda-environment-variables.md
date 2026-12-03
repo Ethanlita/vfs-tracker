@@ -23,7 +23,7 @@
   - `EVENTS_TABLE`: 嗓音事件 DynamoDB 表的名称。 (例如: `VoiceFemEvents`)
   - `USERS_TABLE`: (仅 `getAllPublicEvents` 需要) 用户资料 DynamoDB 表的名称，用于获取用户名。
   - `ATTACHMENTS_BUCKET`: (仅 `autoApproveEvent` 和 `deleteEvent` 需要) 存储附件的 S3 存储桶名称；生产 SAM 模板从 `ExistingS3BucketName` 统一注入。
-  - `GEMINI_API_KEY`: (仅 `autoApproveEvent` 需要) 用于多模态验证。
+  - `GEMINI_API_KEY`: `autoApproveEvent` 用于多模态审核。正式发布时由 CloudFormation 注入本次同步的 Gemini 密钥版本。
 
 ### c. 文件管理 (预签名 URL)
 - **函数**: `getUploadUrl`, `getFileUrl`, `getAvatarUrl`
@@ -40,7 +40,7 @@
 ### a. Gemini 代理
 - **函数**: `gemini-proxy`
 - **环境变量**:
-  - `GEMINI_API_KEY`: Google Gemini API 的密钥。
+  - 正式站的模型凭据由执行角色在调用时向 AWS Secrets Manager 读取。三条 AWS Secret 名称为 `/vfs-tracker/live/providers/anthropic`、`/vfs-tracker/live/providers/openai` 和 `/vfs-tracker/live/providers/gemini`。
   - `USERS_TABLE`: 用户资料 DynamoDB 表的名称，用于读写限速数据。(例如: `VoiceFemUsers`)
 - **SSM 参数** (限速配置):
   - `/vfs-tracker/rate-limit/advice-window-hours`: 限速时间窗口（小时），默认 24
@@ -49,7 +49,7 @@
 ### b. 歌曲推荐
 - **函数**: `get-song-recommendations`
 - **环境变量**:
-  - `GEMINI_API_KEY`: Google Gemini API 的密钥。
+  - `GEMINI_API_KEY`: 正式发布时由 CloudFormation 取本次同步的 Gemini 密钥版本。
   - `USERS_TABLE`: 用户资料 DynamoDB 表的名称，用于读写限速数据。(例如: `VoiceFemUsers`)
 - **SSM 参数** (限速配置):
   - `/vfs-tracker/rate-limit/song-window-hours`: 限速时间窗口（小时），默认 24
@@ -92,9 +92,9 @@ Parameters:
   VoiceTestsTableName:
     Type: String
     Default: VoiceTests
-  GeminiApiKey:
+  GeminiProviderVersionId:
     Type: String
-    NoEcho: true
+    Description: 本次生产发布选择的 Secrets Manager 版本标识
 
 Resources:
   # 核心服务示例
@@ -106,14 +106,14 @@ Resources:
         Variables:
           USERS_TABLE: !Ref UsersTableName
 
-  # AI 服务示例
-  GeminiProxyFunction:
+  # 歌曲推荐函数使用部署工作流选定的 Gemini 版本
+  GetSongRecommendationsFunction:
     Type: AWS::Lambda::Function
     Properties:
       # ... 其他配置
       Environment:
         Variables:
-          GEMINI_API_KEY: !Ref GeminiApiKey
+          GEMINI_API_KEY: !Sub '{{resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString:::${GeminiProviderVersionId}}}'
 
   # 分析服务
   OnlinePraatAnalysisFunction:
@@ -131,6 +131,6 @@ Resources:
 
 ### 手动配置检查清单
 - [ ] `online-praat-analysis` 函数是否已配置所有四个必需的环境变量？
-- [ ] 所有需要访问 Gemini 的函数是否已配置 `GEMINI_API_KEY`？
+- [ ] 助手角色是否能读取三家供应商的指定密钥？医院审核和歌曲推荐的部署是否已更新到本次 Gemini 版本？
 - [ ] 所有数据库和 S3 的表名/桶名是否与实际部署的资源名称一致？
 - [ ] IAM 角色是否授予了对这些环境变量所指向资源的相应权限？

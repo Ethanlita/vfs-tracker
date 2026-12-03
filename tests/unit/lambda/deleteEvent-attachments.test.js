@@ -86,7 +86,7 @@ describe('事件附件删除', () => {
     const approveBlock = template.match(/AutoApproveEventFunction:[\s\S]*?(?=\n[ ]{2}# ==========================================\n[ ]{2}# Lambda Functions - Users)/)?.[0];
     expect(deleteBlock).toContain('ATTACHMENTS_BUCKET: !Ref ExistingS3BucketName');
     expect(approveBlock).toContain('ATTACHMENTS_BUCKET: !Ref ExistingS3BucketName');
-    expect(approveBlock).toContain("GEMINI_API_KEY: '{{resolve:ssm:/vfs-tracker/gemini-api-key}}'");
+    expect(approveBlock).toContain("resolve:secretsmanager:/vfs-tracker/live/providers/gemini:SecretString");
     expect(template).not.toContain('ATTACHMENTS_BUCKET_NAME');
   });
 });
