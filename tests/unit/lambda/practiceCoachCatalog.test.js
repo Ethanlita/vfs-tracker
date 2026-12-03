@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CoachProviderError } from '../../../lambda-functions/gemini-proxy/anthropicCoach.mjs';
+import { getPracticeProviderAvailability } from '../../../lambda-functions/gemini-proxy/practiceCoachService.mjs';
 import { practiceCoachCatalogResponse } from '../../../lambda-functions/gemini-proxy/practiceCoachCatalogService.mjs';
 
 const menu = { mode: 'practice_coach_catalog' };
@@ -23,6 +25,22 @@ describe('authenticated practice model menu', () => {
         expect(body.models.find(m => m.id === body.defaultModelId)?.available).toBe(true);
         expect(body.quota).toEqual({ limit: 10, used: 4, remaining: 6, nextResetAt: account.nextResetAt });
         expect(svc.readQuota).toHaveBeenCalledWith({ userId: 'test-user' }, { limit: 24 });
+    });
+    it.each([
+        [new CoachProviderError('provider_unconfigured'), 'provider_unconfigured'],
+        [new CoachProviderError('provider_access_denied'), 'provider_access_denied'],
+        [new Error('internal parameter diagnostic'), 'provider_unavailable'],
+    ])('keeps each provider independent and redacts configuration failures', async (failure, expected) => {
+        const svc = mocks();
+        svc.availability.mockImplementation(() => getPracticeProviderAvailability(async selected => {
+            if (selected.provider === 'anthropic') throw failure;
+            return { apiKey: 'private-test-marker', model: selected.id };
+        }));
+        const { body } = await practiceCoachCatalogResponse(menu, 'test-user', null, svc);
+        expect(body.models.find(m => m.id === 'claude-opus')).toMatchObject({ available: false, reason: expected });
+        expect(body.models.find(m => m.id === 'claude-haiku').reason).toBe('model_disabled');
+        expect(body.models.find(m => m.id === 'gpt-6.2-sol')).toMatchObject({ available: true, reason: null });
+        expect(JSON.stringify(body)).not.toMatch(/private-test-marker|internal parameter diagnostic/);
     });
     it('rejects guest, account override supplied by a caller, and missing account', async () => {
         const svc = mocks();

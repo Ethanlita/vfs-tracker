@@ -1,10 +1,60 @@
 /** @file 本机合成账号，真实浏览器和正式计划／反馈服务的联合回归。 */
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { rehearsalWave } from './rehearsal-wave.mjs';
 
 const preview = '/tests/browser/voice-assistant-preview/index.html';
-const wave = count => ({ name: 'fixture.wav', mimeType: 'audio/wav', buffer: Buffer.from(rehearsalWave(count)) });
+// A deterministic synthetic microphone feeds the normal MediaRecorder and WAV conversion.
+async function recordTones(page, work, count) {
+  await expect(work.locator('input[type="file"]')).toHaveCount(0);
+  const fixture = await page.evaluateHandle(async data => {
+    const context = new AudioContext();
+    const signal = context.createBufferSource();
+    signal.buffer = await context.decodeAudioData(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer);
+    const destination = context.createMediaStreamDestination();
+    signal.connect(destination);
+    const devices = navigator.mediaDevices;
+    const original = devices.getUserMedia;
+    devices.getUserMedia = async () => {
+      await context.resume();
+      return destination.stream;
+    };
+    return {
+      play() {
+        return new Promise(resolve => {
+          signal.onended = () => resolve();
+          signal.start();
+        });
+      },
+      async close() {
+        devices.getUserMedia = original;
+        destination.stream.getTracks().forEach(track => track.stop());
+        await context.close();
+      },
+    };
+  }, Buffer.from(rehearsalWave(count)).toString('base64'));
+  try {
+    await work.getByRole('button', { name:'开始录音', exact:true }).click();
+    const stop = work.getByRole('button', { name:'停止录音且继续', exact:true });
+    await expect(stop).toBeVisible();
+    await fixture.evaluate(mic => mic.play());
+    await stop.click();
+    await expect(work.getByRole('heading', { name:'本轮实测' }).first()).toBeVisible();
+  } finally {
+    await fixture.evaluate(mic => mic.close());
+    await fixture.dispose();
+  }
+}
+
+// Exercise the full production menu without calling a model provider.
+async function useGeminiFixtureCatalog(page) {
+  const catalog = getPracticeModelCatalog({ gemini:true });
+  await page.route('**/__voice_assistant_preview/call', route => {
+    if (route.request().postDataJSON()?.op !== 'catalog') return route.continue();
+    return route.fulfill({ json:{ ...catalog, quota:{ limit:24, remaining:24 } } });
+  });
+}
 
 async function fixtureCall(page, profile, op, input = {}) {
   return page.evaluate(async body => {
@@ -31,7 +81,7 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await openSkill(page, '开始或继续今天的练习');
   await expect(page.getByRole('heading', { name: '轻哼与元音共鸣' })).toBeVisible();
   const work = page.getByRole('region', { name: '本轮声音任务' });
-  await work.getByLabel('导入同一材料的录音').setInputFiles(wave(3));
+  await recordTones(page, work, 3);
   await work.getByRole('button', { name: '完成并保存本次事件' }).click();
   const plans = page.getByRole('region', { name: '练习计划' });
   await expect(plans.getByText('本组进度 1 / 2')).toBeVisible();
@@ -45,10 +95,10 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await plans.getByRole('button', { name: '继续今天的练习', exact: true }).click();
   await expect(work.getByRole('heading', { name: '轻松起音' })).toBeVisible();
   await expect(work.getByText(/第一遍：先留半秒安静/)).toBeVisible();
-  await work.getByLabel('导入同一材料的录音').setInputFiles(wave(2));
+  await recordTones(page, work, 2);
   await work.getByRole('button', { name:'继续下一步' }).click();
   await expect(work.getByText(/第二遍：先留半秒安静/)).toBeVisible();
-  await work.getByLabel('导入同一材料的录音').setInputFiles(wave(3));
+  await recordTones(page, work, 3);
   await work.getByRole('button', { name: '完成并保存本次事件' }).click();
   await expect(plans.getByText('本组进度 2 / 2')).toBeVisible();
   const history = (await fixtureCall(page,'a','events.query')).data;
@@ -60,6 +110,7 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   const cloudPosts = [];
   const local = 'http://127.0.0.1:4175';
   page.on('request', req => { if (req.method() === 'POST' && new URL(req.url()).origin !== local) cloudPosts.push(req.url()); });
+  await useGeminiFixtureCatalog(page);
   await page.goto(preview);
   await sendText(page, '帮我看看今天的计划');
   const transcript = page.getByRole('log');
@@ -68,9 +119,13 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await expect(firstReply).toBeVisible();
   await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-desktop.png'), animations:'disabled' });
   await openSkill(page, '分析一句话');
-  const file = wave(10);
-  const digest = createHash('sha256').update(file.buffer).digest('hex');
-  await page.getByLabel('导入同一材料的录音').setInputFiles(file);
+  const work = page.getByRole('region', { name:'本轮声音任务' });
+  await recordTones(page, work, 10);
+  const digest = await work.getByLabel('回放本次录音').evaluate(async audio => {
+    const bytes = await (await fetch(audio.src)).arrayBuffer();
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(hash, value => value.toString(16).padStart(2,'0')).join('');
+  });
   await expect(page.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
   await transcript.getByRole('button', { name:'发送本轮实测，请模型给建议' }).click();
   const measurementReply = replies.filter({ hasText:'这轮测量已记录' });
@@ -110,8 +165,14 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   expect(detail.data.context.recordings[0].analysis.syllables).toHaveLength(10);
   const [audio] = detail.data.recordings;
   expect(audio.sha256).toBe(digest);
-  const bytes = (await fixtureCall(page,'a','feedback.readChunk',{ feedbackId, recordingId: audio.id, index: 0 })).data.data;
-  expect(Buffer.from(bytes,'base64').equals(file.buffer)).toBe(true);
+  const stored = createHash('sha256');
+  for (let index = 0; index < Math.ceil(audio.size / (512 * 1024)); index++) {
+    const part = await fixtureCall(page,'a','feedback.readChunk',{ feedbackId, recordingId:audio.id, index });
+    expect(part.status).toBe(200);
+    stored.update(Buffer.from(part.data.data, 'base64'));
+  }
+  expect(stored.digest('hex')).toBe(digest);
+  expect(detail.data.context.recordings[0].source).toBe('microphone');
   expect((await fixtureCall(page,'b','feedback.get',{ feedbackId })).status).toBe(404);
   await feedback.getByRole('button', { name: '查看我的反馈' }).click();
   await feedback.getByRole('button', { name: '撤回这条反馈' }).click();
@@ -123,9 +184,26 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
 
 test('手机端可从历史列表切换对话，刷新后保留消息，键盘可打开额度详情', async ({ page }, testInfo) => {
   await page.setViewportSize({ width:390, height:844 });
+  await useGeminiFixtureCatalog(page);
   await page.goto(preview);
+  const controls = page.getByRole('group', { name:'模型与额度' });
+  const picker = controls.getByRole('button', { name:'模型', exact:true });
+  await expect(picker).toHaveText('Hydrogen');
+  await expect(page.getByRole('button', { name:'发送', exact:true })).toHaveText('');
+  await expect(page.getByRole('menu', { name:'选择模型' })).toHaveCount(0);
+  await picker.click();
+  const menu = page.getByRole('menu', { name:'选择模型' });
+  await expect(menu.getByRole('menuitemradio', { name:/Gemini 4 Hydrogen/ })).toHaveText(/4\s*点/);
+  await expect(menu.getByRole('menuitemradio', { name:/Claude Haiku/ })).toHaveAttribute('aria-disabled', 'true');
+  const bounds = await menu.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(391);
+  await page.locator('.vc-shell').screenshot({ path:testInfo.outputPath('voice-chat-mobile-models.png'), animations:'disabled' });
+  await menu.getByRole('menuitemradio', { name:/Gemini 4 Neon/ }).click();
+  await expect(picker).toHaveText('Neon');
+  await expect(menu).toHaveCount(0);
   const input = page.getByLabel('给练声助手发消息');
-  const quota = page.getByRole('button', { name:/额度详情/ });
+  const quota = controls.getByRole('button', { name:/额度详情/ });
   await quota.focus();
   await quota.press('Enter');
   await expect(page.getByRole('tooltip')).toContainText('剩余 24 / 24 点');

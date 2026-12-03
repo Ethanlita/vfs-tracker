@@ -16,11 +16,11 @@ const field = 'rounded border border-gray-300 px-2 py-1';
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 
 async function decodeMono(blob) {
-  if (!blob.size || blob.size > 32 * 1024 * 1024) throw Error('请选择小于 32 MB 的有效音频。');
+  if (!blob.size || blob.size > 32 * 1024 * 1024) throw Error('这次录音无效或超过 32 MB，请重新录制。');
   const {context,close} = createTemporaryAudioContext();
   try {
     const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-    if (buffer.duration > 60) throw Error('这份音频超过 60 秒，请截取本次练习再导入。');
+    if (buffer.duration > 60) throw Error('这次录音超过 60 秒，请缩短后重新录制。');
     const pcm = new Float32Array(buffer.length);
     for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
       const data = buffer.getChannelData(channel);
@@ -188,10 +188,10 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
   const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
   const stop = ['high','pain'].includes(effort);
   const disabled = busy || working || recording || tonePlaying;
-  async function accept(blob,source) {
+  async function analyzeRecording(blob) {
     if (!blob || locked.current || busy || tonePlaying) return;
     const row = {id:crypto.randomUUID(),sessionId:flow.sessionId,itemId:flow.itemId,materialId,
-      createdAt:new Date().toISOString(),source,blob,status:'analyzing',
+      createdAt:new Date().toISOString(),source:'microphone',blob,status:'analyzing',
       ...((scale || onset) ? { guided: { mode, version:GUIDED_VERSION, step, ...(scale && step>0 ? {anchor:scaleBaseRow.id, targetHz:targets[step]} : {}) } } : {})};
     locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);setError('');onAttempt(row);
     try {
@@ -272,7 +272,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
   return <section className="rounded-xl border bg-white p-5 space-y-4" aria-label="本轮声音任务">
     <div className="flex flex-wrap items-start justify-between gap-2"><div>
       <h2 className="text-xl font-semibold">{test ? '交互式嗓音测试' : practice ? flow.exercise.title : '一句话嗓音分析'}</h2>
-      <p className="text-sm text-gray-600">{test ? '第 '+(step+1)+' / '+TEST.length+' 项' : '录制或导入本轮声音'}</p></div>
+      <p className="text-sm text-gray-600">{test ? '第 '+(step+1)+' / '+TEST.length+' 项' : '录制本轮声音'}</p></div>
       <button className={button} disabled={disabled} onClick={onClose}>返回对话</button></div>
     <p>{practice ? flow.exercise.cue : material.kind==='vowel' ? '用舒服的音高和音量持续发这个元音，然后停下。' : '请用日常的速度和音量读出这句话。'}</p>
     <p className="rounded-xl bg-violet-50 px-4 py-5 text-center text-xl font-semibold leading-relaxed" aria-label="本步材料">{material.text}</p>
@@ -283,10 +283,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,busy
       '第二遍：先留半秒安静，轻轻呼气，顺着气流用舒服的音高说「啊」。保持录音距离和音量相近。'}</p>}
     {flow.exercise?.id==='scale' && <Link to="/scale-practice" target="_blank" rel="noreferrer" className="text-violet-700 underline">打开音阶工具与示范音 ↗</Link>}
     {!stop && <fieldset disabled={busy || working || tonePlaying} className="space-y-2">
-      <Recorder key={materialId+':'+step} onRecordingComplete={blob=>accept(blob,'microphone')} onStartRecording={()=>setRecording(true)} onStopRecording={()=>setRecording(false)} onDiscardRecording={()=>setRecording(false)} maxDurationSec={30}/>
-      <label className="block text-sm">导入同一材料的录音 <input type="file" disabled={recording} accept="audio/*" onChange={e=>{
-        const file=e.target.files?.[0]; e.target.value=''; void accept(file,'import');
-      }}/></label>
+      <Recorder key={materialId+':'+step} onRecordingComplete={analyzeRecording} onStartRecording={()=>setRecording(true)} onStopRecording={()=>setRecording(false)} onDiscardRecording={()=>setRecording(false)} maxDurationSec={30}/>
     </fieldset>}
     {working && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} comparison={previous}

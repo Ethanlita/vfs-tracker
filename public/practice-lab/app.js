@@ -420,7 +420,10 @@
   }
 
   function unavailableReason(row) {
-    if (row.reason === 'provider_unconfigured') return '服务端未配置密钥或未启用此供应商';
+    if (row.reason === 'provider_unconfigured') return '站点尚未配置此供应商的凭据';
+    if (row.reason === 'provider_access_denied') return '站点暂时无法读取此供应商的凭据';
+    if (row.reason === 'provider_unavailable') return '配置服务暂不可用';
+    if (row.reason === 'model_disabled') return '管理员已停用';
     if (row.reason === 'unverified') return '模型名称尚未核实';
     if (row.reason === 'unknown-cost') return '点数未知';
     return '未启用';

@@ -35,12 +35,19 @@ export function providerConfig(selected) {
 
 /**
  * 分别检查每个服务端凭证是否可读取，不发出模型请求、不向客户端展示凭据。
- * @returns {Promise<object>} 键为供应商的可配置性布尔值；具体账户的模型权限在调用时判明。
+ * @returns {Promise<object>} 每个供应商返回 true 或配置检查错误码。具体模型权限在调用时判明。
  */
-export async function getPracticeProviderAvailability() {
-    const keys = Object.keys(PROVIDERS);
-    const states = await Promise.allSettled(keys.map(key => providerConfig(resolvePracticeModel(PROVIDERS[key].entry))));
-    return Object.fromEntries(keys.map((key, index) => [key, states[index].status === 'fulfilled']));
+export async function getPracticeProviderAvailability(resolveConfig = providerConfig) {
+    const entries = await Promise.all(Object.entries(PROVIDERS).map(async ([provider, config]) => {
+        try {
+            await resolveConfig(resolvePracticeModel(config.entry));
+            return [provider, true];
+        } catch (error) {
+            const code = error instanceof CoachProviderError ? error.code : 'provider_unavailable';
+            return [provider, code];
+        }
+    }));
+    return Object.fromEntries(entries);
 }
 
 /** @param {object} selected 已确定的产品。@param {object} config 密钥与模型。@param {string} prompt 有限摘要。 */

@@ -31,7 +31,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 describe('VoiceAssistantWorkspace',()=>{
   it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
     const {request,chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     expect(screen.queryByRole('region',{name:'产品反馈'})).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'我的反馈',exact:true}));
     const feedback=await screen.findByRole('dialog',{name:'我的反馈'});
@@ -55,7 +55,7 @@ describe('VoiceAssistantWorkspace',()=>{
   });
   it('opens feedback on a specific reply and keeps both turns in the model history',async()=>{
     const {chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     const input=screen.getByRole('textbox',{name:'给练声助手发消息'});
     const send=screen.getByRole('button',{name:'发送',exact:true});
     const log=screen.getByRole('log');
@@ -83,7 +83,7 @@ describe('VoiceAssistantWorkspace',()=>{
   });
   it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
     const {request,chat}=setup();
-    await screen.findByRole('option',{name:'开发模型 · 2 点'});
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'交互式嗓音测试',exact:true}));
     for(let step=0;step<4;step++){
       await screen.findByText('第 '+(step+1)+' / 4 项');

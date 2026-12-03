@@ -4,6 +4,7 @@ const messages = {
   assistant_compaction_failed: '整理较早对话时未能生成摘要。原对话已保留，可以重试。',
   assistant_request_too_large: '这段历史超过单次传输容量。原对话已保留，可另开对话继续。',
   assistant_context_limit: '这次请求及工具资料超出 200K 上下文。请缩小查询范围后重试。',
+  assistant_context_count_failed: '核对上下文长度时超时。原对话已保留，可以重试。',
   assistant_timeout: '助手等待超时。可以用同一条消息重试。',
   provider_timeout: '所选模型响应超时。你可以重试这条消息，也可以切换模型再发送。'
 };
@@ -48,7 +49,7 @@ export async function assistantChat(payload, owner, {onCheckpoint} = {}) {
           typeof next.summary !== 'string' || !next.summary.trim() || next.summary.length > 12000) throw error;
       checkpoint = next;
       onCheckpoint?.(next);
-      if (attempt >= 2 || !['provider_timeout','assistant_timeout','assistant_compaction_failed','assistant_unavailable'].includes(error.code)) throw error;
+      if (attempt >= 2 || !['provider_timeout','assistant_timeout','assistant_context_count_failed','assistant_compaction_failed','assistant_unavailable'].includes(error.code)) throw error;
     }
   }
 }

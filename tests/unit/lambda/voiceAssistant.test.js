@@ -30,6 +30,50 @@ describe('authenticated assistant',()=>{
     expect(JSON.stringify(r.body)).not.toMatch(/secret-token|private-test-key/);
     expect(d.commit).toHaveBeenCalledTimes(1);expect(d.release).not.toHaveBeenCalled();
   });
+  it('rebuilds twice when two tool rounds exceed the context window, preserving both receipts and one charge', async () => {
+    const model = 'gpt-6.2-sol';
+    const history = Array.from({length:24}, (_, i) => ({role:i % 2 ? 'assistant' : 'user', content:'练'.repeat(3000)}));
+    const d = services();
+    d.config.mockResolvedValue({model,apiKey:'fixture'});
+    const toolNames = ['get_practice_state','query_events'];
+    const rejectedCounts = [];
+    const finalPrompts = [];
+    let summaries = 0;
+    const fetchImpl = async (url, {body}) => {
+      const payload = JSON.parse(body);
+      const messages = payload.input.filter(row => row.role);
+      const prompt = messages.at(-1).content;
+      const restored = toolNames.filter(name => prompt.includes('"name":"' + name + '"')).length;
+      if (url.endsWith('/input_tokens')) {
+        const hasNewToolResult = payload.input.some(row => row.type === 'function_call_output');
+        const tokens = (messages.length - 1) * 7000 + restored * 12100 + (hasNewToolResult ? 30000 : 0);
+        if (hasNewToolResult) rejectedCounts.push(tokens);
+        return {ok:true,json:async () => ({input_tokens:tokens})};
+      }
+      let output;
+      if (!payload.tools.length) {
+        summaries++;
+        output = [{type:'message',role:'assistant',content:[{type:'output_text',text:'保留此前练习目标。'}]}];
+      } else if (restored < toolNames.length) {
+        output = [{type:'function_call',call_id:'call-' + restored,name:toolNames[restored],arguments:'{}'}];
+      } else {
+        finalPrompts.push(prompt);
+        output = [{type:'message',role:'assistant',content:[{type:'output_text',text:'找到计划与练习记录。'}]}];
+      }
+      return {ok:true,json:async () => ({model,status:'completed',output})};
+    };
+    d.model.mockImplementation(args => createModelConversation({...args,fetchImpl}));
+    const result = await dispatchVoiceAssistant({...request,modelId:model,expectedPoints:4,history}, 'ownerA', null, d);
+    expect(result.status).toBe(200);
+    expect(rejectedCounts).toEqual([198000,210100]);
+    expect(summaries).toBe(1);
+    expect(result.body.checkpoint.coveredMessages).toBe(12);
+    expect(finalPrompts).toHaveLength(1);
+    expect(finalPrompts[0]).toContain('"revision":3');
+    expect(finalPrompts[0]).toContain('"eventId":"p1"');
+    expect(d.store.mock.calls.map(([,op]) => op)).toEqual(['state.get','events.query']);
+    expect(d.commit).toHaveBeenCalledOnce();
+  });
   it('produces a private event draft but does not write or call any feedback vault from a tool',async()=>{
     const d=services([batch(call('draft_event',{type:'hospital_test',location:'医院',date:'2026-12-01',fundamentalFrequency:195}),
       call('feedback.submit',{consent:true})),done]);
