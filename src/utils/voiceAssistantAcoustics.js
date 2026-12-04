@@ -161,7 +161,7 @@ function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.len
  * 首次持续元音之前如有明显安静间隔，区分短前导声与轻声起句。
  * 只移动音节搜索起点，所有声学测量仍使用整段录音和原始时钟。
  */
-function sentenceStart(frames, first, last, activeDb) {
+function sentenceStart(frames, first, last, activeDb, narrow) {
   let run = 0;
   let quietFrames = 0;
   let latestQuietEnd = first;
@@ -180,14 +180,23 @@ function sentenceStart(frames, first, last, activeDb) {
     const peak = quantile(nucleus.map(f => f.db), 0.8);
     const leadLevel = quantile(voiced.map(f => f.db), 0.8);
     if (voiced.length >= 10 || (leadLevel !== null && leadLevel > peak - 10)) break;
-    return latestQuietEnd;
+    // 短而轻的独立元音也可能是首字。与整段质量筛选一致，检查活动区中可靠周期声的占比。
+    const activeCount = prefix.filter(f => f.db >= activeDb).length;
+    if (voiced.length >= 3 && voiced.length / activeCount >= 0.28) {
+      const center = voiced[Math.floor(voiced.length / 2)].t;
+      const window = prepareWindow(narrow.signal, narrow.rate, center);
+      if (window && bandBalance(window.x, narrow.rate).distributed) break;
+      // 窄带周期声可能是轻声元音，也可能是前导音；保留时间供回听。
+      return { first, ambiguous: true };
+    }
+    return { first: latestQuietEnd };
   }
-  return first;
+  return { first };
 }
 
 // 从能量包络中寻找实际的音节边界。原文只提供字序，不能据此认定用户读对了字。
 // 音节数不一致时交由用户标记，不把录音按字数等分。
-function inferBounds(frames, material, whole) {
+function inferBounds(frames, material, whole, narrow) {
   const n = material.syllables.length;
   if (!n) return { reason: '此任务没有固定字序' };
   if (!whole.usable) return { reason: '录音质量不足以推测音节边界' };
@@ -196,7 +205,7 @@ function inferBounds(frames, material, whole) {
   while (last > activeStart && frames[last].db < whole.activeDb) last--;
   if (n === 1) return { bounds: [[frames[activeStart].start, frames[last].end]] };
 
-  const first = sentenceStart(frames, frames.findIndex(f => f.db >= -62), last, whole.activeDb);
+  const { first, ambiguous } = sentenceStart(frames, frames.findIndex(f => f.db >= -62), last, whole.activeDb, narrow);
   const envelope = frames.map((_, i) => {
     let sum = 0, weight = 0;
     for (let d = -2; d <= 2; d++) {
@@ -265,6 +274,7 @@ function inferBounds(frames, material, whole) {
     }
   }
   const candidateBoundarySec = splits.map(i => round(frames[i].t, 5));
+  if (ambiguous) return { candidateBoundarySec, reason: '开头的短周期声可能属于首字，请回听并确认朗读起点。' };
   if (splits.length !== n - 1) {
     return { candidateBoundarySec, reason: `原句有 ${n} 个字，需要 ${n - 1} 处字间分界，本次找到 ${splits.length} 处候选。请回听并标记字界。` };
   }
@@ -589,7 +599,7 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   const whole = summarize(frames, sampleRate, samples, clippedFraction);
   const ctx = { pcm: samples, rate: sampleRate, narrow, frames };
   const ref = !manual && options.reference ? matchReference(options.reference, ctx, material, whole) : null;
-  const proposed = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole));
+  const proposed = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole, narrow));
   const status = proposed.bounds ? (manual ? 'manual' : 'candidate') : 'unavailable';
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
     quality: whole.quality, summary: whole.summary,
