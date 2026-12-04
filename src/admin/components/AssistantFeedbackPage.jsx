@@ -57,6 +57,7 @@ function FeedbackInbox({ client }) {
     <ul className="space-y-3">{items.map(item => <li key={item.key} className="space-y-2 rounded border border-gray-700 p-4">
       <div><time>{new Date(item.submittedAt).toLocaleString()}</time> · {item.ratingScale === 'three-choice-v1'
         ? ({ 5: '好评', 3: '中评', 1: '差评' }[item.rating] || item.rating) : item.rating + '/5'}</div>
+      {item.practiceCard && <PracticeCardDetails card={item.practiceCard} />}
       <p className="whitespace-pre-wrap">{item.text || '未填写文字反馈'}</p>
       {item.teamReply ? <p className="whitespace-pre-wrap">团队回复：{item.teamReply.text}</p>
         : selection === item.key ? <form onSubmit={publish} className="space-y-2">
@@ -68,6 +69,29 @@ function FeedbackInbox({ client }) {
     </li>)}</ul>
     {cursor && <button disabled={busy} onClick={() => load(cursor)} className="rounded border px-3 py-1">加载下一页</button>}
   </main>;
+}
+
+const practiceStatuses = { idle: '待开始', recording: '录制中', analyzing: '分析中', analyzed: '已分析',
+  low_quality: '测量质量不足', failed: '处理失败', practicing: '练习中' };
+const alignmentStatuses = { candidate: '自动候选', manual: '手动标记', unavailable: '需手动校准' };
+const practiceStages = { capture: '采集声音', review: '回听测量', 'boundary-editor': '校准字界', breathing: '呼吸练习' };
+
+/** 显示提交者选中的练习卡及反馈时的状态。普通对话反馈沿用原有布局。 */
+function PracticeCardDetails({ card }) {
+  const rows = [
+    ['所在环节', practiceStages[card.stage]], ['状态', practiceStatuses[card.status]],
+    ['步骤', card.step], ['录音遍数', card.attemptCount], ['练习项目', card.exerciseId], ['语料', card.materialId],
+    ['分析版本', card.algorithmVersion], ['字界', alignmentStatuses[card.alignmentStatus]],
+    ['候选分界数', card.candidateBoundaryCount], ['语料所需分界数', card.expectedBoundaryCount],
+    ['选中第几个字', card.selectedWord], ['已标记字数', card.markedWords],
+    ['卡片提示', card.message],
+  ].filter(([, value]) => typeof value === 'string' || typeof value === 'number');
+  return <details className="rounded border border-gray-700 p-2">
+    <summary className="cursor-pointer">练习卡 · {card.title}</summary>
+    <dl className="mt-2 space-y-1 text-sm">{rows.map(([label, value]) =>
+      <div className="flex gap-2" key={label}><dt className="shrink-0 text-gray-400">{label}</dt>
+        <dd className="whitespace-pre-wrap break-words">{value}</dd></div>)}</dl>
+  </details>;
 }
 
 export default function AssistantFeedbackPage() {

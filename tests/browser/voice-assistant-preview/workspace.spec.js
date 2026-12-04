@@ -403,6 +403,63 @@ test('导入的 WAV 缺少候选字界时可以在本机波形上划定、回听
   await expect(work.getByText(/「江」1\.26–1\.38 秒/)).toBeVisible();
 });
 
+test('模型打开的练习卡反馈包含之后产生的字界状态，手动打开的卡片也可单独反馈', async ({ page }, testInfo) => {
+  const privateMessage = '仅用于测试的对话内容，不应出现在卡片反馈中';
+  await page.route('**/__voice_assistant_preview/call', route => {
+    if (route.request().postDataJSON().op !== 'chat') return route.continue();
+    return route.fulfill({ json: { success:true, model:'演示模型', reply:'开始读这句话。',
+      actions:[{ type:'skill', skill:'sentence_analysis', label:'分析一句话' }] } });
+  });
+  await page.goto(preview);
+  await sendText(page, privateMessage);
+  const reply = page.getByRole('article', { name:'助手回复' }).filter({ hasText:'开始读这句话。' });
+  const work = reply.getByRole('region', { name:'本轮声音任务' });
+  const wavName = 'private-take-for-testing.wav';
+  await work.getByLabel('导入同一材料的 WAV').setInputFiles({
+    name:wavName, mimeType:'audio/wav', buffer:Buffer.from(rehearsalWave(6)),
+  });
+  await expect(work.getByText(/需要 9 处字间分界，本次找到 5 处候选/)).toBeVisible();
+  await work.getByRole('button', { name:'手动校准字界' }).click();
+  await work.getByRole('button', { name:'标记第 3 字 无' }).click();
+  await work.getByRole('button', { name:'反馈这张练习卡' }).click();
+  const dialog = page.getByRole('dialog', { name:'反馈这张练习卡' });
+  await expect(dialog.getByRole('checkbox', { name:/录音/ })).toHaveCount(0);
+  await dialog.getByText('还可以', { exact:true }).click();
+  await dialog.getByRole('textbox').fill('自动分字后仍需手动校准');
+  await dialog.getByRole('button', { name:'预览提交内容' }).click();
+  const confirm = dialog.getByRole('button', { name:'确认提交反馈' });
+  await expect(confirm).toBeDisabled();
+  await dialog.screenshot({ path:testInfo.outputPath('voice-card-feedback-preview.png'), animations:'disabled' });
+  await dialog.getByLabel(/我同意提交上面列出的完整内容/).check();
+  await confirm.click();
+  await expect(dialog.getByText(/反馈已提交。回执/)).toBeVisible();
+  const { items } = (await fixtureCall(page, 'a', 'feedback.list')).data;
+  const item = items.find(row => row.text === '自动分字后仍需手动校准');
+  expect(item).toBeDefined();
+  const { data } = await fixtureCall(page, 'a', 'feedback.get', { feedbackId:item.feedbackId });
+  expect(data.context.feedbackTarget).toMatchObject({ kind:'practice-card', anchorId:expect.any(String) });
+  expect(data.context.practiceCard).toMatchObject({ title:'一句话嗓音分析', attemptCount:1,
+    alignmentStatus:'unavailable', candidateBoundaryCount:5, expectedBoundaryCount:9,
+    stage:'boundary-editor', selectedWord:3, markedWords:0 });
+  expect(data.recordings).toEqual([]);
+  expect(JSON.stringify(data.context)).not.toContain(privateMessage);
+  expect(JSON.stringify(data.context)).not.toContain(wavName);
+  await fixtureCall(page, 'a', 'feedback.delete', { feedbackId:item.feedbackId });
+  await page.keyboard.press('Escape');
+
+  await work.getByRole('button', { name:'返回对话' }).click();
+  await openSkill(page, '分析一句话');
+  const newCard = page.getByRole('region', { name:'本轮声音任务' });
+  await newCard.getByRole('button', { name:'反馈这张练习卡' }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByText('还可以', { exact:true }).click();
+  await dialog.getByRole('button', { name:'预览提交内容' }).click();
+  const nextSnapshot = JSON.parse(await dialog.locator('pre').textContent());
+  expect(nextSnapshot.practiceCard.attemptCount).toBe(0);
+  expect(nextSnapshot.feedbackTarget.itemId).not.toBe(data.context.feedbackTarget.itemId);
+  expect(nextSnapshot.practiceCard.alignmentStatus).toBeUndefined();
+});
+
 test('完整授权后按原字节提交录音和上下文，另一账户不能读取，撤回后不可再取', async ({ page }, testInfo) => {
   const cloudPosts = [];
   const local = 'http://127.0.0.1:4175';

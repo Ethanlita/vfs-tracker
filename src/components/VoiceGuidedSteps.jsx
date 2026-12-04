@@ -10,7 +10,7 @@ const breathingSteps = [
   '再轻松呼吸一轮，比较这次和第一轮，哪一遍更省力？',
 ];
 
-export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange}) {
+export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange, onFeedback}) {
   const [completed, setCompleted] = useState(0);
   const [effort, setEffort] = useState(flow.effort || 'unknown');
   const [error, setError] = useState('');
@@ -46,6 +46,9 @@ export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange
     {(stop || completed === breathingSteps.length) && <button className="btn-primary" disabled={busy || effort==='unknown'} onClick={save}>
       {stop?'结束并记录感受':'完成并保存本次事件'}</button>}
     {error && <p role="alert">{error}</p>}
+    {onFeedback && <button type="button" className={btn} onClick={() => onFeedback({skill:flow.skill, title:flow.exercise.title,
+      exerciseId:flow.exercise.id, stage:'breathing', step:Math.min(completed+1,breathingSteps.length),
+      status:error ? 'failed' : 'practicing', attemptCount:0, ...(error ? {message:'保存本次练习失败。'} : {})})}>反馈这张练习卡</button>}
   </section>;
 }
 

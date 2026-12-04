@@ -442,6 +442,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(stripAudio),
       modelId:cutoff?.modelId,contextScope:cutoff?'through-selected-reply':'conversation-only'};
   }
+  /** 在用户点击时锁定此卡片的白名单摘要，供预览、提交及失败重试共用。 */
+  function openCardFeedback(practiceCard) {
+    setFeedback({cardSnapshot:{schemaVersion:1, sessionId:startId, recordedAt:new Date().toISOString(),
+      contextScope:'selected-practice-card', feedbackTarget:{kind:'practice-card', threadId:startId,
+        anchorId:skillAfterId, sessionId:flow.sessionId, itemId:flow.itemId}, practiceCard}});
+  }
   const skillPanel=<>
     {view==='cards' && <section className={panel} aria-label="推荐练习卡">
       <h2 className="text-xl font-semibold">推荐练习卡</h2>
@@ -454,7 +460,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       busy={busy||opening} onBusyChange={setSubBusy} onStateChange={receiveState} onError={setError}
       onStart={({session,item})=>{const ex=EXERCISES.find(e=>e.id===item.exerciseId);if(ex)startFlow('interactive_practice',ex,session,item);
         else setError('当前版本无法打开该计划项目。请在计划编辑器中选择支持的练习卡。');}}/>}
-    {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId+':'+panelVersion} flow={flow} attempts={attempts} busy={allBusy}
+    {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId+':'+panelVersion} flow={flow} attempts={attempts} busy={allBusy} onFeedback={openCardFeedback}
       recommendationCost={selected?.multiplier} onEffortChange={effort=>setFlow(f=>f?{...f,effort}:f)}
       onRecommend={(current,previous,effort,preference)=>send(sampleRecommendation,
         recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId})}
@@ -487,7 +493,8 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
               </button>)
             : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
               onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}>
-    {feedback && <VoiceFeedbackDialog key={startId+':'+(reply?.id || 'history')} reply={reply} threadId={startId}
+    {feedback && <VoiceFeedbackDialog key={startId+':'+(feedback.cardSnapshot?.feedbackTarget.itemId || reply?.id || 'history')}
+      cardSnapshot={feedback.cardSnapshot} reply={reply} threadId={startId}
       onClose={closeFeedback} request={request} sessionId={startId} attempts={scopedAttempts}
       missingAudio={scopedAttempts.some(a=>a.hasRecording && !a.blob)} contextComplete={contextComplete}
       textOnly={!cutoff} makeSnapshot={makeSnapshot} busy={busy||opening} onBusyChange={setSubBusy}/>}

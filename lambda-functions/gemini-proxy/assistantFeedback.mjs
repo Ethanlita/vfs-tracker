@@ -52,11 +52,25 @@ function draft(input) {
   return { sessionId: keyId(input.sessionId), context: input.context, rating: input.rating, text: input.text,
     consent: { version: 1, context: true, audio: c.audio, purpose: 'assistant-quality-review', modelTraining: false }, recordings };
 }
+/** 仅复制可在反馈列表展示的卡片诊断，列表无需读取完整上下文或录音对象。 */
+function practiceCardSummary(context) {
+  const card = context.practiceCard;
+  if (context.feedbackTarget?.kind !== 'practice-card' || typeof card?.title !== 'string' || !card.title.trim()) return undefined;
+  const summary = { title: card.title.trim().slice(0, 160) };
+  for (const field of ['skill', 'exerciseId', 'materialId', 'stage', 'status', 'algorithmVersion', 'alignmentStatus']) {
+    if (typeof card[field] === 'string' && card[field]) summary[field] = card[field].slice(0, 80);
+  }
+  for (const field of ['step', 'attemptCount', 'candidateBoundaryCount', 'expectedBoundaryCount', 'selectedWord', 'markedWords']) {
+    if (Number.isSafeInteger(card[field]) && card[field] >= 0) summary[field] = card[field];
+  }
+  if (typeof card.message === 'string' && card.message) summary.message = card.message.slice(0, 400);
+  return summary;
+}
 export function feedbackSummary(item, teamReply = null) {
   return { feedbackId: item.feedbackId, sessionId: item.sessionId, status: item.status, rating: item.rating,
     submittedAt: item.submittedAt || null, createdAt: item.createdAt, text: item.text,
     ratingScale: (item.ratingScale || item.context?.ratingScale) === 'three-choice-v1' ? 'three-choice-v1' : undefined,
-    teamReply,
+    ...(item.practiceCard ? { practiceCard: item.practiceCard } : {}), teamReply,
     expiresAt: item.expiresAt, recordingCount: item.recordings.length };
 }
 export async function readFeedbackReply(storage, key) {
@@ -136,7 +150,7 @@ export async function runAssistantFeedback(owner, op, input = {}, options = {}) 
     const bytes = Buffer.from(JSON.stringify(context));
     const item = { schemaVersion: 2, feedbackId, createdAt: time, expiresAt: expires, status: 'uploading',
       signature, contextSha256: hash(bytes), ratingScale: context.ratingScale === 'three-choice-v1' ? context.ratingScale : undefined,
-      ...metadata };
+      practiceCard: practiceCardSummary(context), ...metadata };
     try { await write(item); }
     catch (e) {
       if (!isConflict(e)) throw e;

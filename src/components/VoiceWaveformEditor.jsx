@@ -1,11 +1,11 @@
-import { useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { clampTime, neighborLimits, validRange, waveformPath } from '../utils/voiceWaveform.js';
 
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
 const edgeLabels = ['开始', '结束'];
 
 /** 在已解码的本机录音上逐字划区；同一份 PCM 供绘图、选段回放和最终声学分析使用。 */
-export default function VoiceWaveformEditor({ decoded, syllables, initialBounds, initialSelected, guides, clip, disabled, onSave, onCancel }) {
+export default function VoiceWaveformEditor({ decoded, syllables, initialBounds, initialSelected, guides, clip, disabled, onSave, onCancel, feedbackRef }) {
   const { pcm, rate } = decoded;
   const duration = pcm.length / rate;
   const [bounds, setBounds] = useState(() => syllables.map((_, i) => {
@@ -23,6 +23,11 @@ export default function VoiceWaveformEditor({ decoded, syllables, initialBounds,
   const ready = validRange(range, left, right);
   const marked = bounds.filter((pair, i) => validRange(pair, ...neighborLimits(bounds, i, duration))).length;
   const complete = marked === bounds.length;
+  const invalidSelection = range.every(Number.isFinite) && !ready;
+  // 反馈只需要知道选中了哪个字、已经标了几个字和可见提示。
+  useImperativeHandle(feedbackRef, () => ({selectedWord:selected+1, markedWords:marked,
+    ...(error ? {message:'字界重新计算失败。'} : invalidSelection ? {message:'请将起止时间按顺序放在相邻字之间。'} : {})
+  }), [selected, marked, error, invalidSelection]);
 
   function setRange(pair) {
     setBounds(all => all.map((r, i) => i === selected ? pair : r));
@@ -139,7 +144,7 @@ export default function VoiceWaveformEditor({ decoded, syllables, initialBounds,
           onChange={e => { clip.stop(); const next = [...range]; next[k] = Number.isFinite(e.target.valueAsNumber) ? e.target.valueAsNumber : null; setRange(next); }} />
       </label>)}</div>
     </details>
-    {range.every(Number.isFinite) && !ready && <p role="alert" className="text-sm text-red-700">请将起止时间按顺序放在相邻字之间。</p>}
+    {invalidSelection && <p role="alert" className="text-sm text-red-700">请将起止时间按顺序放在相邻字之间。</p>}
     <div className="flex flex-wrap gap-2">
       <button type="button" className={button} disabled={!complete} onClick={save}>确认字界并重新计算</button>
       <button type="button" className={button} onClick={onCancel}>取消</button>

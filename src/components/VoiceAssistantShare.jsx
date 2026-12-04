@@ -28,7 +28,7 @@ function ratingText(row) {
 
 function FeedbackForm({
   request, sessionId, makeSnapshot, attempts = [], missingAudio = false, contextComplete = true,
-  busy = false, onBusyChange, embedded = false, historyOnly = false, textOnly = false
+  busy = false, onBusyChange, embedded = false, historyOnly = false, textOnly = false, cardFeedback = false
 }) {
   const [rating, setRating] = useState('');
   const [text, setText] = useState('');
@@ -152,12 +152,12 @@ function FeedbackForm({
     <section aria-label="产品反馈" className={embedded ? "space-y-4" : "space-y-4 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6"}>
       {!embedded && <h2 className="text-lg font-semibold">你觉得这次练声助手做得怎么样？</h2>}
       {!historyOnly && (sessionId ? <form onSubmit={prepare} className="space-y-3">
-        <p className="text-sm text-gray-600">开发团队用你选定的内容复查这次建议。反馈默认保留 90 天，可随时在「我的反馈」中撤回。授权范围仅限产品质量评估。</p>
+        <p className="text-sm text-gray-600">{cardFeedback ? '此反馈只附这张卡的步骤、分析状态和界面提示，不附原始录音或对话。' : '开发团队用你选定的内容复查这次建议。'}反馈默认保留 90 天，可随时在「我的反馈」中撤回。授权范围仅限产品质量评估。</p>
         {textOnly && <p className="text-sm text-gray-600">本条反馈仅附截至所选回复的对话文字。你可以在提交前预览。</p>}
         {!contextComplete && <p role="status" className="text-sm text-amber-800">这轮较早的对话或测量详情已不在本机。请从新一轮提交完整反馈。</p>}
         <fieldset disabled={locked || Boolean(draft) || !contextComplete} className="min-w-0 space-y-3">
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">这条回复怎么样？</legend>
+            <legend className="text-sm font-medium">{cardFeedback ? '这张练习卡用起来怎么样？' : '这条回复怎么样？'}</legend>
             <div className="flex flex-wrap gap-2">
               {ratingChoices.map(([value, label]) => <label key={value}
                 className="cursor-pointer rounded-full border border-slate-300 px-3 py-2 text-sm has-[:checked]:border-pink-600 has-[:checked]:bg-pink-50 has-[:checked]:text-pink-800 has-[:focus-visible]:ring-2">
@@ -167,21 +167,21 @@ function FeedbackForm({
               </label>)}
             </div>
           </fieldset>
-          <label className="block text-sm">哪条建议有用，或者哪里判断错了？（选填）
+          <label className="block text-sm">{cardFeedback ? '哪一步遇到了问题，或者特别有用？（选填）' : '哪条建议有用，或者哪里判断错了？（选填）'}
             <textarea rows={2} maxLength={4000} className={fieldStyle} value={text} onChange={event => setText(event.target.value)} />
           </label>
-          {allAudioPresent ? <label className="flex items-start gap-2 text-sm">
+          {!cardFeedback && (allAudioPresent ? <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={audio} onChange={event => setAudio(event.target.checked)} />
             附上这轮全部 {attempts.length} 段原始录音，供开发团队复听
           </label> : <p className="text-sm text-gray-600">{missingAudio || attempts.length ?
-            '本机没有保留完整的原始录音集，可以提交对话和测量摘要。' : '这轮没有可附加的原始录音。'}</p>}
+            '本机没有保留完整的原始录音集，可以提交对话和测量摘要。' : '这轮没有可附加的原始录音。'}</p>)}
           {!draft && <button type="submit" className={buttonStyle} disabled={!rating}>预览提交内容</button>}
         </fieldset>
       </form> : <p className="text-sm text-gray-600">完成一轮练习后，可以在这里提交带上下文的反馈。</p>)}
 
       {draft && <div className="space-y-3 rounded-lg bg-indigo-50 p-3">
         <h3 className="font-medium">确认提交给开发团队的内容</h3>
-        <p className="text-sm">评价「{ratingLabels.get(draft.rating)}」。{textOnly ? '附带截至所选回复的对话文字。' : '附带本轮对话、练习上下文与测量数据，以及 ' + draft.recordings.length + ' 段原始录音。'}</p>
+        <p className="text-sm">评价「{ratingLabels.get(draft.rating)}」。{cardFeedback ? '附带本次打开反馈时的练习卡摘要。' : textOnly ? '附带截至所选回复的对话文字。' : '附带本轮对话、练习上下文与测量数据，以及 ' + draft.recordings.length + ' 段原始录音。'}</p>
         {draft.text && <p className="whitespace-pre-wrap text-sm">{draft.text}</p>}
         <details><summary className="cursor-pointer text-sm font-medium">查看本次完整上下文</summary>
           <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-2 text-xs">

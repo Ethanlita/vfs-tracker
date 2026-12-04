@@ -11,6 +11,22 @@ vi.mock('../../../src/admin/contexts/AWSClientContext', () => ({
 }));
 afterEach(() => vi.unstubAllGlobals());
 
+it('shows the selected practice card and its submitted boundary diagnostics', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [{
+    key: 'card', submittedAt: '2026-12-01', rating: 1, text: '请查这次校准',
+    practiceCard: { title: '一句话嗓音分析', stage: 'boundary-editor', alignmentStatus: 'unavailable',
+      candidateBoundaryCount: 10, expectedBoundaryCount: 9, markedWords: 0, message: '请回听并标记字界。' },
+  }] }))));
+  render(<AssistantFeedbackPage />);
+  fireEvent.click(await screen.findByText('练习卡 · 一句话嗓音分析'));
+  expect(screen.getByText('校准字界')).toBeTruthy();
+  expect(screen.getByText('需手动校准')).toBeTruthy();
+  for (const [label, value] of [['候选分界数', '10'], ['语料所需分界数', '9'], ['已标记字数', '0']]) {
+    expect(screen.getByText(label).nextElementSibling.textContent).toBe(value);
+  }
+  expect(screen.getByText('请回听并标记字界。')).toBeTruthy();
+});
+
 it('uses the signed admin endpoint to publish a private reply to the selected submission', async () => {
   const calls = [];
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {

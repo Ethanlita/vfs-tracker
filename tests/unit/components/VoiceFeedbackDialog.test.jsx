@@ -44,6 +44,23 @@ it('rejects a snapshot containing later turns before offering to submit', async 
   expect(submitAssistantFeedback).not.toHaveBeenCalled();
 });
 
+it('previews only the clicked practice card even when reply attachments exist', async () => {
+  const cardSnapshot = {
+    feedbackTarget:{kind:'practice-card', threadId:'thread-a', itemId:'card-1'},
+    practiceCard:{title:'一句话嗓音分析',step:1,attemptCount:2,markedWords:0,message:'正在校准字界。'},
+  };
+  const makeSnapshot = vi.fn(() => ({conversation:[reply]}));
+  render(<VoiceFeedbackDialog {...props} reply={null} cardSnapshot={cardSnapshot} makeSnapshot={makeSnapshot}
+    attempts={[{id:'other-clip',blob:new Blob(['private'])}]} />);
+  expect(screen.getByText('已录 2 遍 · 已标记 0 个字')).toBeVisible();
+  expect(screen.queryByRole('checkbox', {name:/附上/})).not.toBeInTheDocument();
+  await preview();
+  const confirm = await screen.findByRole('button', {name:'确认提交反馈'});
+  expect(confirm).toBeDisabled();
+  expect(document.querySelector('pre').textContent).toContain('正在校准字界');
+  expect(makeSnapshot).not.toHaveBeenCalled();
+});
+
 it('opens feedback history directly without an active reply and allows withdrawal after confirmation', async () => {
   const request = vi.fn(async op => op === 'feedback.list'
     ? { items: [{ feedbackId: 'submitted-a', status: 'submitted', rating: 4, text: '试过了', teamReply: { text: '我们会检查这个字的边界。' } }] } : {});

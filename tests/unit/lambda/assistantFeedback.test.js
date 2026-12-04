@@ -214,6 +214,23 @@ describe('private team replies', () => {
     assert.equal((await storage.list('assistant-feedback/', undefined, 30)).keys.length, 1);
     await assert.rejects(adminFeedback(admin, request, options), { status: 410 });
   });
+  it('lists only the selected practice card diagnostics without reading its context or recording', async () => {
+    const { call, storage } = fixture();
+    const card = { title: '一句话嗓音分析', stage: 'boundary-editor', algorithmVersion: 'test-1',
+      attemptCount: 2, candidateBoundaryCount: 10, expectedBoundaryCount: 9, markedWords: 0 };
+    const submission = { ...draft, recordings: [], consent: { ...draft.consent, audio: false },
+      context: { feedbackTarget: { kind: 'practice-card' }, practiceCard: { ...card, localOnly: 'do not project' } } };
+    await call('feedback.begin', submission);
+    await call('feedback.submit', key);
+    const other = { feedbackId: 'reply-only' };
+    await call('feedback.begin', { ...submission, ...other, context: { feedbackTarget: { kind: 'reply' }, practiceCard: card } });
+    await call('feedback.submit', other);
+    const read = storage.read;
+    storage.read = path => { assert.ok(!/\/(?:contexts|recordings)\//.test(path)); return read(path); };
+    const { items } = await adminFeedback(admin, { op: 'list' }, { storage, now: () => Date.UTC(2026,11,1) });
+    assert.deepEqual(items.find(row => row.feedbackId === key.feedbackId).practiceCard, card);
+    assert.ok(!('practiceCard' in items.find(row => row.feedbackId === other.feedbackId)));
+  });
   it('pages through manifests without listing or reading audio chunk keys', async () => {
     const { call, storage } = fixture();
     for (let i=0; i<27; i++) {
