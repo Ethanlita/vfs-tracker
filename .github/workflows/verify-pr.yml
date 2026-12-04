@@ -131,11 +131,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test the authenticated attachment HTTP server
-        run: |
-          npm ci --prefix lambda-functions/gemini-proxy --ignore-scripts --no-fund --no-audit
-          node --test scripts/test-attachment-relay.mjs
-
       - name: Verify retained resource recovery guards
         run: python3 scripts/test_recover_voice_resources.py
 
@@ -151,6 +146,11 @@ jobs:
           tests/unit/reading-passages-infra.test.js
           tests/unit/storage-cleanup-infra.test.js
           tests/integration/api
+
+      - name: Test the authenticated attachment HTTP server
+        run: |
+          npm ci --prefix lambda-functions/gemini-proxy --ignore-scripts --no-fund --no-audit
+          node --test scripts/test-attachment-relay.mjs
 
       - name: Check the versioned public knowledge snapshot
         run: node scripts/index-assistant-knowledge.mjs --check
