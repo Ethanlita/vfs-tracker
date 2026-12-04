@@ -419,6 +419,8 @@ test('模型打开的练习卡反馈包含之后产生的字界状态，手动�
     name:wavName, mimeType:'audio/wav', buffer:Buffer.from(rehearsalWave(6)),
   });
   await expect(work.getByText(/需要 9 处字间分界，本次找到 5 处候选/)).toBeVisible();
+  await work.getByRole('button', { name:'手动校准字界' }).click();
+  await work.getByRole('button', { name:'标记第 3 字 无' }).click();
   await work.getByRole('button', { name:'反馈这张练习卡' }).click();
   const dialog = page.getByRole('dialog', { name:'反馈这张练习卡' });
   await expect(dialog.getByRole('checkbox', { name:/录音/ })).toHaveCount(0);
@@ -437,7 +439,8 @@ test('模型打开的练习卡反馈包含之后产生的字界状态，手动�
   const { data } = await fixtureCall(page, 'a', 'feedback.get', { feedbackId:item.feedbackId });
   expect(data.context.feedbackTarget).toMatchObject({ kind:'practice-card', anchorId:expect.any(String) });
   expect(data.context.practiceCard).toMatchObject({ title:'一句话嗓音分析', attemptCount:1,
-    alignmentStatus:'unavailable', candidateBoundaryCount:5, expectedBoundaryCount:9 });
+    alignmentStatus:'unavailable', candidateBoundaryCount:5, expectedBoundaryCount:9,
+    stage:'boundary-editor', selectedWord:3, markedWords:0 });
   expect(data.recordings).toEqual([]);
   expect(JSON.stringify(data.context)).not.toContain(privateMessage);
   expect(JSON.stringify(data.context)).not.toContain(wavName);
