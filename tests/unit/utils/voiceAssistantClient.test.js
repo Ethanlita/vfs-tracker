@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { authenticatedPost } from '../../../src/api.js';
 import { assistantChat, withAssistantProgress } from '../../../src/utils/voiceAssistantClient.js';
 
-vi.mock('../../../src/api.js', () => ({ authenticatedPost: vi.fn(), requestPracticeCoach: vi.fn() }));
+vi.mock('../../../src/api.js', () => ({ authenticatedPost: vi.fn(), getPostIdToken: vi.fn(), requestPracticeCoach: vi.fn() }));
 
 describe('chat timeout feedback', () => {
   it.each(['throws', 'returns'])('offers retry and model change when the API %s a provider timeout', async mode => {
@@ -79,5 +79,35 @@ describe('live assistant progress', () => {
       await vi.advanceTimersByTimeAsync(3000);
       expect(callback).not.toHaveBeenCalled();
     } finally {vi.useRealTimers();}
+  });
+});
+
+describe('private attachment transport', () => {
+  const endpoint='https://abcd.r1.lambda-web.us-east-1.on.aws/attachments';
+  it('uses the owner-checked bearer token for a no-store multipart POST without saving filenames in JSON', async () => {
+    const {getPostIdToken}=await import('../../../src/api.js');
+    getPostIdToken.mockResolvedValueOnce('test-owner-token');
+    const fetcher=vi.fn(async (_url, options) => {
+      expect(options).toMatchObject({method:'POST',redirect:'error',credentials:'omit',cache:'no-store',
+        headers:{Authorization:'Bearer test-owner-token'}});
+      expect(options.body.getAll('file')).toHaveLength(1);
+      expect(options.body.get('turn')).not.toContain('private-note.md');
+      return new Response(JSON.stringify({success:true,reply:'done'}));
+    });
+    vi.stubGlobal('fetch',fetcher);
+    try{
+      const file=new File(['private original'], 'private-note.md', {type:'text/markdown'});
+      const response=await assistantChat({message:'compare',requestId:'test-id'}, 'owner', {attachments:[file],attachmentEndpoint:endpoint});
+      expect(response.reply).toBe('done');
+      expect(getPostIdToken).toHaveBeenCalledWith('/attachments','owner');
+      expect(fetcher.mock.calls[0][0]).toBe(endpoint);
+    } finally {vi.unstubAllGlobals();}
+  });
+  it('rejects untrusted upload origins before it requests an ID token', async () => {
+    const {getPostIdToken}=await import('../../../src/api.js');
+    getPostIdToken.mockClear();
+    await expect(assistantChat({message:'read'}, 'owner', {attachments:[new File(['test'],'a.txt')],
+      attachmentEndpoint:'https://untrusted.example/attachments'})).rejects.toThrow(/不可用/);
+    expect(getPostIdToken).not.toHaveBeenCalled();
   });
 });

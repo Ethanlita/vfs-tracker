@@ -14,13 +14,13 @@ vi.mock('../../../src/utils/voiceAssistantAcoustics.js',()=>({
   VOICE_MATERIALS:['a','i','u','wuxi','map'].map(id=>({id,text:id==='wuxi'?'他去无锡市，我到黑龙江':id,kind:id==='wuxi'?'sentence':'vowel',syllables:[]})),
   analyzeVoiceSample:(_samples,_rate,materialId)=>({algorithmVersion:'test-1',materialId,durationSec:0.5,quality:{flags:[],usable:true,voicedCoverage:0.9},summary:{medianF0Hz:202,rmsDbfs:-12,longestVoicedSec:0.41},syllables:[],alignment:{status:'unavailable',reason:'仅分析整段'}})
 }));
-function setup({ remaining = 8 } = {}) {
+function setup({ remaining = 8, attachmentCatalog } = {}) {
   const db={revision:1,plans:[],session:null};
   const request=vi.fn(async op=>op==='events.record'?{eventId:'saved-event-1'}:op==='feedback.list'?{items:[]}:db);
   const chat=vi.fn(async()=>({success:true,model:'test-model',reply:'请核对医院检查日期。',actions:[{
     type:'proposal',operation:'events.record',label:'记录本次检查',input:{type:'hospital_test',date:'2026-12-01',details:{notes:'复诊'}}
   }],citations:[{id:'doc:1',title:'练习说明',url:'/docs?doc=说明'}]}));
-  const loadCatalog=vi.fn(async()=>({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining,limit:10}}));
+  const loadCatalog=vi.fn(async()=>attachmentCatalog || ({defaultModelId:'test',models:[{id:'test',label:'开发模型',available:true,multiplier:2}],quota:{remaining,limit:10}}));
   render(<MemoryRouter><VoiceAssistantWorkspace ownerId="tester" request={request} chat={chat} loadCatalog={loadCatalog}/></MemoryRouter>);
   return {request,chat,loadCatalog};
 }
@@ -30,6 +30,55 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 
 describe('VoiceAssistantWorkspace',()=>{
+  it('only sends selected files to an explicitly compatible model, excluding bytes and names from the saved thread', async () => {
+    const attachmentCatalog = { attachmentEndpoint: 'https://example.ab1.lambda-web.us-east-1.on.aws/attachments',
+      defaultModelId:'test', quota:{remaining:8,limit:10}, models:[
+        {id:'test',label:'Haiku',provider:'anthropic',multiplier:1,available:true,attachmentTypes:['image','document']},
+        {id:'gemini',label:'Gemini',provider:'gemini',multiplier:4,available:true,attachmentTypes:['image','document','audio']}] };
+    const {chat}=setup({attachmentCatalog});
+    const file=new File(['private-audio-fixture'], 'private-clip.wav', {type:'audio/wav'});
+    fireEvent.change(await screen.findByLabelText('选择聊天附件'), {target:{files:[file]}});
+    expect(screen.getByRole('button',{name:'发送',exact:true})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button',{name:'切换到 Gemini · 4 点'}));
+    expect(chat).not.toHaveBeenCalled();
+    chat.mockResolvedValueOnce({success:true,reply:'第一轮完成',trace:{context:{attachments:['private-audio-fixture']}}});
+    fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
+    await screen.findByText('第一轮完成');
+    const [payload,options]=chat.mock.calls[0];
+    expect(payload).toMatchObject({modelId:'gemini',expectedPoints:4});
+    expect(payload.attachments).toBeUndefined();
+    expect(options.attachments).toEqual([file]);
+    expect(screen.queryByLabelText('移除附件「private-clip.wav」')).toBeNull();
+    const saved=JSON.stringify(sessionStorage);
+    expect(saved).toContain('第一轮完成');
+    expect(saved).not.toMatch(/private-(audio-fixture|clip)/);
+    fireEvent.change(screen.getByRole('textbox',{name:'给练声助手发消息'}), {target:{value:'再聊一句'}});
+    fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
+    await waitFor(()=>expect(chat).toHaveBeenCalledTimes(2));
+    expect(chat.mock.calls[1][1].attachments).toBeUndefined();
+    expect(JSON.stringify(chat.mock.calls[1][0])).not.toMatch(/private-(audio-fixture|clip)/);
+  });
+
+  it('keeps the selected file for a failed turn, reuses its billing ID on retry, and clears it when switching threads', async () => {
+    const attachmentCatalog = { attachmentEndpoint: 'https://example.ab1.lambda-web.us-east-1.on.aws/attachments',
+      defaultModelId:'test', models:[{id:'test',label:'开发模型',multiplier:1,available:true,attachmentTypes:['document']}] };
+    const {chat}=setup({attachmentCatalog});
+    const file=new File(['memo'], 'note.txt', {type:'text/plain'});
+    const pick=await screen.findByLabelText('选择聊天附件');
+    fireEvent.change(pick,{target:{files:[file]}});
+    chat.mockRejectedValueOnce(new Error('网络中断'));
+    fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
+    await screen.findByText('网络中断');
+    expect(screen.getByRole('button',{name:'移除附件「note.txt」'})).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'发送',exact:true}));
+    await screen.findByText('请核对医院检查日期。');
+    expect(chat.mock.calls[0][0].requestId).toBe(chat.mock.calls[1][0].requestId);
+    fireEvent.change(pick,{target:{files:[file]}});
+    fireEvent.click(screen.getByRole('button',{name:'新对话',exact:true}));
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'移除附件「note.txt」'})).toBeNull());
+    expect(chat).toHaveBeenCalledTimes(2);
+  });
+
   it('matches an enabled model, renders real citations and records only after reviewing a proposal',async()=>{
     const {request,chat}=setup();
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));

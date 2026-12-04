@@ -1,3 +1,5 @@
+import { attachmentTypesForModel } from './assistantAttachmentPolicy.mjs';
+
 /**
  * Direct-provider catalog checked 2026-12-01. The integer multipliers are trial
  * product points per request, independent of usage-based provider billing.
@@ -22,7 +24,7 @@ const catalog = [
   ['gpt-6.2-sol', 'GPT-6.2 Sol', 'openai', 'gpt-6.2-sol', 4], // $2/$10
   ['gemini-4-neon', 'Gemini 4 Neon', 'gemini', 'gemini-4-neon', 6], // $3/$15
   ['claude-opus', 'Claude Opus 5.5', 'anthropic', 'claude-opus-5-5', 8], // $4/$20
-].map(([id, label, provider, modelId, multiplier]) => Object.freeze({ id, label, provider, modelId, multiplier }));
+].map(([id, label, provider, modelId, multiplier]) => Object.freeze({ id, label, provider, modelId, multiplier, attachmentTypes: attachmentTypesForModel(modelId) }));
 
 const byId = new Map(catalog.map(model => [model.id, model]));
 

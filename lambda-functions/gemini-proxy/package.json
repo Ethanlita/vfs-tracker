@@ -9,6 +9,8 @@
     "@aws-sdk/client-ssm": "^3.0.0",
     "@aws-sdk/s3-request-presigner": "^3.0.0",
     "@aws-sdk/util-dynamodb": "^3.0.0",
-    "@google/generative-ai": "^0.24.1"
+    "@google/generative-ai": "^0.24.1",
+    "busboy": "1.6.0",
+    "jose": "6.2.12"
   }
 }

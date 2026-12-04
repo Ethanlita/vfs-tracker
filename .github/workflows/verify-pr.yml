@@ -147,6 +147,11 @@ jobs:
           tests/unit/storage-cleanup-infra.test.js
           tests/integration/api
 
+      - name: Test the authenticated attachment HTTP server
+        run: |
+          npm ci --prefix lambda-functions/gemini-proxy --ignore-scripts --no-fund --no-audit
+          node --test scripts/test-attachment-relay.mjs
+
       - name: Check the versioned public knowledge snapshot
         run: node scripts/index-assistant-knowledge.mjs --check
 
@@ -160,11 +165,16 @@ jobs:
 
       - name: Validate production SAM template
         working-directory: ./infra
-        run: sam validate --template template-production.yaml
+        run: python3 ../scripts/validate-production-template.py
 
       - name: Build production SAM application
         working-directory: ./infra
         run: sam build --template template-production.yaml
+
+      - name: Start and probe the packaged attachment Web Function on loopback
+        env:
+          ATTACHMENT_BUILT_ENTRY: infra/.aws-sam/build/AssistantAttachmentRelay/attachmentServer.mjs
+        run: node --test --test-name-pattern='packaged Web Function' scripts/test-attachment-relay.mjs
 
       - name: Verify packaged SES v2 mail without sending or using AWS credentials
         run: node scripts/verify-practice-reminder-ses.mjs

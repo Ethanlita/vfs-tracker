@@ -101,6 +101,11 @@ jobs:
           tests/unit/storage-cleanup-infra.test.js
           tests/integration/api
 
+      - name: Test the authenticated attachment HTTP server
+        run: |
+          npm ci --prefix lambda-functions/gemini-proxy --ignore-scripts --no-fund --no-audit
+          node --test scripts/test-attachment-relay.mjs
+
   # 构建 Python Lambda 镜像（仅在代码变化时）
   build-python-image:
     needs: [check-image-changes, verify]
@@ -160,11 +165,16 @@ jobs:
 
       - name: Validate SAM template
         working-directory: ./infra
-        run: sam validate --template template-production.yaml
+        run: python3 ../scripts/validate-production-template.py
 
       - name: Build SAM application
         working-directory: ./infra
         run: sam build --template template-production.yaml
+
+      - name: Start and probe the packaged attachment Web Function on loopback
+        env:
+          ATTACHMENT_BUILT_ENTRY: infra/.aws-sam/build/AssistantAttachmentRelay/attachmentServer.mjs
+        run: node --test --test-name-pattern='packaged Web Function' scripts/test-attachment-relay.mjs
 
       - name: Verify configured SES reminder sender without sending mail
         env:
@@ -220,24 +230,39 @@ jobs:
         env:
           KNOWLEDGE_STORE_ID: ${{ steps.knowledge.outputs.store }}
           GEMINI_VERSION: ${{ steps.provider_credentials.outputs.gemini_version }}
+          COGNITO_WEB_CLIENT_ID: ${{ secrets.COGNITO_USER_POOL_WEB_CLIENT_ID }}
           REMINDER_FROM: ${{ vars.PRACTICE_REMINDERS_FROM }}
           REMINDER_IDENTITY: ${{ vars.PRACTICE_REMINDERS_SES_IDENTITY }}
         working-directory: ./infra
         run: |
           test -n "$KNOWLEDGE_STORE_ID"
           test -n "$GEMINI_VERSION"
+          test -n "$COGNITO_WEB_CLIENT_ID"
           reminder_parameters=(PracticeReminderDelivery=off)
           if [[ -n "$REMINDER_FROM" && -n "$REMINDER_IDENTITY" ]]; then
             reminder_parameters=(PracticeReminderDelivery=on "PracticeReminderFrom=$REMINDER_FROM" "PracticeReminderIdentity=$REMINDER_IDENTITY")
           fi
           sam deploy \
             --stack-name ${{ secrets.STACK_NAME }} \
-            --parameter-overrides Environment=dev "AssistantVectorStoreId=$KNOWLEDGE_STORE_ID" "GeminiProviderVersionId=$GEMINI_VERSION" "${reminder_parameters[@]}" \
+            --parameter-overrides Environment=dev "CognitoWebClientId=$COGNITO_WEB_CLIENT_ID" "AssistantVectorStoreId=$KNOWLEDGE_STORE_ID" "GeminiProviderVersionId=$GEMINI_VERSION" "${reminder_parameters[@]}" \
             --no-confirm-changeset \
             --no-fail-on-empty-changeset \
             --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND \
             --resolve-s3 \
             --region ${{ secrets.AWS_REGION }}
+
+      - name: Check attachment endpoint rejects unsigned uploads
+        env:
+          STACK_NAME: ${{ secrets.STACK_NAME }}
+        run: |
+          set -euo pipefail
+          endpoint=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --output text \
+            --query "Stacks[0].Outputs[?OutputKey=='AssistantAttachmentEndpoint'].OutputValue | [0]")
+          [[ "$endpoint" == https://*.on.aws/attachments ]]
+          http=$(curl --silent --show-error --max-time 25 --output "$RUNNER_TEMP/relay-probe.json" \
+            --write-out '%{http_code}' --request POST "$endpoint")
+          test "$http" = 401
+          jq -e '.error == "authentication_required"' "$RUNNER_TEMP/relay-probe.json" >/dev/null
 
       - name: Verify the deployed assistant can read its three provider credentials
         shell: bash

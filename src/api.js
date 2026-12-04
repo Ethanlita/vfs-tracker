@@ -97,16 +97,8 @@ async function authenticatedGet(path, { signal, returnEnvelope = false } = {}) {
   }
 }
 
-/**
- * [CN] 发送一个经过身份验证的 POST 请求 (带超时控制)。
- * @param {string} path - 请求的 API 路径。
- * @param {object} bodyData - 要在请求正文中发送的数据。
- * @param {string} [expectedUserId] - 若指定，发送前核对凭证所属账号。
- * @returns {Promise<any>} 一个解析为 API 响应 JSON 的 Promise。
- * @throws {AuthenticationError} 如果用户未通过身份验证。
- * @throws {ApiError} 如果请求失败或超时。
- */
-export async function authenticatedPost(path, bodyData, expectedUserId) {
+/** 取得本次 POST 使用的身份凭证，同时核对发起请求的账号。 */
+export async function getPostIdToken(path, expectedUserId) {
 
   const session = await fetchAuthSession();
   const idTokenRaw = session.tokens?.idToken;
@@ -135,6 +127,20 @@ export async function authenticatedPost(path, bodyData, expectedUserId) {
       });
     }
   }
+  return idToken;
+}
+
+/**
+ * [CN] 发送一个经过身份验证的 POST 请求 (带超时控制)。
+ * @param {string} path - 请求的 API 路径。
+ * @param {object} bodyData - 要在请求正文中发送的数据。
+ * @param {string} [expectedUserId] - 若指定，发送前核对凭证所属账号。
+ * @returns {Promise<any>} 一个解析为 API 响应 JSON 的 Promise。
+ * @throws {AuthenticationError} 如果用户未通过身份验证。
+ * @throws {ApiError} 如果请求失败或超时。
+ */
+export async function authenticatedPost(path, bodyData, expectedUserId) {
+  const idToken = await getPostIdToken(path, expectedUserId);
   try {
     const op = post({
       apiName: 'api',

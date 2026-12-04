@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lastVoiceTurn, restoreVoiceTurn } from '../utils/voiceThreadRollback.js';
+import { appendChatFiles, attachmentModelIssue, trustedAttachmentEndpoint } from '../utils/voiceChatAttachments.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { useDocumentMeta } from '../hooks/useDocumentMeta.js';
 import { assistantChat, assistantRequest } from '../utils/voiceAssistantClient.js';
@@ -20,7 +21,18 @@ const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
 const allowedWrites = ['events.record','plan.create','plan.update','plan.delete'];
 const uid = () => crypto.randomUUID();
 const dayFormatter = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-const getCatalog = async owner => practiceCoachCatalog(await requestPracticeCoach({mode:'practice_coach_catalog'},owner));
+async function getCatalog(owner) {
+  const raw = await requestPracticeCoach({mode:'practice_coach_catalog'}, owner);
+  const catalog = practiceCoachCatalog(raw);
+  if (!catalog) return null;
+  // 只给登录态聊天界面开放附件通道，嵌入的练习卡沿用其既有数据协议。
+  const endpoint = trustedAttachmentEndpoint(raw.attachmentEndpoint);
+  if (!endpoint) return catalog;
+  return {...catalog, attachmentEndpoint: endpoint, models: catalog.models.map(m => {
+    const types = raw.models.find(row => row?.id === m.id)?.attachmentTypes;
+    return {...m, attachmentTypes: Array.isArray(types) ? types.filter(t => ['audio','image','document'].includes(t)) : []};
+  })};
+}
 const diagnostic = error => error?.message || '请求失败，请再试一次。';
 const recommendationIntent = 'exercise_recommendation';
 const menuRecommendation = '用户选择了「推荐练习卡」。请结合本次可用测量和近期记录，推荐一项练习，并说明依据与下一遍怎样验证。';
@@ -129,6 +141,9 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   const [conversation,setConversation]=useState(tab.conversation || []);
   const [history,setHistory]=useState(tab.history || []);
   const [draft,setDraft]=useState(tab.draft || '');
+  const [files,setFiles]=useState([]);
+  const [fileProblem,setFileProblem]=useState('');
+  const fileRequest=useRef(null);
   const [pending,setPending]=useState('');
   const [compacting,setCompacting]=useState(false);
   const [progress,setProgress]=useState([]);
@@ -191,7 +206,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     }
     void open(); const tick=()=>setDay(localDay());const timer=setInterval(tick,60000);
     document.addEventListener('visibilitychange',tick);
-    return ()=>{current=false;alive.current=false;clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
+    return ()=>{current=false;alive.current=false;fileRequest.current?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
   },[ownerId,request,loadCatalog,tab]);
   function note(content) {setConversation(v=>[...v,{id:uid(),role:'notice',content}]);}
   function log(name,data) {audit.current.push({at:new Date().toISOString(),name,data});}
@@ -270,15 +285,30 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     if(previousDay.current!==day){previousDay.current=day;setTodayOpen(false);}
   },[day]);
 
-  async function send(message,observations,recommendation) {
-    const content=message.trim();
+  function addFiles(input) {
+    if(allBusy || lock.current)return;
+    try {setFiles(appendChatFiles(files,input));setFileProblem('');}
+    catch(e){setFileProblem(diagnostic(e));}
+  }
+  function removeFile(id) {
+    setFiles(queue=>queue.filter(entry=>entry.id!==id));
+    setFileProblem('');
+  }
+
+  async function send(message,observations,recommendation,chosenFiles=[]) {
+    const attached=chosenFiles.length>0;
+    const content=message.trim() || (attached?'请分析本轮附件。':'');
     if(!content || lock.current) return;
     if(recommendation && ['high','pain'].includes(flow?.effort)) {
       setRecommendationRetry(null);setError('你刚标记了很费力或疼痛。先结束这轮并休息。');return;
     }
     if(!selected){setError('请先选择已启用的教练模型。');return;}
     if(!recommendation && catalog?.quota && catalog.quota.remaining < selected.multiplier){setError('当前额度不足。可更换模型，或点开额度圆环查看恢复时间。');return;}
-    const key=JSON.stringify([model,selected.multiplier,content,observations,history.length,recommendation?.itemId]);
+    if(attached) {
+      const problem=attachmentModelIssue(selected,chosenFiles);
+      if(problem || !trustedAttachmentEndpoint(catalog?.attachmentEndpoint)){setFileProblem(problem || '附件发送通道不可用。');return;}
+    }
+    const key=JSON.stringify([model,selected.multiplier,content,observations,history.length,recommendation?.itemId,...chosenFiles.map(f=>f.id)]);
     let requestId;
     if(recommendation) {
       requestId=recommendationRetry?.key===key ? recommendationRetry.requestId : uid();
@@ -295,9 +325,13 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     try {
       const payload={message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,localDate:localDay(),
         ...(recommendation?{intent:recommendationIntent}:{}),requestId,history:history.slice(checkpoint?.coveredMessages || 0),...(checkpoint?{checkpoint}:{}),...(observations?{observations}: {})};
-      const {history:sentHistory,...meta}=payload;
-      log('assistant.chat.request',{...meta,checkpoint:undefined,historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length});
-      const response=await chat(payload,{onProgress:steps=>{
+      const sentHistory=payload.history;
+      log('assistant.chat.request',{message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,
+        localDate:payload.localDate,requestId,...(recommendation?{intent:recommendationIntent}:{}),...(observations?{observations}:{}),
+        historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length});
+      if(attached)fileRequest.current=new AbortController();
+      const response=await chat(payload,{...(attached?{attachments:chosenFiles.map(f=>f.file),
+        attachmentEndpoint:catalog.attachmentEndpoint,signal:fileRequest.current.signal}:{}),onProgress:steps=>{
         if(alive.current && progressRequest.current===progressToken)setProgress(steps);
       },onCheckpoint:next=>{
         if(alive.current && usableCheckpoint(next,history.length)){
@@ -311,7 +345,8 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
         model:response.model || model,rollback,actions:Array.isArray(response.actions)?response.actions.filter(Boolean):[],citations:response.citations || [],toolActivity:response.toolActivity || []};
       const trace=response.trace?{...response.trace,context:{...response.trace.context,history:undefined,
         historyFrom:checkpoint?.coveredMessages || 0,historyLength:sentHistory.length}}:undefined;
-      log('assistant.chat.result',{requestId,result:{...response,trace}});
+      // 附件轮次只审计状态和模型名称；原件及供应商输入不进入反馈和恢复快照。
+      log('assistant.chat.result',{requestId,result:attached?{success:true,model:answer.model}:{...response,trace}});
       // 仅处理刚收到的动作。保留正在采集的录音或计划编辑器，刷新历史不会重启动作。
       const suggested=answer.actions.find(action=>action.type==='skill' && SKILLS.some(row=>row.id===action.skill));
       if(recommendation && suggested && !(suggested.skill==='interactive_practice' && EXERCISES.some(card=>card.id===suggested.cardId)) &&
@@ -326,15 +361,16 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       answer.boundary=boundary(response.model || model,replyFlow);
       if(usableCheckpoint(response.checkpoint,history.length))setCheckpoint(response.checkpoint);
       answer.contextUsage=response.contextUsage;
-      const evidence=turnEvidence(response,observations);
-      const turns=recommendation ? [answer] : [{id:uid(),role:'user',content},answer];
+      const evidence=turnEvidence(attached?{citations:response.citations}:response,observations);
+      const turns=recommendation ? [answer] : [{id:uid(),role:'user',content,...(attached?{attachmentCount:chosenFiles.length}:{})},answer];
       setConversation(v=>[...v,...turns]);
       setHistory(v=>[...v,{role:'user',content},{role:'assistant',content:response.reply,...(evidence?{evidence}:{})}]);
       if(response.quota)setCatalog(c=>({...c,quota:response.quota}));
       if(!recommendation)setDraft('');
+      if(attached){setFiles([]);setFileProblem('');}
       setRecommendationRetry(null);retryTurn.current=null;
     }catch(e){if(alive.current && usableCheckpoint(e.checkpoint,history.length))setCheckpoint(e.checkpoint);log('assistant.chat.error',{requestId,error:diagnostic(e)});if(alive.current)setError(diagnostic(e));}
-    finally{progressRequest.current=null;lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);setProgress([]);setChatPending(false);}}
+    finally{fileRequest.current=null;progressRequest.current=null;lock.current=false;if(alive.current){setBusy(false);setPending('');setCompacting(false);setProgress([]);setChatPending(false);}}
   }
   const latestTurn=lastVoiceTurn(conversation,history,checkpoint,audit.current);
   function rollbackTurn(id) {
@@ -344,6 +380,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     audit.current=before.audit;eventDrafts.current=before.drafts;attemptsRef.current=before.attempts;
     setConversation(before.conversation);setHistory(before.history);setAttempts(before.attempts);setDraft(before.draft);
     setFlow(before.flow);setView(before.view);setSkillAfterId(before.skillAfterId);setPanelVersion(v=>v+1);
+    setFiles([]);setFileProblem('');
     setFeedback(null);setTodayOpen(false);setRecommendationRetry(null);retryTurn.current=null;setError('');
   }
   function deleteThread(id) {
@@ -480,7 +517,8 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     onDeleteThread={deleteThread} onRollback={rollbackTurn} latestModelReplyId={latestTurn?.id}
     rollbackId={latestTurn?.marker?latestTurn.id:undefined} rollbackReason={latestTurn?.reason}
     progress={progress} chatPending={chatPending}
-    conversation={conversation} draft={draft} onDraft={setDraft} onSend={()=>send(draft)} model={model} onModel={setModel}
+    conversation={conversation} draft={draft} onDraft={setDraft} onSend={()=>send(draft,undefined,undefined,files)}
+    files={files} fileProblem={fileProblem} onAddFiles={addFiles} onRemoveFile={removeFile} model={model} onModel={setModel}
     catalog={catalog} disabled={allBusy} busy={busy} canSend={Boolean(selected)}
     error={error || (recommendationRetry && !busy && !opening?'上次推荐尚未完成，可以继续。':'')}
     onRetry={retryLoad?loadWorkspace:recommendationRetry?retryRecommendation:undefined} retryLabel={retryLoad?undefined:'重试推荐'}
