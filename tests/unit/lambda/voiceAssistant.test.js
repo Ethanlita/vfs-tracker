@@ -145,7 +145,7 @@ describe('saving a completed live practice card', () => {
 
   it('rejects incomplete practice material and mixed cards before reserving points', async () => {
     const asPractice = (exerciseId, materialId, rounds, steps) => ({skill:'interactive_practice',
-      input:{...input,type:'self_practice',details:{...input.details,exerciseId,materialId,rounds}},...(steps?{steps}:{})});
+      input:{...input,type:'self_practice',details:{...input.details,practiceContent:'轻松起音',exerciseId,materialId,rounds}},...(steps?{steps}:{})});
     const onset = {...row,materialId:'a'};
     const other = {...onset,id:'take-2'};
     const steps = [{id:onset.id,step:0},{id:other.id,step:1}];
@@ -166,6 +166,7 @@ describe('saving a completed live practice card', () => {
     const d = services([batch(call('complete_current_practice')),done]);
     d.store.mockResolvedValue({eventId:'complete-onset'});
     const result = await dispatchVoiceAssistant({...request,practiceRecord:asPractice('closure','a',[onset,other],steps)},'ownerA',null,d);
+    expect(result.status).toBe(200);
     expect(result.body.practiceRecord?.eventId).toBe('complete-onset');
   });
 });
