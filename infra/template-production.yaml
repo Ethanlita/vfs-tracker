@@ -52,6 +52,13 @@ Parameters:
     Default: us-east-1_Bz6JC9ko9
     Description: Cognito User Pool ID for authentication
 
+  CognitoWebClientId:
+    Type: String
+    # 与已导入的用户池和现有契约测试中的公开 Web 客户端一致。
+    Default: 1nkup2vppbuk3n2d4575vbcoa0
+    AllowedPattern: '^[A-Za-z0-9]{1,128}$'
+    Description: Existing Cognito app client ID used by the web frontend
+
   CognitoUserPoolArn:
     Type: String
     Default: arn:aws:cognito-idp:us-east-1:296821242554:userpool/us-east-1_Bz6JC9ko9
@@ -96,6 +103,7 @@ Globals:
 # 资源定义
 # ============================================
 Conditions:
+  HasAssistantVectorStore: !Not [!Equals [!Ref AssistantVectorStoreId, '']]
   PinGeminiProviderVersion: !Not [!Equals [!Ref GeminiProviderVersionId, '']]
   PracticeRemindersConfigured: !And
     - !Equals [!Ref PracticeReminderDelivery, 'on']
@@ -876,6 +884,33 @@ Resources:
                 Action: ssm:GetParameters
                 Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/vfs-tracker/rate-limit/*'
 
+  # 独立的 HTTP Web Function 接收大于普通同步 Lambda 上限的附件，复用同一练声调度器。
+  AssistantAttachmentRelay:
+    Type: AWS::Serverless::WebFunction
+    Metadata:
+      BuildProperties:
+        UseNpmCi: true
+    Properties:
+      Runtime: nodejs24.x
+      CodeUri: ../lambda-functions/gemini-proxy/ # attachment Web Function archive
+      EntryPoint: attachmentServer.mjs
+      AuthType: ApplicationManaged
+      EndpointType: HomeRegion
+      AutoDeploymentMode: LatestRevision
+      Timeout: 130
+      MaxConcurrencyPerEnvironment: 4
+      ExecutionRoleArn: !GetAtt AssistantRuntimeRole.Arn
+      EnvironmentVariables:
+        COGNITO_POOL_ID: !Ref CognitoUserPoolId
+        COGNITO_WEB_CLIENT_ID: !Ref CognitoWebClientId
+        ATTACHMENT_ALLOWED_ORIGINS: 'https://vfs-tracker.app,https://vfs-tracker.cn'
+        ANTHROPIC_API_KEY_SECRET_ID: /vfs-tracker/live/providers/anthropic
+        GEMINI_API_KEY_SECRET_ID: /vfs-tracker/live/providers/gemini
+        OPENAI_API_KEY_SECRET_ID: /vfs-tracker/live/providers/openai
+        USERS_TABLE: !Ref VoiceFemUsersTable
+        EVENTS_TABLE: !Ref VoiceFemEventsTable
+        VOICE_ASSISTANT_VECTOR_STORE_ID: !If [HasAssistantVectorStore, !Ref AssistantVectorStoreId, !Ref 'AWS::NoValue']
+
   GeminiProxyFunction:
     Type: AWS::Serverless::Function
     DependsOn: [GetAllPublicEventsFunction, AutoApproveEventFunction, GetUserProfileFunction]
@@ -901,6 +936,7 @@ Resources:
           USERS_TABLE: !Ref VoiceFemUsersTable
           EVENTS_TABLE: !Ref VoiceFemEventsTable
           ASSISTANT_FEEDBACK_BUCKET: !Ref AssistantFeedbackBucket
+          ASSISTANT_ATTACHMENT_ENDPOINT: !Sub 'https://${AssistantAttachmentRelayEndpoint.DomainName}/attachments'
           VOICE_ASSISTANT_VECTOR_STORE_ID: !Ref AssistantVectorStoreId
       Events:
         ApiEvent:
@@ -1043,6 +1079,9 @@ Resources:
 # 输出
 # ============================================
 Outputs:
+  AssistantAttachmentEndpoint:
+    Description: Authenticated in-memory multipart endpoint for this deployment
+    Value: !Sub 'https://${AssistantAttachmentRelayEndpoint.DomainName}/attachments'
   ApiEndpoint:
     Description: API Gateway endpoint URL (新创建的 SAM 管理 API)
     Value: !Sub https://${VoiceFemApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/

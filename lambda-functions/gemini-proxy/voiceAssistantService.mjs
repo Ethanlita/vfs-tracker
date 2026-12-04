@@ -6,6 +6,7 @@ import { readPracticeCoachSettings } from './practiceCoachSettings.mjs';
 import { reservePracticeCoachPoints, commitPracticeCoachPoints, releasePracticeCoachPoints } from './practiceCoachQuota.mjs';
 import { prepareRecommendation, guidanceFor } from './assistantRecommendation.mjs';
 import { validateTurn, runVoiceTurn } from './voiceAssistant.mjs';
+import { validateAssistantAttachments } from './assistantAttachments.mjs';
 import { createModelConversation } from './voiceAssistantModels.mjs';
 import { searchKnowledge } from './voiceAssistantKnowledge.mjs';
 import { runAssistantStore } from './assistantStore.mjs';
@@ -18,7 +19,22 @@ const fail=(status,error)=>({status,body:{success:false,error}});
 const defaults={settings:readPracticeCoachSettings,config:providerConfig,makeId:randomUUID,model:createModelConversation,
   progress:assistantProgress,store:runAssistantStore,vault:runAssistantFeedback,search:searchKnowledge,reserve:reservePracticeCoachPoints,
   commit:commitPracticeCoachPoints,release:releasePracticeCoachPoints};
-export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
+export function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
+  return dispatch(body,owner,logger,deps,null);
+}
+
+/**
+ * 专用 HTTP 入口在校验 Cognito 身份、解析 multipart 后调用；附件始终留在请求内存中。
+ * 文件与可序列化的聊天正文分开传递，普通 API 和反馈/账户操作无法携带附件。
+ */
+export async function dispatchVoiceAssistantAttachments(body,owner,logger,files,deps=defaults) {
+  if (!owner || typeof owner !== 'string') return fail(401,'authentication_required');
+  if (body?.mode !== 'voice_assistant' || body.intent !== undefined || !Array.isArray(files) || !files.length)
+    return fail(400,'invalid_assistant_request');
+  return dispatch(body,owner,logger,deps,files);
+}
+
+async function dispatch(body,owner,logger,deps,files) {
   if(!owner || typeof owner!=='string')return fail(401,'authentication_required');
   let hold,options,newCheckpoint,progress;
   const receipt=()=>({userId:owner,requestId:body.requestId,reservationToken:hold.reservationToken});
@@ -36,7 +52,7 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
       return {status:200,body:{...data,success:true}};
     }
     if(body?.mode!=='voice_assistant')return fail(400,'invalid_assistant_request');
-    const turn=validateTurn(body);
+    const turn=validateTurn(body,{ allowAttachmentOnly: files !== null });
     const read=(op,input)=>deps.store(owner,op,input);
     if(body.progressId && deps.progress) {
       try {progress=await deps.progress.open(owner,body.requestId,body.progressId);} catch { /* 遥测不可用时照常回答。 */ }
@@ -51,16 +67,22 @@ export async function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
     const selected=resolvePracticeModel(body.modelId,settings.modelMultipliers);
     if(!selected || settings.disabledModels.includes(selected.id))return fail(409,'model_disabled');
     if(body.expectedPoints!==selected.multiplier)return fail(409,'coach_price_changed');
+    // 文件格式、原始字节和模型能力必须在占用点数或请求模型之前核验。
+    const attachments=files ? validateAssistantAttachments(files,selected) : null;
     options={limit:settings.dailyPoints};
     const config=await deps.config(selected);
     hold=await deps.reserve({userId:owner,requestId:body.requestId,modelId:selected.id,cost:selected.multiplier},options);
     if(!hold.ok)return fail(hold.status,hold.reason||hold.error||'coach_quota_unavailable');
-    const signal=AbortSignal.timeout(23500);
+    // 原聊天走 29 秒的 API Gateway；附件走独立 HTTP 入口，预留原生计数和生成时间。
+    const signal=AbortSignal.timeout(attachments ? 60000 : 23500);
     const result=await runVoiceTurn(turn,{
       makeId:deps.makeId, onProgress:progress?.record, onCheckpoint:value=>{newCheckpoint=value;},
-      createConversation:args=>deps.model({...config,provider:selected.provider,signal,...args}),
+      createConversation:args=>deps.model({...config,provider:selected.provider,signal,...args,
+        ...(attachments && !args.compaction ? { attachments } : {})}),
+      hasAttachments:Boolean(attachments), hasAudio:attachments?.some(file=>file.mimeType.startsWith('audio/')) ?? false,
       read,recommendation,
-      search:q=>deps.search(q,{vectorId:process.env.VOICE_ASSISTANT_VECTOR_STORE_ID,
+      // 附件派生的查询也不发送给其他供应商；检索站内随版本打包的公开语料。
+      search:q=>deps.search(q,attachments ? {} : {vectorId:process.env.VOICE_ASSISTANT_VECTOR_STORE_ID,
         getKey:async()=>selected.provider==='openai'?config.apiKey:(await deps.config(resolvePracticeModel('gpt-6-luna'))).apiKey,signal}),
     });
     const charged=await deps.commit(receipt(),options);

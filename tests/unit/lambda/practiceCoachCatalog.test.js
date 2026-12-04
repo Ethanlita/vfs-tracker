@@ -15,6 +15,15 @@ function mocks() {
 }
 
 describe('authenticated practice model menu', () => {
+    it('publishes the configured attachment endpoint in the signed-in catalog', async () => {
+        vi.stubEnv('ASSISTANT_ATTACHMENT_ENDPOINT', 'https://uploads.example.net/attachments');
+        try {
+            const { body } = await practiceCoachCatalogResponse(menu, 'test-user', null, mocks());
+            expect(body.attachmentEndpoint).toBe('https://uploads.example.net/attachments');
+            const guest = await practiceCoachCatalogResponse(menu, null, null, mocks());
+            expect(guest.body).not.toHaveProperty('attachmentEndpoint');
+        } finally { vi.unstubAllEnvs(); }
+    });
     it('uses admin prices, disables specific models and respects personal quota', async () => {
         const svc = mocks();
         const { status, body } = await practiceCoachCatalogResponse(menu, 'test-user', null, svc);

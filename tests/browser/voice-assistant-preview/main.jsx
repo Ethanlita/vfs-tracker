@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { withAssistantProgress } from '../../../src/utils/voiceAssistantClient.js';
+import { makeAttachmentForm } from '../../../src/utils/voiceChatAttachments.js';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 import { ProfilePracticeWorkspace } from '../../../src/components/ProfilePracticeSettings.jsx';
 import '../../../src/index.css';
@@ -40,9 +41,17 @@ export function Preview({ fixtureId, sampleMail }) {
       if (path !== '/practice-reminders' || expectedOwner !== owner) throw new Error('示例账户或提醒路径不匹配。');
       return request('reminder.preferences', body);
     };
-    function chat(input, { onProgress } = {}) {
-      return withAssistantProgress({ ...input, mode:'voice_assistant' }, owner, onProgress, body =>
-        body.mode === 'assistant_action' ? request(body.op, body.input) : request('chat', body));
+    function chat(input, { onProgress, attachments, attachmentEndpoint } = {}) {
+      return withAssistantProgress({ ...input, mode:'voice_assistant' }, owner, onProgress, async body => {
+        if (body.mode === 'assistant_action') return request(body.op, body.input);
+        if (!attachments?.length) return request('chat', body);
+        // 合成附件只能发给本机测试路由；沿用线上表单编码，不访问生产账号或模型。
+        const url = new URL(attachmentEndpoint);
+        if (url.origin !== window.location.origin || url.pathname !== '/attachments') throw new Error('本机附件地址无效。');
+        const response = await fetch(url, { method: 'POST', body: makeAttachmentForm(body, attachments) });
+        if (!response.ok) throw new Error('本机附件请求失败。');
+        return response.json();
+      });
     }
     return { request, reminderRequest, chat, loadCatalog: () => request('catalog', {}) };
   }, [profile, fixtureId]);

@@ -20,6 +20,7 @@ export async function practiceCoachCatalogResponse(body, userId, logger, service
         const { limit, used, remaining, nextResetAt } = account;
         return { status: 200, body: {
             success: true, ...catalog, models,
+            ...(process.env.ASSISTANT_ATTACHMENT_ENDPOINT ? { attachmentEndpoint: process.env.ASSISTANT_ATTACHMENT_ENDPOINT } : {}),
             defaultModelId: models.find(model => model.available)?.id ?? catalog.defaultModelId,
             quota: { limit, used, remaining, nextResetAt },
         } };

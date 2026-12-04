@@ -332,3 +332,10 @@ infra/
 
 更新资料使用显式profilePatch请求及DynamoDB嵌套字段更新。先部署updateUserProfile后端，再发布前端；新前端请求旧后端会被拒绝，避免部分资料被整体替换。详情见[资料字段更新](../docs/profile-field-updates.md)。
 
+### 练声助手的临时附件接口
+
+`AssistantAttachmentRelay` 使用 Lambda Web Function 接收已登录用户的 multipart 请求。两个正式域名都从已认证的模型目录取得 `attachmentEndpoint`。服务端验证 Cognito ID token 的签名、签发者、受众和有效期，并仅在内存中读取这一轮的原文件。`CognitoWebClientId` 使用前端现有的 `COGNITO_USER_POOL_WEB_CLIENT_ID` GitHub secret。手动部署沿用仓库内现有正式用户池的公开客户端 ID；其他用户池部署需同时指定自己的 Cognito 参数。
+
+部署使用 `sam deploy --resolve-s3`。SAM 为 Web Function 的程序包管理单独的版本化代码桶。部署角色需要能创建辅助 CloudFormation 栈和代码桶/桶策略、上传程序包，管理该 Web Function 及其 revision/endpoint 并传递已有 `AssistantRuntimeRole`。运行时处理聊天附件无需为文件创建存储桶。发布最后向新端点发送空的未签名请求并验证 401。
+
+参见 [AWS SAM Web Function 部署说明](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-deploy.html) 和 [SAM Web Function 资源属性](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-webfunction.html)。

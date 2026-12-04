@@ -1,8 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp, AudioLines, BookOpen, CalendarDays, ChevronDown, CirclePlay, History,
-  Layers, ListChecks, MessageCircle, MessageSquare, Mic, Plus, SlidersHorizontal, Trash2
+  Layers, ListChecks, MessageCircle, MessageSquare, Mic, Paperclip, Plus, SlidersHorizontal, Trash2
 } from 'lucide-react';
+import Recorder from './Recorder.jsx';
+import VoiceChatAttachments from './VoiceChatAttachments.jsx';
+import { attachmentModelIssue, chatFileAccept } from '../utils/voiceChatAttachments.js';
 import ModalDialog from './ModalDialog.jsx';
 import { VoiceReplyActions, VoiceReplyContent } from './VoiceReplyContent.jsx';
 import { assistantProgressLabels } from '../utils/voiceAssistantClient.js';
@@ -93,6 +96,9 @@ function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, roll
       </div>
       {fromUser ? <div className="vc-message">{message.content}</div> :
         <VoiceReplyContent content={message.content} />}
+      {fromUser && message.attachmentCount > 0 && <small className="vc-attachment-receipt">
+        <Paperclip size={13} aria-hidden="true" />本轮已发送 {message.attachmentCount} 个附件
+      </small>}
       <Sources citations={message.citations} />
       {renderActions?.(message)}
       {skillPanel}
@@ -110,11 +116,14 @@ function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, roll
 export default function VoiceConversationView({
   threads = [], activeId, onSelect, onNew, onDeleteThread, onRollback, rollbackId, rollbackReason, latestModelReplyId,
   progress = [], chatPending, conversation = [], draft = '', onDraft, onSend,
+  files = [], fileProblem, onAddFiles, onRemoveFile,
   model, onModel, catalog, disabled, busy, compacting, canSend, error, onRetry, retryLabel = '重试加载账户数据', onFeedback,
   onLaunch, renderActions, skillPanel, skillKey, skillAfterId, storageWarning, pendingMessage, children
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const [recordOpen, setRecordOpen] = useState(false);
+  const fileInput = useRef(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const historyId = useId(), toolsId = useId(), inputId = useId();
@@ -173,9 +182,11 @@ export default function VoiceConversationView({
     };
   }, [toolsOpen]);
 
-  const recommendationPoints = catalog?.models?.find(option => option.id === model && option.available)?.multiplier;
+  const selected = catalog?.models?.find(option => option.id === model && option.available);
+  const recommendationPoints = selected?.multiplier;
+  const attachmentEnabled = Boolean(catalog?.attachmentEndpoint && onAddFiles);
   const labels = progress.map(code => assistantProgressLabels[code]).filter(label => typeof label === 'string');
-  const sendable = !disabled && canSend && Boolean(draft.trim());
+  const sendable = !disabled && canSend && Boolean(draft.trim() || files.length) && !attachmentModelIssue(selected, files);
   const submit = event => {
     event.preventDefault();
     if (sendable) {
@@ -259,6 +270,8 @@ export default function VoiceConversationView({
           <button type="button" disabled={disabled} onClick={onRetry}>{retryLabel}</button>}</div>}
         {storageWarning && <p className="vc-warning" role="alert">{storageWarning}</p>}
         <form className="vc-composer" onSubmit={submit}>
+          <VoiceChatAttachments files={files} catalog={catalog} model={model} disabled={disabled} onModel={onModel} onRemove={onRemoveFile} />
+          {fileProblem && <p className="vc-warning" role="alert">{fileProblem}</p>}
           <label className="sr-only" htmlFor={inputId}>给练声助手发消息</label>
           <textarea id={inputId} rows="2" maxLength={2000} value={draft} disabled={disabled} placeholder="给练声助手发消息…"
             onChange={event => onDraft(event.target.value)}
@@ -269,6 +282,18 @@ export default function VoiceConversationView({
               if (sendable) event.currentTarget.form.requestSubmit();
             }} />
           <div className="vc-toolbar">
+            {attachmentEnabled && <>
+              <input ref={fileInput} hidden type="file" multiple accept={chatFileAccept} aria-label="选择聊天附件"
+                disabled={disabled} onChange={event => {
+                  if (event.target.files.length) onAddFiles(event.target.files);
+                  event.target.value = '';
+                }} />
+              <button type="button" className="vc-toolbtn" disabled={disabled} aria-label="添加附件"
+                title="添加附件 · 文档 2 MiB，图片和录音 8 MiB" onClick={() => fileInput.current?.click()}>
+                <Paperclip size={17} aria-hidden="true" /></button>
+              <button type="button" className="vc-toolbtn" disabled={disabled} title="录制聊天语音" aria-label="录制聊天语音"
+                onClick={() => setRecordOpen(true)}><Mic size={17} aria-hidden="true" /></button>
+            </>}
             {hasMessages && <div ref={toolsContainer} className="vc-tools">
               <button type="button" ref={toolTrigger} disabled={disabled} className="vc-toolbtn"
                 aria-label="练习功能" title="练习功能" aria-expanded={toolsOpen} aria-controls={toolsId}
@@ -282,10 +307,24 @@ export default function VoiceConversationView({
           </div>
         </form>
         <details className="vc-privacy"><summary>发送给模型的内容</summary>
-          <p>所选模型会收到你的消息和本对话的历史。较长的对话会使用早期消息摘要。按需查询的个人记录、测量摘要和知识资料也会提供给模型。发送录音时会单独征求你的同意。</p>
+          <p>所选模型会收到你的消息和本对话的历史。较长的对话会使用早期消息摘要。按需查询的个人记录、测量摘要和知识资料也会提供给模型。练习卡的原始录音留在本机。</p>
+          {attachmentEnabled && <p>每轮最多 3 个附件，共 16 MiB。PDF、TXT、MD 每个 2 MiB，PNG、JPEG、WebP、WAV、MP3 每个 8 MiB。
+            附件只在点击发送时交给所选模型。VFS 不保存原文件，模型服务商的数据处理受其政策约束。</p>}
         </details>
       </div>
     </section>
+    {recordOpen && <ModalDialog label="录制聊天语音" onClose={() => setRecordOpen(false)}
+      className="flex items-center justify-center p-4">
+      <section className="w-full max-w-md rounded-2xl bg-white p-5">
+        <h2 className="font-semibold">录制聊天语音</h2>
+        <p className="my-2 text-sm">最多录制 60 秒，完成后可以试听，再随消息发送。</p>
+        <Recorder maxDurationSec={60} onRecordingComplete={blob => {
+          onAddFiles([new File([blob], '聊天录音.wav', { type:'audio/wav' })]);
+          setRecordOpen(false);
+        }} onDiscardRecording={() => setRecordOpen(false)} />
+        <button type="button" data-modal-close className="mt-2 rounded-md border px-3 py-2" onClick={() => setRecordOpen(false)}>关闭录音</button>
+      </section>
+    </ModalDialog>}
     {confirm && <ModalDialog label={confirm.kind === 'delete' ? '删除对话' : '回滚上一轮'} onClose={() => setConfirm(null)}
       className="flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">

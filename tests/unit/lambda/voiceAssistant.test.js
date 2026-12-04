@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { dispatchVoiceAssistant } from '../../../lambda-functions/gemini-proxy/voiceAssistantService.mjs';
+import { dispatchVoiceAssistant, dispatchVoiceAssistantAttachments } from '../../../lambda-functions/gemini-proxy/voiceAssistantService.mjs';
 import { createModelConversation } from '../../../lambda-functions/gemini-proxy/voiceAssistantModels.mjs';
 
 const request = {mode:'voice_assistant',requestId:'unit-a',modelId:'claude-haiku',expectedPoints:1,message:'继续今天的练习',timeZone:'Asia/Tokyo'};
@@ -16,6 +16,90 @@ function services(steps = [{text:'完成练习后请核对草稿。',calls:[],mo
 const call = (name,args={},id=name)=>({id,name,args});
 const batch = (...calls)=>({calls,model:modelName,text:''});
 const done = {calls:[],text:'建议先试一句。',model:modelName};
+const documentFile = () => ({name:'user-selected-note.txt',mimeType:'text/plain',bytes:Buffer.from('private marker 98175')});
+
+describe('single-turn chat attachments',()=>{
+  it('sends the file to the selected provider and keeps it out of audit, quota and external knowledge search',async()=>{
+    const d=services([batch(call('search_knowledge',{query:'private marker 98175'})),done]);
+    const result=await dispatchVoiceAssistantAttachments({...request,message:''},'ownerA',null,[documentFile()],d);
+    expect(result.status).toBe(200);
+    const [provider]=d.model.mock.calls[0];
+    expect(provider.provider).toBe('anthropic');
+    expect(provider.attachments[0].bytes).toEqual(documentFile().bytes);
+    expect(provider.system).toContain('本轮没有收到原始声音');
+    expect(d.search).toHaveBeenCalledWith('private marker 98175',{});
+    expect(d.config).toHaveBeenCalledTimes(1);
+    expect(result.body.trace.calls).toEqual([{name:'search_knowledge'}]);
+    expect(JSON.stringify([result.body,d.reserve.mock.calls,d.commit.mock.calls])).not.toMatch(/private marker|user-selected-note/);
+    expect(d.reserve).toHaveBeenCalledTimes(1);
+    expect(d.commit).toHaveBeenCalledTimes(1);
+    expect(d.release).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges native audio only on an explicitly selected compatible model',async()=>{
+    // 合成的单声道 16 kHz 静音 WAV，未使用用户录音。
+    const bytes=Buffer.from('UklGRkQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==','base64');
+    const files=[{name:'recording.wav',mimeType:'audio/wav',bytes}];
+    const d=services();
+    const rejected=await dispatchVoiceAssistantAttachments(request,'ownerA',null,files,d);
+    expect(rejected.body.error).toBe('assistant_attachment_model');
+    expect(d.config).not.toHaveBeenCalled();
+    expect(d.reserve).not.toHaveBeenCalled();
+    const result=await dispatchVoiceAssistantAttachments({...request,modelId:'gemini-4-hydrogen',expectedPoints:4},'ownerA',null,files,d);
+    expect(result.status).toBe(200);
+    const [input]=d.model.mock.calls[0];
+    expect(input.provider).toBe('gemini');
+    expect(input.system).toContain('本轮含原始录音');
+    expect(input.attachments[0].bytes).toEqual(bytes);
+    expect(d.reserve.mock.calls[0][0].cost).toBe(4);
+    expect(d.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('never includes this turn’s file in historical summaries or a later text-only request',async()=>{
+    const d=services();
+    d.model.mockImplementation(input=>({
+      measure:async()=>({tokens:input.history.length > 9 ? 205000 : 100}),
+      next:async()=>input.compaction ? {calls:[],text:'历史概要',model:modelName} : done,
+    }));
+    const history=Array.from({length:16},(_,i)=>({role:i%2?'assistant':'user',content:'历史消息'+i}));
+    const result=await dispatchVoiceAssistantAttachments({...request,history},'ownerA',null,[documentFile()],d);
+    expect(result.status).toBe(200);
+    expect(result.body.checkpoint.summary).toBe('历史概要');
+    const invocations=d.model.mock.calls.map(([input])=>input);
+    const compactions=invocations.filter(input=>input.compaction);
+    expect(compactions).toHaveLength(1);
+    expect(compactions[0]).not.toHaveProperty('attachments');
+    expect(JSON.stringify(compactions)).not.toMatch(/private marker|user-selected-note/);
+    expect(invocations.filter(input=>!input.compaction).every(input=>input.attachments.length===1)).toBe(true);
+    expect((await dispatchVoiceAssistant(request,'ownerA',null,d)).status).toBe(200);
+    expect(d.model.mock.calls.at(-1)[0]).not.toHaveProperty('attachments');
+  });
+
+  it('rejects route misuse, missing owners and invalid file bytes before reserving points',async()=>{
+    const d=services(), files=[documentFile()];
+    expect((await dispatchVoiceAssistantAttachments(request,null,null,files,d)).status).toBe(401);
+    expect((await dispatchVoiceAssistantAttachments({mode:'assistant_action',op:'state.get',input:{}},'ownerA',null,files,d)).status).toBe(400);
+    expect((await dispatchVoiceAssistantAttachments({...request,intent:'exercise_recommendation'},'ownerA',null,files,d)).status).toBe(400);
+    expect((await dispatchVoiceAssistantAttachments(request,'ownerA',null,[],d)).status).toBe(400);
+    expect((await dispatchVoiceAssistant({...request,attachments:files},'ownerA',null,d)).status).toBe(400);
+    expect((await dispatchVoiceAssistant({...request,message:''},'ownerA',null,d)).status).toBe(400);
+    const wrongType={...files[0],name:'sample.png',mimeType:'image/png'};
+    expect((await dispatchVoiceAssistantAttachments(request,'ownerA',null,[wrongType],d)).status).toBeGreaterThanOrEqual(400);
+    expect(d.reserve).not.toHaveBeenCalled();
+    expect(d.store).not.toHaveBeenCalled();
+    expect(d.model).not.toHaveBeenCalled();
+  });
+
+  it('releases a failed paid turn and keeps logs and errors free of provider input',async()=>{
+    const d=services(), logger={warn:vi.fn()};
+    d.model.mockImplementation(()=>({next:async()=>{throw Error('private marker 98175');}}));
+    const result=await dispatchVoiceAssistantAttachments(request,'ownerA',logger,[documentFile()],d);
+    expect(result.status).toBe(502);
+    expect(JSON.stringify([result.body,logger.warn.mock.calls])).not.toMatch(/private marker|user-selected-note/);
+    expect(d.release).toHaveBeenCalledTimes(1);
+    expect(d.commit).not.toHaveBeenCalled();
+  });
+});
 describe('authenticated assistant',()=>{
   it('forwards only the authorized owner and exposes tool results as reviewable evidence',async()=>{
     const d=services([batch(call('query_events',{limit:5}),call('search_knowledge',{query:'音阶'})),batch(call('open_skill',{skill:'today_practice'})),done]);

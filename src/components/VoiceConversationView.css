@@ -157,6 +157,19 @@
   display: block; width: 100%; max-height: 22dvh; min-height: 2.6rem; padding: .1rem .3rem; outline: none;
   resize: vertical; background: transparent; font: inherit; font-size: 1rem; color: var(--vc-ink); border: 0;
 }
+.vc-chat-files { max-height: 22dvh; overflow-y: auto; font-size: .8rem; color: var(--vc-muted); }
+.vc-chat-files ul { display: flex; flex-wrap: wrap; align-items: start; gap: .3rem; }
+.vc-chat-files p, .vc-chat-files [role=status] { margin: .25rem .15rem; }
+.vc-attachment { min-width: 0; max-width: 100%; padding: .15rem .4rem; border: 1px solid var(--vc-line); border-radius: .6rem; }
+.vc-attachment-row { display: flex; gap: .4rem; align-items: center; }
+.vc-attachment-row > :first-child { min-width: 0; overflow-wrap: anywhere; color: var(--vc-ink); }
+.vc-attachment-row > button:first-child, .vc-attachment-switch { text-decoration: underline; }
+.vc-attachment-row small, .vc-attachment-remove { flex: none; }
+.vc-attachment-remove { display: grid; place-items: center; min-width: 1.75rem; min-height: 1.75rem; }
+.vc-attachment img { max-height: 10rem; max-width: 100%; object-fit: contain; }
+.vc-attachment audio { width: min(16rem, 100%); }
+.vc-attachment-switch { margin-inline-start: .5rem; color: var(--vc-pink); }
+.vc-attachment-receipt { display: inline-flex; align-items: center; gap: .25rem; color: var(--vc-muted); }
 .vc-toolbar { position: relative; display: flex; align-items: center; gap: .3rem; margin-top: .15rem; }
 .vc-model-controls {
   position: relative; display: inline-flex; align-items: center; min-width: 0;
