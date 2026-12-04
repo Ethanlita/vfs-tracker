@@ -1,11 +1,16 @@
 /** HTTP 入口回归测试使用模拟用户池、公钥和上传者。测试不会连接 AWS 或模型。 */
 import { test } from 'node:test';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { attachmentHandler, cognitoOwnerVerifier } from '../lambda-functions/gemini-proxy/attachmentRelay.mjs';
+const relayUrl = process.env.ATTACHMENT_BUILT_ENTRY
+  ? new URL('attachmentRelay.mjs',pathToFileURL(resolve(process.env.ATTACHMENT_BUILT_ENTRY)))
+  : new URL('../lambda-functions/gemini-proxy/attachmentRelay.mjs',import.meta.url);
+const {attachmentHandler, cognitoOwnerVerifier} = await import(relayUrl.href);
 
 const MIB = 1024 * 1024;
 const origin = 'https://vfs-tracker.app';
@@ -92,3 +97,15 @@ test('serves real HTTP multipart including streaming/chunked bodies, and rejects
   assert.equal(over.status,413); assert.equal((await over.json()).error,'attachment_too_large');
   assert.deepEqual(calls,[['listen','user-a','source-bytes']]);
 });
+
+if (process.env.ATTACHMENT_BUILT_ENTRY) {
+  test('starts the packaged Web Function with its real dispatcher, rejects unsigned requests',async t => {
+    Object.assign(process.env, {AWS_REGION:'us-east-1', AWS_LAMBDA_HTTP_ENDPOINT:'127.0.0.1:0',
+      COGNITO_POOL_ID:poolId, COGNITO_WEB_CLIENT_ID:clientId, ATTACHMENT_ALLOWED_ORIGINS:origin});
+    const { server } = await import(pathToFileURL(resolve(process.env.ATTACHMENT_BUILT_ENTRY)).href);
+    if (!server.listening) await once(server,'listening');
+    t.after(() => new Promise(done => { server.close(done); server.closeAllConnections(); }));
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/attachments`,{method:'POST'});
+    assert.equal(r.status,401); assert.equal((await r.json()).error,'authentication_required');
+  });
+}
