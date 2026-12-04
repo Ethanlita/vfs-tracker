@@ -1,7 +1,7 @@
 /** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
 import { PitchDetector } from 'pitchy';
 
-export const ACOUSTIC_VERSION = 'mandarin-local-1.1.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.2.0';
 
 function reading(id, text, pinyin) {
   const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
@@ -157,17 +157,46 @@ function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.len
   };
 }
 
+/**
+ * 首次持续元音之前如有明显安静间隔，区分短前导声与轻声起句。
+ * 只移动音节搜索起点，所有声学测量仍使用整段录音和原始时钟。
+ */
+function sentenceStart(frames, first, last, activeDb) {
+  let run = 0;
+  let quietFrames = 0;
+  let latestQuietEnd = first;
+  for (let i = first; i <= last; i++) {
+    const frame = frames[i];
+    // 保存最近一段持续安静的结束位置，以保留紧跟其后的清辅音声母。
+    quietFrames = frame.db < activeDb ? quietFrames + 1 : 0;
+    if (quietFrames >= 10) latestQuietEnd = i + 1;
+    run = frame.nucleusCandidate && frame.db >= activeDb ? run + 1 : 0;
+    if (run < 12) continue;
+    if (latestQuietEnd === first) break;
+    // 较短的周期声也可能是真实首字。仅分离与后续元音相比明显更弱的前导声。
+    const prefix = frames.slice(first, latestQuietEnd);
+    const voiced = prefix.filter(f => f.hz !== null && f.db >= activeDb);
+    const nucleus = frames.slice(i - run + 1, i + 1);
+    const peak = quantile(nucleus.map(f => f.db), 0.8);
+    const leadLevel = quantile(voiced.map(f => f.db), 0.8);
+    if (voiced.length >= 10 || (leadLevel !== null && leadLevel > peak - 10)) break;
+    return latestQuietEnd;
+  }
+  return first;
+}
+
 // 从能量包络中寻找实际的音节边界。原文只提供字序，不能据此认定用户读对了字。
 // 音节数不一致时交由用户标记，不把录音按字数等分。
 function inferBounds(frames, material, whole) {
   const n = material.syllables.length;
   if (!n) return { reason: '此任务没有固定字序' };
   if (!whole.usable) return { reason: '录音质量不足以推测音节边界' };
-  const first = frames.findIndex(f => f.db >= whole.activeDb);
+  const activeStart = frames.findIndex(f => f.db >= whole.activeDb);
   let last = frames.length - 1;
-  while (last > first && frames[last].db < whole.activeDb) last--;
-  if (n === 1) return { bounds: [[frames[first].start, frames[last].end]] };
+  while (last > activeStart && frames[last].db < whole.activeDb) last--;
+  if (n === 1) return { bounds: [[frames[activeStart].start, frames[last].end]] };
 
+  const first = sentenceStart(frames, frames.findIndex(f => f.db >= -62), last, whole.activeDb);
   const envelope = frames.map((_, i) => {
     let sum = 0, weight = 0;
     for (let d = -2; d <= 2; d++) {
@@ -181,16 +210,25 @@ function inferBounds(frames, material, whole) {
   });
   const candidates = [];
   for (let i = first + 5; i <= last - 5; i++) {
-    if (envelope[i] > envelope[i - 1] || envelope[i] > envelope[i + 1]) continue;
+    const lo = i;
+    let hi = i;
+    // 连续静音只是一处停顿。用两端寻找发声依据，避免长停顿超过单侧检索窗。
+    if (envelope[i] < whole.activeDb) {
+      while (hi < last - 5 && envelope[hi + 1] < whole.activeDb) hi++;
+      if (hi - lo < 32) hi = lo;
+    }
+    const middle = Math.floor((lo + hi) / 2);
+    i = hi;
+    if (lo === hi && (envelope[middle] > envelope[middle - 1] || envelope[middle] > envelope[middle + 1])) continue;
     let left = -Infinity, right = -Infinity;
-    for (let j = Math.max(first, i - 32); j < i - 1; j++) {
-      if (frames[j].nucleusCandidate) left = Math.max(left, envelope[j]);
+    for (let j = Math.max(first, lo - 32); j < lo - 1; j++) {
+      if (frames[j].nucleusCandidate && frames[j].db >= whole.activeDb) left = Math.max(left, envelope[j]);
     }
-    for (let j = i + 2; j <= Math.min(last, i + 32); j++) {
-      if (frames[j].nucleusCandidate) right = Math.max(right, envelope[j]);
+    for (let j = hi + 2; j <= Math.min(last, hi + 32); j++) {
+      if (frames[j].nucleusCandidate && frames[j].db >= whole.activeDb) right = Math.max(right, envelope[j]);
     }
-    const depth = Math.min(left, right) - envelope[i];
-    if (depth >= 4.5) candidates.push({ i, depth });
+    const depth = Math.min(left, right) - envelope[middle];
+    if (depth >= 4.5) candidates.push({ i: middle, depth });
   }
   // 一个停顿的谷底可能有多个等值点，合并后以中点作为边界候选。
   const groups = [];
@@ -234,7 +272,14 @@ function inferBounds(frames, material, whole) {
   const bounds = [];
   for (let i = 0; i < n; i++) {
     let lo = starts[i], hi = starts[i + 1] - 1;
-    while (lo < hi && frames[lo].db < whole.activeDb) lo++;
+    let onsetDb = whole.activeDb;
+    if (i === 0) {
+      // 首字可能比正文轻很多。以本字元音为参照回溯辅音起点，仍保留测量底限。
+      const levels = frames.slice(lo, hi + 1).filter(f => f.nucleusCandidate).map(f => f.db);
+      const localLevel = quantile(levels, 0.8);
+      if (localLevel !== null) onsetDb = Math.min(onsetDb, Math.max(-62, localLevel - 35));
+    }
+    while (lo < hi && frames[lo].db < onsetDb) lo++;
     while (hi > lo && frames[hi].db < whole.activeDb) hi--;
     const region = frames.slice(lo, hi + 1);
     if (region.length < 7 || region.filter(f => f.nucleusCandidate).length < 3) {
@@ -549,7 +594,7 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
     quality: whole.quality, summary: whole.summary,
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
-      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v2'), status,
+      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v3'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },

@@ -63,6 +63,37 @@ describe('local fixed-material voice measurements', () => {
     });
   });
 
+
+  it('starts at the phrase after a short isolated pickup and keeps the source clock', () => {
+    const rate = 16000;
+    // 低电平短音后停顿，再朗读七个音节。遗漏一个音节时，短音也不能补足字数。
+    const prefix = [0.1, 0.18, 165];
+    const phrase = Array.from({ length: 7 }, (_, i) => [0.74 + i * 0.23, 0.92 + i * 0.23, 200 + i * 5]);
+    function sample(spans) {
+      const pcm = pulses(rate, [prefix, ...spans]);
+      for (let i = 0; i < Math.round(prefix[1] * rate); i++) pcm[i] *= 0.14;
+      return analyzeVoiceSample(pcm, rate, 'map');
+    }
+    const full = sample(phrase);
+    expect(full.alignment.status).toBe('candidate');
+    expect(full.syllables).toHaveLength(7);
+    expect(Math.abs(full.syllables[0].startSec - phrase[0][0])).toBeLessThan(0.025);
+    expect(sample(phrase.slice(1)).syllables).toEqual([]);
+  });
+
+  it('keeps a soft first syllable and leaves long silent pauses outside both neighboring words', () => {
+    const rate = 16000;
+    const spans = [[0.15, 0.40, 155], [1.25, 1.5, 200]];
+    const pcm = pulses(rate, spans);
+    for (let i = 0; i < Math.round(spans[0][1] * rate); i++) pcm[i] *= 0.13;
+    const result = analyzeVoiceSample(pcm, rate, 'cat');
+    expect(result.syllables).toHaveLength(2);
+    result.syllables.forEach((syllable, i) => {
+      expect(Math.abs(syllable.startSec - spans[i][0])).toBeLessThan(0.025);
+      expect(Math.abs(syllable.endSec - spans[i][1])).toBeLessThan(0.025);
+    });
+  });
+
   it('merges valleys in the same unvoiced gap unless a new voiced nucleus intervenes', () => {
     const rate = 16000;
     const pcm = pulses(rate, [[0.1, 0.4, 180], [0.8, 1.1, 200]]);
