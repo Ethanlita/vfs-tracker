@@ -91,12 +91,19 @@ async function previewRecommendation(fixture, profile, input) {
       reserve:async () => ({ ok:true, reservationToken:'preview-only' }),
       commit:async () => ({ ok:true, ...quota, used:0 }),
       release:async () => {},
-      model:() => ({
-        next:async results => results.length
-          ? { model, text:reason + nextCheck, calls:[] }
-          : { model, text:'', calls:[{ id:'preview-card', name:'open_skill', args:{
+      model:({ tools }) => ({
+        next:async results => {
+          if (results.length) return { model, text:reason + nextCheck, calls:[] };
+          const calls = [];
+          // 只在正式服务开放完成工具时作出保存决定，检查实际的工具写入和回执。
+          if (tools.some(tool => tool.name === 'complete_current_practice')) {
+            calls.push({ id:'preview-finish', name:'complete_current_practice', args:{} });
+          }
+          calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
-          } }] },
+          } });
+          return { model, text:'', calls };
+        },
       }),
     });
 }

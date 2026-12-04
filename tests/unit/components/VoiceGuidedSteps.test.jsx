@@ -18,9 +18,9 @@ describe('guided practice tasks',()=>{
     const save=renderCard({id:'breathing',mode:'breathing',title:'基础呼吸'});
     expect(screen.queryByText('录音控件')).toBeNull();
     for(let i=0;i<3;i++)fireEvent.click(screen.getByRole('button',{name:'已完成这一步'}));
-    expect(screen.getByRole('button',{name:'完成并保存本次事件'})).toBeDisabled();
+    expect(screen.getByRole('button',{name:'结束并记录'})).toBeDisabled();
     fireEvent.change(screen.getByLabelText('呼吸时的费力度'),{target:{value:'easy'}});
-    await act(async()=>fireEvent.click(screen.getByRole('button',{name:'完成并保存本次事件'})));
+    await act(async()=>fireEvent.click(screen.getByRole('button',{name:'结束并记录'})));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({rows:[],effort:'easy',interrupted:false,
       guided:expect.objectContaining({source:'self_report',completedSteps:3})}));
   });
@@ -38,14 +38,14 @@ describe('guided practice tasks',()=>{
     fireEvent.change(screen.getByLabelText('发声时，哪里有振感？'),{target:{value:'none'}});
     fireEvent.change(screen.getByLabelText('想保留的音色或回听感受'),{target:{value:report.timbreNote}});
     fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
-    expect(onAsk).toHaveBeenLastCalledWith(expect.any(Object),expect.objectContaining({selfReport:report}));
+    expect(onAsk).toHaveBeenLastCalledWith(expect.any(Object),expect.objectContaining({selfReport:report}),undefined);
     rerender(draw([first,second]));
     expect(screen.getByLabelText('发声时，哪里有振感？')).toHaveValue('');
     fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
     expect(onAsk.mock.lastCall[1]).not.toHaveProperty('selfReport');
     expect(screen.getByText(/本人自述：没有明显振感/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('发声时，哪里有振感？'),{target:{value:'lips'}});
-    fireEvent.click(screen.getByRole('button',{name:'完成并保存本次事件'}));
+    fireEvent.click(screen.getByRole('button',{name:'结束并记录'}));
     await waitFor(()=>expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({
       selfReport:{vibrationLocation:'lips'},rows:[{...first,selfReport:report},{...second,selfReport:{vibrationLocation:'lips'}}],
     })));
@@ -68,7 +68,7 @@ describe('guided practice tasks',()=>{
     fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
     expect(onAskWord.mock.calls[0][0]).toContain('约用 60 毫秒');
     expect(onAskWord.mock.calls[0][0]).toContain('第一遍约 20 毫秒');
-    fireEvent.click(screen.getByRole('button',{name:'完成并保存本次事件'}));
+    fireEvent.click(screen.getByRole('button',{name:'结束并记录'}));
     await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({guided:expect.objectContaining({riseMs:[20,60]})})));
   });
   it('resumes at the next step and ignores observations from a former scale anchor',()=>{
@@ -79,6 +79,6 @@ describe('guided practice tasks',()=>{
     expect(screen.getByText('第 2 音 · 向下 2 个半音')).toBeInTheDocument();
     expect(screen.getByText(/本步目标 160.4 Hz/)).toBeInTheDocument();
     expect(screen.getByRole('button',{name:'继续下一步'})).toBeDisabled();
-    expect(screen.queryByRole('button',{name:'完成并保存本次事件'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'结束并记录'})).toBeNull();
   });
 });

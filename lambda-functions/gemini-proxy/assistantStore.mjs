@@ -1,5 +1,6 @@
 /** Private plan, active session and event tools. Authentication is supplied by the proxy. */
 import { createHash } from 'node:crypto';
+import { ASSISTANT_EXERCISES } from './assistantExercises.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,96}$/;
 const types = new Set(['self_test', 'hospital_test', 'voice_training', 'self_practice', 'surgery', 'feeling_log']);
@@ -342,6 +343,51 @@ async function queryHistory(store, owner, input, now, summarize = false) {
     const events = picked.slice(0,limit);
     const last = events.at(-1);
     return {events,total,nextCursor:picked.length > limit ? {date:last.date,eventId:last.eventId} : null};
+}
+
+/** 只接收当前录音卡的结构化摘要；模型不能生成、替换或跨卡引用事件参数。 */
+export function validatePracticeRecord(candidate) {
+    shape(candidate, ['skill','input','steps']);
+    const {skill,input} = candidate;
+    requireValue(['interactive_practice','interactive_test','sentence_analysis'].includes(skill));
+    shape(input, ['requestId','type','date','details','link']);
+    const type = skill === 'interactive_practice' ? 'self_practice' : 'self_test';
+    requireValue(input.type === type);
+    shape(input.details, ['notes','practiceContent','exerciseId','materialId','algorithmVersion',
+        'durationSeconds','coverage','metrics','effort','preference','rounds']);
+    const details = eventDetails(input.details, type, true);
+    const measured = (details.rounds || []).filter(row => row.usable && row.status === 'analyzed' &&
+        row.metrics?.durationSeconds > 0 && Number.isFinite(row.metrics.relativeLevelDb) && row.algorithmVersion);
+    requireValue(measured.length && !['pain','high'].includes(details.effort));
+    const itemId = measured[0].itemId;
+    requireValue(details.rounds.every(row => row.itemId === itemId));
+    requireValue(measured.some(row => row.materialId === details.materialId && row.algorithmVersion === details.algorithmVersion));
+    const exercise = ASSISTANT_EXERCISES.find(card => card.id === details.exerciseId);
+    if (skill === 'interactive_test') requireValue(['a','i','u','wuxi'].every(m => measured.some(row => row.materialId === m)));
+    if (skill === 'sentence_analysis') requireValue(measured.every(row => row.materialId === 'wuxi'));
+    if (skill === 'interactive_practice') {
+        requireValue(exercise && exercise.mode !== 'breathing' && measured.length >= (exercise.minimumTakes || 1));
+        requireValue(measured.every(row => row.materialId === exercise.materialId));
+    }
+    if (skill === 'interactive_practice' && ['scale','onset'].includes(exercise.mode)) {
+        const scale = exercise.mode === 'scale';
+        const n = scale ? exercise.direction === 'both' ? 5 : 3 : 2;
+        requireValue(Array.isArray(candidate.steps) && candidate.steps.length === n);
+        const ids = candidate.steps.map((step,i) => {
+            shape(step,['id','step','anchor']);
+            const row = measured.find(r => r.id === step.id);
+            requireValue(step.step === i && row && (!scale || row.metrics.f0MedianHz > 0));
+            if (scale && i > 0) requireValue(step.anchor === candidate.steps[0].id);
+            return row.id;
+        });
+        distinct(ids);
+    } else requireValue(candidate.steps === undefined);
+    const normalized = {type, requestId:id(input.requestId), date:calendarDay(input.date), details};
+    if (input.link) {
+        normalized.link = link(input.link);
+        requireValue(normalized.link.itemId === itemId);
+    }
+    return {skill, input:normalized};
 }
 
 async function recordEvent(store, owner, input, now) {

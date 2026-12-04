@@ -8,6 +8,9 @@ const eventTypes = ['self_test','self_practice','voice_training','hospital_test'
 const stopped = effort => ['high','pain'].includes(effort);
 const hz = value => Number.isFinite(value) && value >= 25 && value <= 1500;
 const covered = value => Number.isFinite(value) && value >= 0.75 && value <= 1;
+// 与本地质量门槛一致。覆盖分母为有效声音时长，不含已排除的静音。
+const minDetectedCoverage = 0.28;
+const minVoicedSec = 0.07;
 const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0,max) : '';
 const materials = new Map(Object.entries({wuxi:'他去无锡市，我到黑龙江',map:'我把地图递给你',cat:'猫咪',address:'把地址发给我吧',
   a:'啊',i:'衣',u:'乌',free:'自由表达',scale:'舒适音阶'}));
@@ -71,12 +74,22 @@ export async function prepareRecommendation(turn, read) {
   const obs = turn.observations;
   if (obs) {
     if (stopped(obs.effort)) return {status:'pause',effort:obs.effort};
-    if (!hz(obs.current.medianF0Hz) || !covered(obs.current.voicedCoverage)) return {status:'sample',source:'current'};
     const {current, previous} = obs;
+    const comparable = hz(current.medianF0Hz) && covered(current.voicedCoverage);
+    const partial = hz(current.detectedMedianF0Hz) && current.voicedCoverage >= minDetectedCoverage &&
+      current.voicedCoverage <= 1 && current.voicedSec >= minVoicedSec;
+    if (!comparable && !partial) return {status:'sample',source:'current',coverage:current.voicedCoverage};
     const evidence = {id:'current',source:'本轮采样',materialId:obs.materialId,algorithmVersion:obs.algorithmVersion,
-      hz:current.medianF0Hz,coverage:current.voicedCoverage,...spread(current.p10F0Hz,current.medianF0Hz,current.p90F0Hz),rmsDbfs:current.rmsDbfs,statistic:'基频中位数',effort:obs.effort,preference:obs.preference};
-    if (previous && hz(previous.medianF0Hz) && covered(previous.voicedCoverage)) evidence.previous = {
-      ...previous,...spread(previous.p10F0Hz,previous.medianF0Hz,previous.p90F0Hz)};
+      coverage:current.voicedCoverage,rmsDbfs:current.rmsDbfs,effort:obs.effort,preference:obs.preference,
+      hz:comparable ? current.medianF0Hz : current.detectedMedianF0Hz,
+      statistic:comparable ? '基频中位数' : '已检出帧的基频中位数'};
+    if (comparable) {
+      Object.assign(evidence,spread(current.p10F0Hz,current.medianF0Hz,current.p90F0Hz));
+      if (previous && hz(previous.medianF0Hz) && covered(previous.voicedCoverage)) evidence.previous = {
+        ...previous,...spread(previous.p10F0Hz,previous.medianF0Hz,previous.p90F0Hz)};
+    } else {
+      evidence.limits = '音高只覆盖部分发声，可以据此选回听练习，字调和两遍之间的音高差仍需另行核对。';
+    }
     return {status:'choose',evidence:[evidence]};
   }
   const start = new Date(turn.today+'T12:00:00Z');
@@ -126,7 +139,11 @@ export function guidanceFor(state) {
     reply:state.date+' 的记录里，你标记了'+(state.effort === 'pain' ? '疼痛' : '很费力')+'。今天说话如果已经舒服，可以用卡片读一句，按这次状态推荐。如果仍然不舒服，先休息。',
     actions:[{...sampleAction}]};
   let why = '近 30 天没有找到测试或练习记录。';
-  if (state.source === 'current') why = '这段采样还没有覆盖充分的基频测量。';
+  if (state.source === 'current') {
+    why = Number.isFinite(state.coverage) && state.coverage < minDetectedCoverage
+      ? '有效声音中检出可信基频的比例为 '+Number((state.coverage*100).toFixed(1))+'%，选卡至少需要 28%。'
+      : '这段采样缺少可用于选卡的可信基频中位数。';
+  }
   else if (state.checked) why = '查看了近 30 天中最近的 '+state.checked+' 条测试和练习记录，还缺少适合这次推荐的声音测量。';
   return {reply:why+'请用日常音量读卡片里的短句。录好后可以用这次测量选一张练习卡。',actions:[{...sampleAction}]};
 }
