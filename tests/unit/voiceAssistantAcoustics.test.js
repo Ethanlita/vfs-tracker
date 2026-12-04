@@ -63,6 +63,59 @@ describe('local fixed-material voice measurements', () => {
     });
   });
 
+
+  it('starts at the phrase after a separated noise burst and keeps the source clock', () => {
+    const rate = 16000;
+    const phrase = Array.from({ length: 7 }, (_, i) => [0.74 + i * 0.23, 0.92 + i * 0.23, 200 + i * 5]);
+    const pcm = pulses(rate, phrase);
+    let seed = 81;
+    for (let i = Math.round(0.1 * rate); i < Math.round(0.19 * rate); i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      pcm[i] = 0.035 * (seed / 2 ** 31 - 1);
+    }
+    const result = analyzeVoiceSample(pcm, rate, 'map');
+    expect(result.syllables).toHaveLength(7);
+    expect(Math.abs(result.syllables[0].startSec - phrase[0][0])).toBeLessThan(0.025);
+  });
+
+  it('keeps a short quiet vowel after which the speaker hesitates, and refuses an extra word', () => {
+    const rate = 16000;
+    const vowel = syntheticVowel(190, [[730,100],[1300,120],[2700,150]], 0.10, rate);
+    const tail = Array.from({ length: 7 }, (_, i) => [0.72 + i * 0.23, 0.90 + i * 0.23, 205 + i * 5]);
+    function sample(spans) {
+      const pcm = pulses(rate, spans);
+      for (let i = 0; i < vowel.length; i++) pcm[Math.round(0.23 * rate) + i] = 0.075 * vowel[i];
+      return analyzeVoiceSample(pcm, rate, 'map');
+    }
+    const valid = sample(tail.slice(0, 6));
+    expect(valid.syllables).toHaveLength(7);
+    expect(Math.abs(valid.syllables[0].startSec - 0.23)).toBeLessThan(0.025);
+    expect(sample(tail).syllables).toEqual([]);
+  });
+
+  it('asks for confirmation when an isolated short periodic tone could stand in for a missing word', () => {
+    const rate = 16000, prefix = [0.10,0.185,170];
+    const remaining = Array.from({ length: 6 }, (_, i) => [0.63 + i * 0.24, 0.82 + i * 0.24, 195 + i * 6]);
+    const pcm = pulses(rate, [prefix, ...remaining]);
+    for (let i = 0; i < Math.round(prefix[1] * rate); i++) pcm[i] *= 0.15;
+    const result = analyzeVoiceSample(pcm, rate, 'map');
+    expect(result.syllables).toEqual([]);
+    expect(result.alignment.reason).toContain('确认朗读起点');
+  });
+
+  it('keeps a soft first syllable and leaves long silent pauses outside both neighboring words', () => {
+    const rate = 16000;
+    const spans = [[0.15, 0.40, 155], [1.25, 1.5, 200]];
+    const pcm = pulses(rate, spans);
+    for (let i = 0; i < Math.round(spans[0][1] * rate); i++) pcm[i] *= 0.13;
+    const result = analyzeVoiceSample(pcm, rate, 'cat');
+    expect(result.syllables).toHaveLength(2);
+    result.syllables.forEach((syllable, i) => {
+      expect(Math.abs(syllable.startSec - spans[i][0])).toBeLessThan(0.025);
+      expect(Math.abs(syllable.endSec - spans[i][1])).toBeLessThan(0.025);
+    });
+  });
+
   it('merges valleys in the same unvoiced gap unless a new voiced nucleus intervenes', () => {
     const rate = 16000;
     const pcm = pulses(rate, [[0.1, 0.4, 180], [0.8, 1.1, 200]]);
