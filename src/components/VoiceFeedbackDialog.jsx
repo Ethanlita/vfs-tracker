@@ -3,12 +3,12 @@ import ModalDialog from './ModalDialog.jsx';
 import VoiceAssistantShare from './VoiceAssistantShare.jsx';
 
 export default function VoiceFeedbackDialog({
-  request, reply = null, threadId, sessionId = threadId, makeSnapshot, onClose,
+  request, reply = null, cardSnapshot, threadId, sessionId = threadId, makeSnapshot, onClose,
   attempts = [], missingAudio = false, contextComplete = true, textOnly = false, busy = false, onBusyChange
 }) {
   const operation = useRef(false);
   const [submitting, setSubmitting] = useState(false);
-  const title = reply ? '反馈这条回复' : '我的反馈';
+  const title = cardSnapshot ? '反馈这张练习卡' : reply ? '反馈这条回复' : '我的反馈';
 
   function changeBusy(value) {
     operation.current = value;
@@ -42,9 +42,10 @@ export default function VoiceFeedbackDialog({
         {reply && <blockquote aria-label="所选助手回复" className="mb-4 border-l-2 border-pink-300 pl-3 text-sm text-slate-600">
           <p className="line-clamp-3 whitespace-pre-line break-words">{reply.content}</p>
         </blockquote>}
-        <VoiceAssistantShare key={reply?.id || 'history'} embedded historyOnly={!reply} textOnly={textOnly}
-          request={request} sessionId={sessionId} makeSnapshot={snapshotForReply}
-          attempts={textOnly ? [] : attempts} missingAudio={missingAudio} contextComplete={contextComplete}
+        {cardSnapshot && <p className="mb-4 font-medium">{cardSnapshot.practiceCard.title} · 第 {cardSnapshot.practiceCard.step} 步</p>}
+        <VoiceAssistantShare embedded historyOnly={!reply && !cardSnapshot} cardFeedback={Boolean(cardSnapshot)} textOnly={!cardSnapshot && textOnly}
+          request={request} sessionId={sessionId} makeSnapshot={cardSnapshot ? () => cardSnapshot : snapshotForReply}
+          attempts={textOnly || cardSnapshot ? [] : attempts} missingAudio={!cardSnapshot && missingAudio} contextComplete={Boolean(cardSnapshot) || contextComplete}
           busy={busy} onBusyChange={changeBusy} />
       </div>
     </div>

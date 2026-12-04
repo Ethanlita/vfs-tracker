@@ -95,9 +95,9 @@ function Turn({ message, onFeedback, renderActions, skillPanel, onRollback, roll
         <VoiceReplyContent content={message.content} />}
       <Sources citations={message.citations} />
       {renderActions?.(message)}
-      {skillPanel}
       {!fromUser && <VoiceReplyActions content={message.content} onFeedback={() => onFeedback(message)}
         onRollback={onRollback} rollbackDisabled={disabled} rollbackReason={rollbackReason} />}
+      {skillPanel}
     </div>
   </article>;
 }

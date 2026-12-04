@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { BreathingPractice, OnsetObservation, PitchSteps } from './VoiceGuidedSteps.jsx';
 import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, selfReportText, stepPitch, VIBRATION_LOCATIONS } from '../utils/guidedVoicePractice.js';
 import { Link } from 'react-router-dom';
@@ -28,7 +28,7 @@ async function checkWaveFile(file) {
 
 function sec(value) { return numberText(value,2); }
 
-function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false}) {
+function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef}) {
   const analysis = row.analysis;
   const audio = useRef(null);
   const [url,setUrl] = useState('');
@@ -36,6 +36,14 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
   const [editing,setEditing] = useState(false);
   const [decoded,setDecoded] = useState(null);
   const [failure,setFailure] = useState('');
+  const editorFeedback = useRef(null);
+  // 只在点击反馈时读取，避免把频繁变化的波形选区存入会话记录。
+  useImperativeHandle(feedbackRef, () => () => ({
+    stage: editing ? 'boundary-editor' : 'review',
+    ...(analysis?.syllables?.[selected] ? {selectedWord:selected+1} : {}),
+    ...(failure ? {message:'录音回放或波形读取失败。'} : {}),
+    ...editorFeedback.current
+  }), [analysis, editing, selected, failure]);
   const clip = useVoiceSegmentPlayer(row.blob, audio, setFailure);
   const prepareClip = clip.prepare;
   useEffect(() => {
@@ -107,7 +115,7 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
       {!analysis.syllables.length && <p className="text-sm text-gray-600">{analysis.alignment.reason}</p>}
       {material.syllables?.length > 1 && row.blob && !editing &&
         <button type="button" className={button} disabled={disabled} onClick={() => { clip.stop(); setFailure(''); setEditing(true); }}>手动校准字界</button>}
-      {editing && (decoded ? <VoiceWaveformEditor decoded={decoded} syllables={material.syllables}
+      {editing && (decoded ? <VoiceWaveformEditor decoded={decoded} syllables={material.syllables} feedbackRef={editorFeedback}
         initialSelected={selected} initialBounds={analysis.syllables} guides={analysis.alignment.candidateBoundarySec} clip={clip} disabled={disabled}
         onSave={async (bounds, data, index) => { await onEdit(row, bounds, data); setSelected(index); closeEditor(); }}
         onCancel={closeEditor} /> : <p role="status">正在读取本机录音波形…
@@ -125,7 +133,7 @@ export default function VoiceAssistantCapture(props) {
   return <RecordedPractice {...props}/>;
 }
 
-function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRecommend,onEffortChange,recommendationCost,busy,onClose}) {
+function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRecommend,onEffortChange,recommendationCost,busy,onClose,onFeedback}) {
   const test = flow.skill === 'interactive_test';
   const practice = flow.skill === 'interactive_practice';
   const rows = attempts.filter(r=>r.sessionId === flow.sessionId && r.itemId === flow.itemId);
@@ -157,6 +165,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
   const alive = useRef(true);
   const pending = useRef(null);
   const locked = useRef(false);
+  const reportFeedback = useRef(null);
   const references = useRef(new Map());
   useEffect(() => {alive.current = true;return () => {alive.current = false;pending.current?.abort();};},[]);
   const materialId = test ? TEST[step] : flow.exercise?.materialId || 'wuxi';
@@ -268,10 +277,26 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
       ...(reported ? {selfReport} : {}),...(guided ? {guided} : {})});}
     catch(e){setError(e.message);}
   }
-  if (!material) return <p role="alert">此演练材料暂不可用。<button onClick={onClose}>返回</button></p>;
+  const title = test ? '交互式嗓音测试' : practice ? flow.exercise.title : '一句话嗓音分析';
+  /** 截取当前步骤和当前遍可见的诊断信息，避免采集历史录音、自评输入或异常载荷。 */
+  function feedbackForCard() {
+    const analysis = current?.analysis;
+    const detail = reportFeedback.current?.() || {};
+    const messages = [detail.message, error ? '本轮操作失败。' : '', current?.error ? '未能分析本次录音。' : '',
+      analysis?.alignment?.reason, !stop && insight()].filter(Boolean);
+    onFeedback({skill:flow.skill, title, ...(flow.exercise ? {exerciseId:flow.exercise.id} : {}),
+      materialId, step:step+1, attemptCount:rows.length, stage:current ? 'review' : 'capture', ...detail,
+      status:error ? 'failed' : recorderBusy ? 'recording' : working ? 'analyzing' : current?.status || 'idle',
+      ...(analysis ? {algorithmVersion:analysis.algorithmVersion, alignmentStatus:analysis.alignment.status} : {}),
+      ...(Array.isArray(analysis?.alignment?.candidateBoundarySec) ? {candidateBoundaryCount:analysis.alignment.candidateBoundarySec.length} : {}),
+      ...(material?.syllables?.length ? {expectedBoundaryCount:material.syllables.length-1} : {}),
+      ...(messages.length ? {message:messages.join(' ').slice(0,400)} : {})});
+  }
+  const feedbackButton = onFeedback && <button type="button" className={button} onClick={feedbackForCard}>反馈这张练习卡</button>;
+  if (!material) return <p role="alert">此演练材料暂不可用。<button onClick={onClose}>返回</button>{feedbackButton}</p>;
   return <section className="vc-task-card space-y-4" aria-label="本轮声音任务">
     <div className="flex flex-wrap items-start justify-between gap-2"><div>
-      <h2 className="text-xl font-semibold">{test ? '交互式嗓音测试' : practice ? flow.exercise.title : '一句话嗓音分析'}</h2>
+      <h2 className="text-xl font-semibold">{title}</h2>
       <p className="text-sm text-gray-600">{test ? '第 '+(step+1)+' / '+TEST.length+' 项' : '录制本轮声音'}</p></div>
       <button className={button} disabled={disabled} onClick={onClose}>返回对话</button></div>
     <p>{practice ? flow.exercise.cue : material.kind==='vowel' ? '用舒服的音高和音量持续发这个元音，然后停下。' : '请用日常的速度和音量读出这句话。'}</p>
@@ -295,7 +320,7 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
         }} />
     </label>}
     {working && <p role="status">正在本机分析…</p>}
-    {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} disabled={disabled} comparison={previous}
+    {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} disabled={disabled} comparison={previous} feedbackRef={reportFeedback}
       onWordFeedback={onAskWord && (message=>onAskWord(reported ? message+' '+reported : message))} canAsk={!disabled && !stop}/>}
     {onset && usable && <OnsetObservation row={current} baseline={step===1?onsetRows[0]:null}/>}
     {onset && step===1 && onsetRows[0] && <details><summary>回听第一遍起音</summary><SampleReport row={onsetRows[0]} material={material} onEdit={edit} disabled={disabled}/></details>}
@@ -344,5 +369,6 @@ function RecordedPractice({flow,attempts,onAttempt,onCommit,onAsk,onAskWord,onRe
     </div>}
     {(complete || stop) && <button className="btn-primary" disabled={disabled} onClick={save}>{stop?'结束并记录感受':test?'完成并保存测试事件':'完成并保存本次事件'}</button>}
     {error && <p role="alert">{error}</p>}
+    {feedbackButton}
   </section>;
 }
