@@ -152,7 +152,7 @@ function FeedbackForm({
     <section aria-label="产品反馈" className={embedded ? "space-y-4" : "space-y-4 rounded-2xl border border-gray-200 bg-white p-4 sm:p-6"}>
       {!embedded && <h2 className="text-lg font-semibold">你觉得这次练声助手做得怎么样？</h2>}
       {!historyOnly && (sessionId ? <form onSubmit={prepare} className="space-y-3">
-        <p className="text-sm text-gray-600">{cardFeedback ? '提交后，开发团队会看到这张卡的步骤、分析状态和界面提示。原始录音和对话留在本机。' : '开发团队用你选定的内容复查这次建议。'}反馈默认保留 90 天，可随时在「我的反馈」中撤回。授权范围仅限产品质量评估。</p>
+        <p className="text-sm text-gray-600">{cardFeedback ? '此反馈只附这张卡的步骤、分析状态和界面提示，不附原始录音或对话。' : '开发团队用你选定的内容复查这次建议。'}反馈默认保留 90 天，可随时在「我的反馈」中撤回。授权范围仅限产品质量评估。</p>
         {textOnly && <p className="text-sm text-gray-600">本条反馈仅附截至所选回复的对话文字。你可以在提交前预览。</p>}
         {!contextComplete && <p role="status" className="text-sm text-amber-800">这轮较早的对话或测量详情已不在本机。请从新一轮提交完整反馈。</p>}
         <fieldset disabled={locked || Boolean(draft) || !contextComplete} className="min-w-0 space-y-3">

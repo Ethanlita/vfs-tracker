@@ -42,7 +42,12 @@ export default function VoiceFeedbackDialog({
         {reply && <blockquote aria-label="所选助手回复" className="mb-4 border-l-2 border-pink-300 pl-3 text-sm text-slate-600">
           <p className="line-clamp-3 whitespace-pre-line break-words">{reply.content}</p>
         </blockquote>}
-        {cardSnapshot && <p className="mb-4 font-medium">{cardSnapshot.practiceCard.title} · 第 {cardSnapshot.practiceCard.step} 步</p>}
+        {cardSnapshot && <div aria-label="所选练习卡" className="mb-4 border-l-2 border-pink-300 pl-3 text-sm text-slate-600">
+          <h3 className="font-medium">{cardSnapshot.practiceCard.title} · 第 {cardSnapshot.practiceCard.step} 步</h3>
+          <p>已录 {cardSnapshot.practiceCard.attemptCount} 遍{Number.isInteger(cardSnapshot.practiceCard.markedWords) &&
+            ' · 已标记 '+cardSnapshot.practiceCard.markedWords+' 个字'}</p>
+          {cardSnapshot.practiceCard.message && <p>{cardSnapshot.practiceCard.message}</p>}
+        </div>}
         <VoiceAssistantShare embedded historyOnly={!reply && !cardSnapshot} cardFeedback={Boolean(cardSnapshot)} textOnly={!cardSnapshot && textOnly}
           request={request} sessionId={sessionId} makeSnapshot={cardSnapshot ? () => cardSnapshot : snapshotForReply}
           attempts={textOnly || cardSnapshot ? [] : attempts} missingAudio={!cardSnapshot && missingAudio} contextComplete={Boolean(cardSnapshot) || contextComplete}
