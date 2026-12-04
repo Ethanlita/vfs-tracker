@@ -70,7 +70,7 @@ export async function verifyAssistantSyllables(page) {
     const whole = skill.getByLabel('回放本次录音');
     const before = await whole.evaluate(player => player.currentTime);
     await skill.getByRole('button', { name: '试听第 1 字 他' }).click();
-    const detail = skill.getByText(/「他」0\.11–[\d.]+ 秒/);
+    const detail = skill.getByRole('region', { name:'「他」的测量' }).getByText(/^0\.11–[\d.]+ 秒$/);
     await expect(detail).toBeVisible();
     const end = Number((await detail.innerText()).match(/–([\d.]+) 秒/)[1]);
     await expect.poll(() => schedule.evaluate(probe => probe.calls.length)).toBe(1);

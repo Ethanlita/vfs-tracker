@@ -91,12 +91,19 @@ async function previewRecommendation(fixture, profile, input) {
       reserve:async () => ({ ok:true, reservationToken:'preview-only' }),
       commit:async () => ({ ok:true, ...quota, used:0 }),
       release:async () => {},
-      model:() => ({
-        next:async results => results.length
-          ? { model, text:reason + nextCheck, calls:[] }
-          : { model, text:'', calls:[{ id:'preview-card', name:'open_skill', args:{
+      model:({ tools }) => ({
+        next:async results => {
+          if (results.length) return { model, text:reason + nextCheck, calls:[] };
+          const calls = [];
+          // 只在正式服务开放完成工具时作出保存决定，检查实际的工具写入和回执。
+          if (tools.some(tool => tool.name === 'complete_current_practice')) {
+            calls.push({ id:'preview-finish', name:'complete_current_practice', args:{} });
+          }
+          calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
-          } }] },
+          } });
+          return { model, text:'', calls };
+        },
       }),
     });
 }
@@ -213,7 +220,7 @@ export function voiceAssistantPreview() {
             const history = await fixture.dispatch(profile,'events.query', { limit:5 });
             await progress?.record('analyze');
             const answer = input.observations
-              ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
+              ? '我看到了这轮测量。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
               : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
             send(res, 200, { success:true, reply:answer, model:'本机示范回复', quota, citations:[],
               actions:[{ type:'skill', skill:'today_practice', label:'继续示例计划' }],

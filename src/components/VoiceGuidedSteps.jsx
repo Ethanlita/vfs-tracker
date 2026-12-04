@@ -44,7 +44,7 @@ export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange
       <option value="high">很费力或头晕</option><option value="pain">疼痛</option></select></label>
     {stop && <p role="status">停在这里，回到自然呼吸。可以记录这次体感。</p>}
     {(stop || completed === breathingSteps.length) && <button className="btn-primary" disabled={busy || effort==='unknown'} onClick={save}>
-      {stop?'结束并记录感受':'完成并保存本次事件'}</button>}
+      {stop?'结束并记录感受':'结束并记录'}</button>}
     {error && <p role="alert">{error}</p>}
     {onFeedback && <button type="button" className={btn} onClick={() => onFeedback({skill:flow.skill, title:flow.exercise.title,
       exerciseId:flow.exercise.id, stage:'breathing', step:Math.min(completed+1,breathingSteps.length),

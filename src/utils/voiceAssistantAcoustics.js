@@ -1,7 +1,7 @@
 /** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
 import { PitchDetector } from 'pitchy';
 
-export const ACOUSTIC_VERSION = 'mandarin-local-1.2.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.3.0';
 
 function reading(id, text, pinyin) {
   const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
@@ -295,6 +295,11 @@ function inferBounds(frames, material, whole, narrow) {
     if (region.length < 7 || region.filter(f => f.nucleusCandidate).length < 3) {
       return { candidateBoundarySec, reason: '部分音节缺少周期性声音，请手动确认' };
     }
+    if (i === 0 && uncertainLowFrequencyOpening(region, narrow, whole.activeDb)) {
+      const guides = candidateBoundarySec.slice(1);
+      return { candidateBoundarySec: guides,
+        reason: `开头以低频声为主，首字位置不确定。保留了 ${guides.length} 处字间候选（原句需要 ${n - 1} 处），请回听并在波形上标记。` };
+    }
     bounds.push([frames[lo].start, frames[hi].end]);
   }
   return { bounds, candidateBoundarySec };
@@ -372,18 +377,42 @@ function lpcPeaks(x, rate, order) {
   return peaks;
 }
 
+/** 用 Goertzel 递推计算一个 DFT 频点的能量。 */
+function binPower(x, k) {
+  const coeff = 2 * Math.cos(2 * Math.PI * k / x.length);
+  let s1 = 0, s2 = 0;
+  for (const sample of x) {
+    const s = sample + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s;
+  }
+  return Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+}
+
+/** 在首段缺少连续基频时，检查各处活动谱是否均集中在极低频，避免把前导噪声计为一个字。 */
+function uncertainLowFrequencyOpening(region, narrow, activeDb) {
+  const active = region.filter(f => f.db >= activeDb &&
+    f.t >= region[0].start + 0.024 && f.t <= region.at(-1).end - 0.024);
+  if (active.length < 12 || supportedWordFrames(active.filter(f => f.hz !== null)).length) return false;
+  // 取七个活动时间位置。即使实际 F0 很低，只要存在持续周期声或有明显谐波就保留。
+  for (let i = 0; i < 7; i++) {
+    const frame = active[Math.floor((i + 0.5) * active.length / 7)];
+    const win = prepareWindow(narrow.signal, narrow.rate, frame.t);
+    if (!win) return false;
+    const {x} = win;
+    const total = x.length * x.reduce((sum, v) => sum + v * v, 0);
+    let low = x.reduce((sum, v) => sum + v, 0) ** 2;
+    for (let k = 1; k * narrow.rate / x.length < 200; k++) low += 2 * binPower(x, k);
+    if (!total || low < 0.90 * total) return false;
+  }
+  return true;
+}
+
 function bandBalance(x, rate) {
   // 对原始 Hamming 窗信号用 Goertzel 求 DFT 频点，再求高低频带能量比。
   let low = 0, high = 0, totalPeak = 0;
   for (let k = Math.ceil(200 * x.length / rate); k * rate / x.length <= 3500; k++) {
-    const coeff = 2 * Math.cos(2 * Math.PI * k / x.length);
-    let s1 = 0, s2 = 0;
-    for (const sample of x) {
-      const s = sample + coeff * s1 - s2;
-      s2 = s1;
-      s1 = s;
-    }
-    const power = Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+    const power = binPower(x, k);
     if (k * rate / x.length < 1500) low += power;
     else high += power;
     totalPeak = Math.max(totalPeak, power);
@@ -555,6 +584,18 @@ function matchReference(reference, ctx, material, whole) {
     reason: '参照你上次回听标记的同一句，按频带能量匹配字序，请核对本次分界' };
 }
 
+/** 提取字内连续四个以上的可信帧，避免送气或停顿淹没可测的短元音。 */
+function supportedWordFrames(reliable) {
+  const supported = [];
+  let first = 0;
+  for (let i = 1; i <= reliable.length; i++) {
+    if (i < reliable.length && reliable[i - 1].end === reliable[i].start) continue;
+    if (i - first >= 4) supported.push(...reliable.slice(first, i));
+    first = i;
+  }
+  return supported;
+}
+
 function describeSyllable(label, span, status, ctx) {
   const [start, end] = span;
   const frames = ctx.frames.filter(f => f.t >= start && f.t < end);
@@ -563,13 +604,21 @@ function describeSyllable(label, span, status, ctx) {
   const lo = Math.round(start * ctx.rate), hi = Math.min(ctx.pcm.length, Math.round(end * ctx.rate));
   const clipped = level(ctx.pcm, lo, hi).clipped / (hi - lo || 1);
   const part = summarize(within, ctx.rate, ctx.pcm, clipped, start, end);
-  const reliable = part.usable ? part.reliable : [];
+  // 整句的覆盖率门槛不能判断某个元音是否可测；保留元音内部的局部证据。
+  const reliable = clipped >= 0.01 ? [] : supportedWordFrames(part.reliable);
+  let reason = null;
+  if (clipped >= 0.01) reason = 'clipped';
+  else if (end - start < 0.048) reason = 'window_too_short';
+  else if (!part.quality.activeSec) reason = 'no_active_signal';
+  else if (!reliable.length) reason = 'insufficient_voicing';
   const contour = Array.from({ length: 5 }, (_, i) => {
     const values = reliable.filter(f => Math.min(4, Math.floor(5 * (f.t - start) / (end - start))) === i);
-    return round(quantile(values.map(f => f.hz), 0.5));
+    return values.length >= 2 ? round(quantile(values.map(f => f.hz), 0.5)) : null;
   });
   return { ...label, startSec: round(start, 5), endSec: round(end, 5), durationSec: round(end - start, 3),
-    confidence: status, voicedCoverage: part.quality.voicedCoverage, medianF0Hz: part.summary.medianF0Hz,
+    confidence: status, voicedCoverage: part.quality.voicedCoverage, medianF0Hz: round(quantile(reliable.map(f => f.hz), 0.5)),
+    pitchEvidence: { reliableFrames: part.reliable.length, supportedFrames: reliable.length,
+      voicedSec: part.summary.voicedSec, longestRunSec: part.summary.longestVoicedSec, reason },
     rmsDbfs: part.summary.rmsDbfs, f0ContourHz: contour,
     periodicity: round(quantile(reliable.map(f => f.periodicity), 0.5), 3),
     ...spectralEvidence(ctx.narrow, reliable, start, end) };
@@ -604,7 +653,7 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
     quality: whole.quality, summary: whole.summary,
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
-      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v3'), status,
+      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v4'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },

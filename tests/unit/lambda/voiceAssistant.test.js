@@ -100,6 +100,77 @@ describe('single-turn chat attachments',()=>{
     expect(d.commit).not.toHaveBeenCalled();
   });
 });
+describe('saving a completed live practice card', () => {
+  const metrics = { f0MedianHz:220, relativeLevelDb:-18, durationSeconds:2, coverage:0.8 };
+  const row = { id:'take-1', itemId:'material-card-1', materialId:'wuxi', status:'analyzed',
+    usable:true, algorithmVersion:'alg1', metrics };
+  const input = { requestId:'original-card-event', type:'self_test', date:'2026-12-04',
+    details:{ materialId:'wuxi', algorithmVersion:'alg1', effort:'easy', metrics, rounds:[row], notes:'only-in-private-event' } };
+  const practiceRecord = { skill:'sentence_analysis', input };
+  const recommend = { intent:'exercise_recommendation', observations:{
+    materialId:'wuxi', algorithmVersion:'alg1', current:{ voicedCoverage:0.8, medianF0Hz:220 },
+  } };
+  const choose = { skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:'current', reason:'比较两遍', nextCheck:'回听目标音' };
+
+  it.each([false, true])('persists the original card when the recommendation and save calls share a step (reversed=%s)', async reversed => {
+    const actions = [call('complete_current_practice'), call('open_skill',choose)];
+    const d = services([batch(...(reversed ? actions.reverse() : actions)), done]);
+    d.store.mockResolvedValue({eventId:'real-receipt'});
+    const result = await dispatchVoiceAssistant({...request,...recommend,practiceRecord},'ownerA',null,d);
+    expect(result.status).toBe(200);
+    expect(result.body.practiceRecord).toEqual({status:'saved',requestId:input.requestId,eventId:'real-receipt'});
+    expect(result.body.actions.some(action=>action.cardId==='anchor-ab')).toBe(true);
+    expect(d.store.mock.calls.filter(([, op])=>op==='events.record')).toEqual([['ownerA','events.record',input]]);
+    expect(JSON.stringify(d.model.mock.calls)).not.toMatch(/original-card-event|only-in-private-event/);
+  });
+
+  it('reports an unconfirmed write, even when the model claims success or calls twice', async () => {
+    const d = services([batch(call('complete_current_practice'),call('complete_current_practice')), {...done,text:'已成功保存。'}]);
+    d.store.mockRejectedValue(new Error('storage unavailable'));
+    const result = await dispatchVoiceAssistant({...request,practiceRecord},'ownerA',null,d);
+    expect(result.body.practiceRecord).toEqual({status:'retry',requestId:input.requestId});
+    expect(result.body.reply).toContain('尚未确认保存');
+    expect(d.store.mock.calls.filter(([, op])=>op==='events.record')).toHaveLength(1);
+  });
+
+  it('does not write without a decision or with model-supplied measurements', async () => {
+    for (const steps of [[batch(call('complete_current_practice',{hz:999})),done],[done]]) {
+      const d = services(steps);
+      const result = await dispatchVoiceAssistant({...request,practiceRecord},'ownerA',null,d);
+      expect(result.status).toBe(200);
+      expect(result.body.practiceRecord).toBeUndefined();
+      expect(d.store.mock.calls.filter(([, op])=>op==='events.record')).toHaveLength(0);
+    }
+  });
+
+  it('rejects incomplete practice material and mixed cards before reserving points', async () => {
+    const asPractice = (exerciseId, materialId, rounds, steps) => ({skill:'interactive_practice',
+      input:{...input,type:'self_practice',details:{...input.details,practiceContent:'轻松起音',exerciseId,materialId,rounds}},...(steps?{steps}:{})});
+    const onset = {...row,materialId:'a'};
+    const other = {...onset,id:'take-2'};
+    const steps = [{id:onset.id,step:0},{id:other.id,step:1}];
+    for (const invalid of [
+      {...practiceRecord,skill:'interactive_test'},
+      {...practiceRecord,input:{...input,details:{...input.details,rounds:[row,{...row,id:'take-2',itemId:'other-card'}]}}},
+      {...practiceRecord,input:{...input,details:{...input.details,audio:'invalid-field'}}},
+      asPractice('closure','a',[onset],steps.slice(0,1)),
+      asPractice('closure','a',[onset,other],[steps[0],{id:onset.id,step:1}]),
+      asPractice('closure','wuxi',[row,{...row,id:'take-2'}],steps),
+    ]) {
+      const d = services();
+      const result = await dispatchVoiceAssistant({...request,practiceRecord:invalid},'ownerA',null,d);
+      expect(result.status).toBe(400);
+      expect(d.reserve).not.toHaveBeenCalled();
+      expect(d.store).not.toHaveBeenCalled();
+    }
+    const d = services([batch(call('complete_current_practice')),done]);
+    d.store.mockResolvedValue({eventId:'complete-onset'});
+    const result = await dispatchVoiceAssistant({...request,practiceRecord:asPractice('closure','a',[onset,other],steps)},'ownerA',null,d);
+    expect(result.status).toBe(200);
+    expect(result.body.practiceRecord?.eventId).toBe('complete-onset');
+  });
+});
+
 describe('authenticated assistant',()=>{
   it('forwards only the authorized owner and exposes tool results as reviewable evidence',async()=>{
     const d=services([batch(call('query_events',{limit:5}),call('search_knowledge',{query:'音阶'})),batch(call('open_skill',{skill:'today_practice'})),done]);
@@ -193,6 +264,34 @@ describe('authenticated assistant',()=>{
         previous:{p10F0Hz:155,p90F0Hz:220,rmsDbfs:-17}});
       expect(d.model.mock.calls[0][0].message).toContain('"id":"current"');
       expect(d.store).not.toHaveBeenCalled();expect(d.commit).toHaveBeenCalledOnce();
+    });
+    it('uses a partial detected-frame median to choose a card without claiming a word or two-take comparison',async()=>{
+      const d=services([batch(call('open_skill',choose))]);
+      const sample={...observations,materialId:'wuxi',current:{voicedCoverage:0.45,detectedMedianF0Hz:270,voicedSec:0.4,rmsDbfs:-23.8}};
+      const r=await recommend(d,{observations:sample});
+      expect(r.status).toBe(200);
+      expect(r.body.reply).toContain('已检出帧的基频中位数约 270 Hz');
+      expect(r.body.reply).toContain('45%');
+      const [evidence]=r.body.trace.calls[0].result.evidence;
+      expect(evidence.limits).toContain('只覆盖部分发声');
+      expect(evidence.previous).toBeUndefined();
+      expect(evidence.spanSemitones).toBeUndefined();
+      expect(r.body.actions[0]).toMatchObject({skill:'interactive_practice',cardId:'anchor-ab'});
+      expect(d.store).not.toHaveBeenCalled();
+      expect(d.commit).toHaveBeenCalledOnce();
+    });
+    it.each([
+      {voicedCoverage:0.279,detectedMedianF0Hz:270,voicedSec:0.4},
+      {voicedCoverage:0.45,detectedMedianF0Hz:270,voicedSec:0.069},
+      {voicedCoverage:0.45,detectedMedianF0Hz:270},
+      {voicedCoverage:0.45,voicedSec:0.4},
+    ])('requests another sample without charging when partial-frame evidence is incomplete: %j',async current=>{
+      const d=services();
+      const r=await recommend(d,{observations:{...observations,current}});
+      expect(r.body.actions[0]).toMatchObject({skill:'sentence_analysis',forRecommendation:true});
+      if(current.voicedCoverage<0.28)expect(r.body.reply).toContain('27.9%');
+      expect(d.model).not.toHaveBeenCalled();
+      expect(d.reserve).not.toHaveBeenCalled();
     });
     it('uses only recent authorized measurement fields and ignores notes-only records',async()=>{
       const d=services([batch(call('open_skill',{...choose,evidenceId:'recent-1'}))]);

@@ -14,7 +14,7 @@ import VoiceAssistantCapture from './VoiceAssistantCapture.jsx';
 import VoicePracticeReceipt from './VoicePracticeReceipt.jsx';
 import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
-import { EXERCISES, SKILLS, localDay, measuredEvidence } from './VoiceAssistantSkills.js';
+import { EXERCISES, SKILLS, localDay, recommendationMetrics } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
 const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
@@ -41,17 +41,8 @@ const sampleRecommendation = '用户选择了「用这次测量推荐」。请�
 function recommendationObservations(row, previous, effort, preference) {
   const a=row?.analysis;
   if(!a?.materialId || !a.algorithmVersion || !a.quality || !a.summary)return undefined;
-  function metrics(analysis) {
-    const values=measuredEvidence(analysis);
-    const {p10F0Hz,p90F0Hz}=analysis.summary;
-    if(analysis.quality.pitchComparable===true && Number.isFinite(p10F0Hz) && Number.isFinite(p90F0Hz) &&
-      Number.isFinite(values.medianF0Hz) && p10F0Hz>=25 && p10F0Hz<=values.medianF0Hz && values.medianF0Hz<=p90F0Hz && p90F0Hz<=1500) {
-      return {...values,p10F0Hz,p90F0Hz};
-    }
-    return values;
-  }
-  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:metrics(a),
-    ...(previous?{previous:metrics(previous.analysis)}:{}),
+  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:recommendationMetrics(a),
+    ...(previous?{previous:recommendationMetrics(previous.analysis)}:{}),
     ...(effort?{effort}:{}),...(preference && preference!=='unsure'?{preference}:{})};
 }
 
@@ -295,7 +286,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     setFileProblem('');
   }
 
-  async function send(message,observations,recommendation,chosenFiles=[]) {
+  async function send(message,observations,recommendation,chosenFiles=[],record) {
     const attached=chosenFiles.length>0;
     const content=message.trim() || (attached?'请分析本轮附件。':'');
     if(!content || lock.current) return;
@@ -308,11 +299,11 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const problem=attachmentModelIssue(selected,chosenFiles);
       if(problem || !trustedAttachmentEndpoint(catalog?.attachmentEndpoint)){setFileProblem(problem || '附件发送通道不可用。');return;}
     }
-    const key=JSON.stringify([model,selected.multiplier,content,observations,history.length,recommendation?.itemId,...chosenFiles.map(f=>f.id)]);
+    const key=JSON.stringify([model,selected.multiplier,content,observations,history.length,recommendation?.itemId,record?.payload,...chosenFiles.map(f=>f.id)]);
     let requestId;
     if(recommendation) {
       requestId=recommendationRetry?.key===key ? recommendationRetry.requestId : uid();
-      setRecommendationRetry({key,requestId,modelId:model,message:content,observations,...recommendation});
+      setRecommendationRetry({key,requestId,modelId:model,message:content,observations,...recommendation,...(record?{record}:{})});
     }else{
       if(retryTurn.current?.key!==key)retryTurn.current={key,id:uid()};
       requestId=retryTurn.current.id;
@@ -325,6 +316,11 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     try {
       const payload={message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,localDate:localDay(),
         ...(recommendation?{intent:recommendationIntent}:{}),requestId,history:history.slice(checkpoint?.coveredMessages || 0),...(checkpoint?{checkpoint}:{}),...(observations?{observations}: {})};
+      if(record){
+        payload.practiceRecord={skill:record.flow.skill,input:record.payload,...(record.steps?{steps:record.steps}:{})};
+        // 即使保存后的网络应答丢失，下一次操作也复用完全相同的事件内容和幂等键。
+        eventDrafts.current.set(record.key,record);
+      }
       const sentHistory=payload.history;
       log('assistant.chat.request',{message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,
         localDate:payload.localDate,requestId,...(recommendation?{intent:recommendationIntent}:{}),...(observations?{observations}:{}),
@@ -351,8 +347,16 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const suggested=answer.actions.find(action=>action.type==='skill' && SKILLS.some(row=>row.id===action.skill));
       if(recommendation && suggested && !(suggested.skill==='interactive_practice' && EXERCISES.some(card=>card.id===suggested.cardId)) &&
         !(suggested.skill==='sentence_analysis' && suggested.forRecommendation))throw Error('没有收到可开始的练习卡，请重试推荐。');
+      const recordResult=record && response.practiceRecord?.requestId===record.payload.requestId ? response.practiceRecord : null;
+      const saved=recordResult?.status==='saved' && typeof recordResult.eventId==='string' && Boolean(recordResult.eventId);
+      if(record && !recordResult)eventDrafts.current.delete(record.key);
+      if(recordResult && !saved){
+        eventDrafts.current.set(record.key,record);
+        answer.actions.push({type:'retry_practice_record',key:record.key});
+      }
       let replyFlow=flow;
-      const replaceSample=Boolean(recommendation?.itemId && recommendation.itemId===flow?.itemId && flow.forRecommendation);
+      const replaceSample=Boolean(recommendation?.itemId && recommendation.itemId===flow?.itemId && flow.forRecommendation
+        && (!record || saved) && suggested?.skill==='interactive_practice');
       const mayOpen=replaceSample || (view!=='capture' && view!=='plans');
       if(suggested && mayOpen)replyFlow=openSkill(suggested,answer.id);
       else if(recommendation && mayOpen){
@@ -365,6 +369,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const turns=recommendation ? [answer] : [{id:uid(),role:'user',content,...(attached?{attachmentCount:chosenFiles.length}:{})},answer];
       setConversation(v=>[...v,...turns]);
       setHistory(v=>[...v,{role:'user',content},{role:'assistant',content:response.reply,...(evidence?{evidence}:{})}]);
+      if(saved){
+        // 服务端事件回执来自鉴权写入结果，重放历史回复不会再次执行。
+        log('events.record',{input:record.payload,result:{eventId:recordResult.eventId}});
+        await showRecord(record,recordResult.eventId);
+        if(!suggested || !mayOpen)closeRecordedCard(record.flow);
+      }
       if(response.quota)setCatalog(c=>({...c,quota:response.quota}));
       if(!recommendation)setDraft('');
       if(attached){setFiles([]);setFileProblem('');}
@@ -409,53 +419,76 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       receiveState(result);note('练习计划已更新。');
     }finally{lock.current=false;if(alive.current)setBusy(false);}
   }
-  async function finish({flow:f,rows,effort,preference,interrupted,guided,selfReport}) {
-    if(lock.current)return;lock.current=true;setBusy(true);
+  /** 同一份本地快照供主动结束、助手提交与失败重试使用，快照不含音频。 */
+  function makeRecord(capture) {
+    if(!capture)return undefined;
+    const {flow:f,rows,effort,preference,interrupted,guided,selfReport}=capture;
+    const key=f.sessionId+':'+f.itemId+(interrupted?':paused':'');
+    const existing=eventDrafts.current.get(key);
+    if(existing?.receiptTemplate)return existing;
+    const good=rows.filter(r=>r.analysis?.quality.usable);
+    const a=good.at(-1)?.analysis, isPractice=f.skill==='interactive_practice';
+    const roundList=manifest(rows);
+    const title = f.skill === 'interactive_test' ? '持续元音与固定朗读' : isPractice ? f.exercise.title : '指定句朗读';
+    const notes = [title, interrupted ? '用户提前结束，本次费力度：'+effort : '',
+      guided ? guided.version+' · '+guidedSummary(guided) : '完成 '+good.length+' 次有效采集。'];
+    const reports = rows.flatMap((row,index)=>row.selfReport ? ['第 '+(index+1)+' 遍 '+selfReportText(row.selfReport)] : []);
+    // Keep the most recent observations inside the event note limit, including when there were many retries.
+    if(reports.length) notes.push(...reports.slice(-8));
+    else if(selfReport) notes.push(selfReportText(selfReport));
+    const details={
+      notes:notes.filter(Boolean).join(' ').slice(0,1500),
+      ...(isPractice?{practiceContent:f.exercise.title,exerciseId:f.exercise.id}:{}),
+      ...(a?{materialId:a.materialId,algorithmVersion:a.algorithmVersion,
+        durationSeconds:a.durationSec,coverage:a.quality.voicedCoverage,
+        metrics:eventMetrics(a)}:{}),
+      effort,preference,rounds:roundList
+    };
+    const payload=existing?.payload || {type:isPractice?'self_practice':'self_test',date:f.date || localDay(),details,requestId:f.eventRequestId || uid(),
+      ...(f.linked && !interrupted?{link:{sessionId:f.sessionId,itemId:f.itemId,...(f.planId?{planId:f.planId}:{})}}:{})};
+    return {key,flow:f,interrupted,payload,...(capture.steps?{steps:capture.steps}:{}),
+      receiptTemplate:buildVoicePracticeReceipt({title,notes:payload.details.notes,rows})};
+  }
+
+  async function showRecord(draft,eventId) {
+    const {flow:f,payload,interrupted}=draft;
+    if(typeof eventId!=='string' || !eventId)throw Error('没有收到练习记录编号。');
+    eventDrafts.current.set(draft.key,{...draft,eventId});
+    const report={id:uid(),role:'assistant',model:'本机练习记录',
+      content:'已保存本次'+(payload.type==='self_practice'?'练习':'测试')+'事件。记录编号 '+eventId,
+      receipt:{...draft.receiptTemplate,eventId},boundary:boundary('local')};
+    setConversation(messages=>messages.some(m=>m.receipt?.eventId===eventId)?messages:[...messages,report]);
+    if(!f.linked)return;
+    if(interrupted){note('这项练习已暂停，可以在「今天的练习」里继续。');return;}
     try {
-      const key=f.sessionId+':'+f.itemId+(interrupted?':paused':'');
-      const existing=eventDrafts.current.get(key);
-      const good=rows.filter(r=>r.analysis?.quality.usable);
-      const a=good.at(-1)?.analysis, isPractice=f.skill==='interactive_practice';
-      const roundList=manifest(rows);
-      const title = f.skill === 'interactive_test' ? '持续元音与固定朗读' : isPractice ? f.exercise.title : '指定句朗读';
-      const notes = [title, interrupted ? '用户提前结束，本次费力度：'+effort : '',
-        guided ? guided.version+' · '+guidedSummary(guided) : '完成 '+good.length+' 次有效采集。'];
-      const reports = rows.flatMap((row,index)=>row.selfReport ? ['第 '+(index+1)+' 遍 '+selfReportText(row.selfReport)] : []);
-      // Keep the most recent observations inside the event note limit, including when there were many retries.
-      if(reports.length) notes.push(...reports.slice(-8));
-      else if(selfReport) notes.push(selfReportText(selfReport));
-      const details={
-        notes:notes.filter(Boolean).join(' ').slice(0,1500),
-        ...(isPractice?{practiceContent:f.exercise.title,exerciseId:f.exercise.id}:{}),
-        ...(a?{materialId:a.materialId,algorithmVersion:a.algorithmVersion,
-          durationSeconds:a.durationSec,coverage:a.quality.voicedCoverage,
-          metrics:eventMetrics(a)}:{}),
-        effort,preference,rounds:roundList
-      };
-      const payload=existing?.payload || {type:isPractice?'self_practice':'self_test',date:f.date || localDay(),details,requestId:f.eventRequestId || uid(),
-        ...(f.linked && !interrupted?{link:{sessionId:f.sessionId,itemId:f.itemId,...(f.planId?{planId:f.planId}:{})}}:{})};
-      eventDrafts.current.set(key,{payload});
-      const receipt=await call('events.record',payload);
-      if(guided)log('exercise.completed',{exerciseId:f.exercise?.id,guided,selfReport});
-      if(f.linked && !interrupted) {
-        const current=await call('state.get',{});const sess=current.session;
-        if(sess?.id===f.sessionId && !sess.completedItemIds.includes(f.itemId)){
-          const completed=[...sess.completedItemIds,f.itemId];const next=sess.items.find(it=>!completed.includes(it.id));
-          const merged=new Map([...(sess.rounds || []),...roundList].map(r=>[r.id,r]));
-          const revised={...sess,completedItemIds:completed,rounds:[...merged.values()]};
-          if(next)revised.activeItemId=next.id;else delete revised.activeItemId;
-          try {receiveState(await call('session.save',{expectedRevision:current.revision,session:revised}));}
-          catch {receiveState(current);note('事件已保存，计划进度将在打开「今天的练习」时按事件核对。');}
-        }else receiveState(current);
-      }
-      const completed = buildVoicePracticeReceipt({eventId:receipt.eventId,title,notes:details.notes,rows});
-      const report = {id:uid(),role:'assistant',model:'本机练习记录',content:'已保存本次'+(isPractice?'练习':'测试')+'事件。记录编号 '+receipt.eventId,
-        receipt:completed,boundary:boundary('local')};
-      setConversation(messages=>[...messages,report]);
-      if(f.linked && interrupted)note('这项练习已暂停，可以在「今天的练习」里继续。');
-      setFlow(null);setView(f.linked?'plans':'');
-      if(f.linked)setSkillAfterId(addSkillCard({type:'skill',skill:'today_practice',label:'今天的练习'}));
-    }finally {lock.current=false;if(alive.current)setBusy(false);}
+      const current=await call('state.get',{}), sess=current.session;
+      if(sess?.id!==f.sessionId || sess.completedItemIds.includes(f.itemId)){receiveState(current);return;}
+      const completed=[...sess.completedItemIds,f.itemId], next=sess.items.find(it=>!completed.includes(it.id));
+      const merged=new Map([...(sess.rounds || []),...payload.details.rounds].map(r=>[r.id,r]));
+      const revised={...sess,completedItemIds:completed,rounds:[...merged.values()]};
+      if(next)revised.activeItemId=next.id;else delete revised.activeItemId;
+      receiveState(await call('session.save',{expectedRevision:current.revision,session:revised}));
+    }catch{note('事件已保存，计划进度将在打开「今天的练习」时按事件核对。');}
+  }
+  function closeRecordedCard(f) {
+    if(flow?.itemId!==f.itemId || flow.sessionId!==f.sessionId)return;
+    setFlow(null);setView(f.linked?'plans':'');
+    if(f.linked)setSkillAfterId(addSkillCard({type:'skill',skill:'today_practice',label:'今天的练习'}));
+  }
+  async function saveRecordDraft(draft) {
+    if(lock.current || !draft)return;
+    lock.current=true;setBusy(true);
+    try{
+      eventDrafts.current.set(draft.key,draft);
+      const {eventId}=await call('events.record',draft.payload);
+      await showRecord(draft,eventId);
+      closeRecordedCard(draft.flow);
+    }finally{lock.current=false;if(alive.current)setBusy(false);}
+  }
+  async function finish(capture) {
+    const draft=makeRecord(capture);
+    await saveRecordDraft(draft);
+    if(capture.guided)log('exercise.completed',{exerciseId:capture.flow.exercise?.id,guided:capture.guided,selfReport:capture.selfReport});
   }
   function boundary(modelId=model,activeSkill=flow) {
     return {auditEnd:audit.current.length, recordedAt:new Date().toISOString(),modelId,
@@ -499,15 +532,15 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
         else setError('当前版本无法打开该计划项目。请在计划编辑器中选择支持的练习卡。');}}/>}
     {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId+':'+panelVersion} flow={flow} attempts={attempts} busy={allBusy} onFeedback={openCardFeedback}
       recommendationCost={selected?.multiplier} onEffortChange={effort=>setFlow(f=>f?{...f,effort}:f)}
-      onRecommend={(current,previous,effort,preference)=>send(sampleRecommendation,
-        recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId})}
-      onAttempt={updateAttempt} onAskWord={message=>send(message)} onClose={()=>{setView('');setFlow(null);}} onCommit={finish}
-      onAsk={(obs,self)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。'+selfReportText(self.selfReport)+'请根据这轮实测给出一个具体调整和回听方法。',obs)}/>}
+      onRecommend={(current,previous,effort,preference,capture)=>send(sampleRecommendation,
+        recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId},[],makeRecord(capture))}
+      onAttempt={updateAttempt} onAskWord={(message,capture)=>send(message,undefined,undefined,[],makeRecord(capture))} onClose={()=>{setView('');setFlow(null);}} onCommit={finish}
+      onAsk={(obs,self,capture)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。'+selfReportText(self.selfReport)+'请根据这轮实测给出一个具体调整和回听方法。',obs,undefined,[],makeRecord(capture))}/>}
   </>;
   function retryRecommendation() {
     if(!recommendationRetry)return;
-    const {message,observations,itemId}=recommendationRetry;
-    void send(message,observations,itemId?{itemId}:{});
+    const {message,observations,itemId,record}=recommendationRetry;
+    void send(message,observations,itemId?{itemId}:{},[],record);
   }
   function closeFeedback(){
     setFeedback(null);
@@ -529,7 +562,10 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
               <button type="button" className={btn} key={i} disabled={allBusy} onClick={()=>launch(action.skill,action.cardId,m.id,action)}>
                 {view==='capture' || view==='plans'?'切换到':'打开'}{action.label || '练习卡'}
               </button>)
-            : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
+            : action.type==='retry_practice_record' && !eventDrafts.current.get(action.key)?.eventId ? <div key={i} role="status" className="space-y-1">
+              <p>练习记录还未确认保存。</p><button className={btn} disabled={allBusy}
+                onClick={()=>saveRecordDraft(eventDrafts.current.get(action.key)).catch(e=>setError(diagnostic(e)))}>重试保存记录</button>
+            </div> : action.type==='proposal' ? <Proposal key={i} action={action} disabled={allBusy} proposalId={m.id} receipt={m.submitted} onApply={apply}
               onSaved={()=>setConversation(v=>v.map(row=>row.id===m.id?{...row,submitted:true}:row))}/> : null)}>
     {feedback && <VoiceFeedbackDialog key={startId+':'+(feedback.cardSnapshot?.feedbackTarget.itemId || reply?.id || 'history')}
       cardSnapshot={feedback.cardSnapshot} reply={reply} threadId={startId}
