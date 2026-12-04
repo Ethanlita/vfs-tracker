@@ -220,7 +220,7 @@ export function voiceAssistantPreview() {
             const history = await fixture.dispatch(profile,'events.query', { limit:5 });
             await progress?.record('analyze');
             const answer = input.observations
-              ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
+              ? '我看到了这轮测量。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
               : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
             send(res, 200, { success:true, reply:answer, model:'本机示范回复', quota, citations:[],
               actions:[{ type:'skill', skill:'today_practice', label:'继续示例计划' }],

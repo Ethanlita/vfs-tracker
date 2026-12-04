@@ -427,7 +427,7 @@ test('导入的 WAV 缺少候选字界时可以在本机波形上划定、回听
   await expect(work.getByText('已手动标记每个字。')).toBeVisible({ timeout:20000 });
   await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(10);
   await work.getByRole('button', { name:'试听第 10 字 江' }).press('Enter');
-  await expect(work.getByText(/「江」1\.26–1\.38 秒/)).toBeVisible();
+  await expect(work.getByRole('region', { name:'「江」的测量' }).getByText('1.26–1.38 秒', { exact:true })).toBeVisible();
 });
 
 test('模型打开的练习卡反馈包含之后产生的字界状态，手动打开的卡片也可单独反馈', async ({ page }, testInfo) => {
@@ -527,7 +527,7 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await digestReplay.dispose();
   await expect(page.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
   await transcript.getByRole('button', { name:'发送本轮实测，请模型给建议' }).click();
-  const measurementReply = replies.filter({ hasText:'这轮测量已记录' });
+  const measurementReply = replies.filter({ hasText:'我看到了这轮测量' });
   await expect(measurementReply).toBeVisible();
   const laterMessage = '这条消息发生在我想反馈的回复之后';
   await sendText(page, laterMessage);
@@ -558,7 +558,7 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   expect(detail.data.text).toBe('我想复查最后一个字的边界');
   expect(detail.data.context.conversation.some(m => m.content === '帮我看看今天的计划')).toBe(true);
   expect(detail.data.context.conversation.some(m => m.content === laterMessage)).toBe(false);
-  expect(detail.data.context.conversation.at(-1).content).toMatch(/这轮测量已记录/);
+  expect(detail.data.context.conversation.at(-1).content).toMatch(/我看到了这轮测量/);
   expect(detail.data.context.feedbackTarget.replyId).toBe(detail.data.context.conversation.at(-1).id);
   expect(detail.data.context.feedbackTarget.threadId).toBeTruthy();
   expect(detail.data.context.recordings[0].analysis.syllables).toHaveLength(10);
