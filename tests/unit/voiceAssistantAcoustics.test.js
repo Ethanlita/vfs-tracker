@@ -236,6 +236,14 @@ describe('local fixed-material voice measurements', () => {
   it('keeps longest continuous phonation separate from total voiced seconds', () => {
     const rate = 16000;
     const r = analyzeVoiceSample(pulses(rate, [[0.1,0.7,175],[1.0,1.6,210]]), rate, 'a');
+    // 波形上的有声条与统计使用同一组帧，不能跨过中间静音。
+    const runs = r.voicedRegions;
+    expect(runs).toHaveLength(2);
+    expect(runs[0][1]).toBeLessThan(.8);
+    expect(runs[1][0]).toBeGreaterThan(.9);
+    const seconds = runs.map(([start,end])=>end-start);
+    expect(seconds.reduce((sum,sec)=>sum+sec,0)).toBeCloseTo(r.summary.voicedSec,3);
+    expect(Math.max(...seconds)).toBeCloseTo(r.summary.longestVoicedSec,3);
     expect(r.summary.voicedSec).toBeGreaterThan(1.05);
     expect(r.summary.longestVoicedSec).toBeLessThan(0.66);
     expect(r.summary.longestVoicedSec).toBeGreaterThan(0.48);

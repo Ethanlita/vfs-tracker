@@ -14,27 +14,44 @@ export function localDay() {
   return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
 }
 
-export function measuredEvidence(sample) {
-  return {medianF0Hz:sample.quality.pitchComparable ? sample.summary.medianF0Hz : null,rmsDbfs:sample.summary.rmsDbfs,voicedCoverage:sample.quality.voicedCoverage};
-}
-
-/**
- * 选练习卡可以参考一遍录音中实际检出的基频。只有适合比较的整段才分享音高分位数。
- * @param {object} sample 本地分析结果。
- * @returns {object} 可发送给推荐服务的测量摘要。
- */
-export function recommendationMetrics(sample) {
-  const values = measuredEvidence(sample);
-  const { medianF0Hz, voicedSec, p10F0Hz, p90F0Hz } = sample.summary;
-  if (sample.quality.pitchComparable === true) {
-    if (Number.isFinite(p10F0Hz) && Number.isFinite(p90F0Hz) && Number.isFinite(medianF0Hz) &&
-        p10F0Hz >= 25 && p10F0Hz <= medianF0Hz && medianF0Hz <= p90F0Hz && p90F0Hz <= 1500) {
-      return { ...values, p10F0Hz, p90F0Hz };
-    }
-  } else if (sample.quality.usable === true && Number.isFinite(medianF0Hz) && Number.isFinite(voicedSec)) {
-    return { ...values, detectedMedianF0Hz: medianF0Hz, voicedSec };
+/** 统一给点评和推荐提供同一遍的测量。部分有声只报告实际检出的音高。 */
+export function measuredEvidence(sample, material) {
+  const {quality, summary, alignment} = sample;
+  const values = {rmsDbfs:summary.rmsDbfs, voicedCoverage:quality.voicedCoverage};
+  for (const [key, value] of Object.entries({durationSec:sample.durationSec, longestVoicedSec:summary.longestVoicedSec,
+    voicedSec:summary.voicedSec})) {
+    if (Number.isFinite(value)) values[key] = value;
+  }
+  if (quality.usable && Number.isFinite(summary.medianF0Hz)) {
+    if (quality.pitchComparable) {
+      values.medianF0Hz = summary.medianF0Hz;
+      const {p10F0Hz, p90F0Hz} = summary;
+      if (p10F0Hz >= 25 && p10F0Hz <= values.medianF0Hz && p90F0Hz >= values.medianF0Hz && p90F0Hz <= 1500) {
+        Object.assign(values, {p10F0Hz, p90F0Hz});
+      }
+    } else if (Number.isFinite(summary.voicedSec)) values.detectedMedianF0Hz = summary.medianF0Hz;
+  }
+  if (material?.syllables?.length > 1 && alignment?.status) {
+    values.alignmentStatus = alignment.status;
+    values.expectedBoundaries = material.syllables.length - 1;
+    if (Array.isArray(alignment.candidateBoundarySec)) values.candidateBoundaries = alignment.candidateBoundarySec.length;
   }
   return values;
+}
+
+export const effortLabels = {easy:'轻松', some:'稍费力', high:'很费力', pain:'疼痛'};
+export const preferenceLabels = {previous:'更喜欢上一遍', current:'更喜欢这一遍', same:'两遍差不多', undecided:'暂时听不出偏好'};
+
+/** 明确选择才是自评。回听偏好属于当前这一对录音。 */
+export function chosenRatings(effort, preference) {
+  return {...(Object.hasOwn(effortLabels, effort) ? {effort} : {}),
+    ...(Object.hasOwn(preferenceLabels, preference) ? {preference} : {})};
+}
+
+/** 只用用户确实选过的选项生成可见消息。 */
+export function ratingsText({effort, preference}) {
+  return (effortLabels[effort] ? '这遍读起来' + effortLabels[effort] + '。' : '') +
+    (preferenceLabels[preference] ? '回听两遍后的感受是「' + preferenceLabels[preference] + '」。' : '');
 }
 
 export function numberText(value, digits = 0) {

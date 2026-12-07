@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createTemporaryAudioContext, getSharedAudioContext } from '../utils/audioContextManager.js';
 
-/** 将录音或本机导入文件解码成声学分析和波形编辑共用的单声道采样。 */
+/** 将本机录音解码成声学分析和波形编辑共用的单声道采样。 */
 export async function decodeMono(blob) {
   if (!blob.size || blob.size > 32 * 1024 * 1024) throw Error('这次录音无效或超过 32 MB，请重新录制。');
   const { context, close } = createTemporaryAudioContext();

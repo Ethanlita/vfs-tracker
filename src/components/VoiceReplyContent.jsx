@@ -59,6 +59,18 @@ function ReplyAction({ label, hint = label, buttonRef, children, ...buttonProps 
   </span>;
 }
 
+/** 对话与练习卡使用相同的反馈图标和焦点提示，调用方决定反馈对象。 */
+export function VoiceFeedbackAction({label, onClick}) {
+  return <ReplyAction label={label} onClick={onClick}><MessageSquare size={16} aria-hidden="true" /></ReplyAction>;
+}
+
+/** 卡片反馈保留独立的无障碍名称和本卡诊断上下文。 */
+export function PracticeFeedbackAction({onClick}) {
+  return <div className="vc-reply-actions" role="group" aria-label="练习卡操作">
+    <VoiceFeedbackAction label="反馈这张练习卡" onClick={onClick}/>
+  </div>;
+}
+
 /** 每条助手回复可复制原文、反馈；可回滚的末轮由会话组件确定。 */
 export function VoiceReplyActions({ content, onFeedback, onRollback, rollbackDisabled = false, rollbackReason }) {
   const [copyState, setCopyState] = useState('');
@@ -92,9 +104,7 @@ export function VoiceReplyActions({ content, onFeedback, onRollback, rollbackDis
       <ReplyAction onClick={copy} buttonRef={copyButton} label="复制这条回复">
         {copyState === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
       </ReplyAction>
-      <ReplyAction onClick={onFeedback} label="反馈这条回复">
-        <MessageSquare size={16} aria-hidden="true" />
-      </ReplyAction>
+      <VoiceFeedbackAction onClick={onFeedback} label="反馈这条回复"/>
       {(onRollback || rollbackReason) && <ReplyAction onClick={onRollback}
         disabled={rollbackDisabled || !onRollback || Boolean(rollbackReason)}
         label="回滚上一轮" hint={rollbackReason || '回滚上一轮'}

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateTurn } from '../../../lambda-functions/gemini-proxy/voiceAssistant.mjs';
-import { recommendationMetrics } from '../../../src/components/VoiceAssistantSkills.js';
+import { measuredEvidence } from '../../../src/components/VoiceAssistantSkills.js';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 
 vi.mock('../../../src/components/Recorder.jsx',()=>({
@@ -207,11 +207,11 @@ describe('VoiceAssistantWorkspace',()=>{
   it('shares the detected pitch only for a usable partial sample, without comparable percentiles',()=>{
     const sample={quality:{usable:true,pitchComparable:false,voicedCoverage:0.45},
       summary:{medianF0Hz:270,p10F0Hz:145,p90F0Hz:305,rmsDbfs:-23.8,voicedSec:0.512}};
-    expect(recommendationMetrics(sample)).toEqual({
-      medianF0Hz:null,detectedMedianF0Hz:270,voicedCoverage:0.45,rmsDbfs:-23.8,voicedSec:0.512,
+    expect(measuredEvidence(sample)).toEqual({
+      detectedMedianF0Hz:270,voicedCoverage:0.45,rmsDbfs:-23.8,voicedSec:0.512,
     });
     sample.quality.usable=false;
-    expect(recommendationMetrics(sample)).not.toHaveProperty('detectedMedianF0Hz');
+    expect(measuredEvidence(sample)).not.toHaveProperty('detectedMedianF0Hz');
   });
 
   it('requests a recommendation once from the menu, preserving the unfinished message until the selected card appears', async () => {
@@ -324,10 +324,40 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(await screen.findByRole('button',{name:'用这次测量推荐'}));
     await screen.findByText('请再试一遍。');
     expect(screen.getByRole('heading',{name:'本轮实测'})).toBeVisible();
-    expect(screen.getByRole('button',{name:'结束并记录'})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:'结束并记录'})).toBeNull();
     expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
   });
-  it('collects four materials and makes one private recording-summary event, without an audio blob or chat request',async()=>{
+  it('保留已点评的一句话供再录，对比偏好只随所选的两遍发送，同卡不会重复保存',async()=>{
+    const {request,chat}=setup();
+    await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
+    fireEvent.click(screen.getByRole('button',{name:'分析一句话',exact:true}));
+    const record=()=>fireEvent.click(screen.getByRole('button',{name:'录制测试音'}));
+    const coach=()=>screen.getByRole('button',{name:'发送本轮实测，请模型给建议'});
+    record();
+    await screen.findByRole('heading',{name:'本轮实测'});
+    expect(screen.queryByLabelText('两遍回听偏好')).toBeNull();
+    chat.mockImplementationOnce(async turn=>({success:true,reply:'回听句尾。',practiceRecord:{
+      status:'saved',requestId:turn.practiceRecord.input.requestId,eventId:'standalone-test'}}));
+    fireEvent.click(coach());
+    await screen.findByText(/已保存本次测试事件/);
+    expect(chat.mock.calls[0][0].observations).not.toHaveProperty('preference');
+    expect(chat.mock.calls[0][0].observations).not.toHaveProperty('effort');
+    record();
+    const choice=await screen.findByLabelText('两遍回听偏好');
+    expect(choice).toHaveValue('');
+    fireEvent.change(choice,{target:{value:'current'}});
+    chat.mockResolvedValueOnce({success:true,reply:'再听听这两遍的句尾。'});
+    fireEvent.click(coach());
+    await screen.findByText('再听听这两遍的句尾。');
+    const compared=chat.mock.calls[1][0];
+    expect(compared.observations).toMatchObject({preference:'current',previous:{rmsDbfs:-12},current:{rmsDbfs:-12}});
+    expect(compared.message).toContain('更喜欢这一遍');
+    expect(compared.practiceRecord).toBeUndefined();
+    record();
+    await waitFor(()=>expect(screen.getByLabelText('两遍回听偏好')).toHaveValue(''));
+    expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
+  });
+  it('collects four materials and offers a private event only to the analyzing model',async()=>{
     const {request,chat}=setup();
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'交互式嗓音测试',exact:true}));
@@ -342,13 +372,19 @@ describe('VoiceAssistantWorkspace',()=>{
       if(step<3)fireEvent.click(screen.getByRole('button',{name:'继续下一项'}));
     }
     expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button',{name:'结束测试并记录'}));
-    await waitFor(()=>expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(1));
-    const payload=request.mock.calls.find(([op])=>op==='events.record')[1];
+    chat.mockImplementationOnce(async turn=>({success:true,reply:'请回听句尾。',
+      practiceRecord:{status:'saved',requestId:turn.practiceRecord.input.requestId,eventId:'completed-test'}}));
+    fireEvent.click(screen.getByRole('button',{name:'发送本轮实测，请模型给建议'}));
+    await screen.findByText(/已保存本次测试事件/);
+    const sent = chat.mock.calls[0][0];
+    const payload = validateTurn(sent).practiceRecord.input;
+    expect(sent.message).toContain('他去无锡市，我到黑龙江');
+    expect(JSON.stringify(sent)).not.toMatch(/unknown|unsure/);
     expect(payload.type).toBe('self_test');
     expect(payload.details.rounds.map(r=>r.materialId)).toEqual(['a','i','u','wuxi']);
     expect(payload.details.rounds.every(r=>r.usable && r.algorithmVersion==='test-1')).toBe(true);
     expect(JSON.stringify(payload)).not.toContain('audio/wav');
-    expect(chat).not.toHaveBeenCalled();
+    expect(chat).toHaveBeenCalledOnce();
+    expect(request.mock.calls.filter(([op])=>op==='events.record')).toHaveLength(0);
   });
 });

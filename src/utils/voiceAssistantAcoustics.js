@@ -111,6 +111,17 @@ function measureFrames(raw, rate, narrow) {
   return { frames, clippedFraction: raw.length ? clipped / raw.length : 0 };
 }
 
+/** 将整段统计已经采纳的相邻帧合并，保留静音间隔与原始录音时间。 */
+function voicedRegions(frames) {
+  const spans = [];
+  for (const {start, end} of frames) {
+    const last = spans.at(-1);
+    if (last && last[1] === start) last[1] = end;
+    else spans.push([start, end]);
+  }
+  return spans;
+}
+
 function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.length / rate) {
   const activeDb = Math.max(-62, (quantile(frames.map(f => f.db), 0.90) ?? -120) - 35);
   const active = frames.filter(f => f.db >= activeDb);
@@ -651,7 +662,7 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   const proposed = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole, narrow));
   const status = proposed.bounds ? (manual ? 'manual' : 'candidate') : 'unavailable';
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
-    quality: whole.quality, summary: whole.summary,
+    quality: whole.quality, summary: whole.summary, voicedRegions: voicedRegions(whole.reliable),
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
       method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v4'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),

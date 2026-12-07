@@ -78,7 +78,7 @@ const catalog = { defaultModelId: 'fixture', models: [
 ], quota };
 
 // Run the real recommendation lookup and tool validation. Only the provider and quota ledger are local fixtures.
-async function previewRecommendation(fixture, profile, input) {
+async function previewPracticeTurn(fixture, profile, input) {
   const { dispatchVoiceAssistant } = await loadService('voiceAssistantService');
   const reason = '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
   const nextCheck = '回听两遍「递给你」，记下偏好和费力度。';
@@ -99,7 +99,7 @@ async function previewRecommendation(fixture, profile, input) {
           if (tools.some(tool => tool.name === 'complete_current_practice')) {
             calls.push({ id:'preview-finish', name:'complete_current_practice', args:{} });
           }
-          calls.push({ id:'preview-card', name:'open_skill', args:{
+          if (input.intent === 'exercise_recommendation') calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
           } });
           return { model, text:'', calls };
@@ -207,8 +207,8 @@ export function voiceAssistantPreview() {
           send(res, 200, { success:true, stages }); return;
         }
         if (op === 'catalog') { send(res, 200, catalog); return; }
-        if (op === 'chat' && input.intent === 'exercise_recommendation') {
-          const { status, body } = await previewRecommendation(fixture, profile, input);
+        if (op === 'chat' && (input.practiceRecord || input.intent === 'exercise_recommendation')) {
+          const { status, body } = await previewPracticeTurn(fixture, profile, input);
           send(res, status, body); return;
         }
         if (op === 'chat') {

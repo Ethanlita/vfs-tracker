@@ -9,12 +9,13 @@ import { practiceCoachCatalog } from '../utils/practiceCoachBridge.js';
 import VoiceAssistantPlans from './VoiceAssistantPlans.jsx';
 import VoiceFeedbackDialog from './VoiceFeedbackDialog.jsx';
 import VoiceConversationView from './VoiceConversationView.jsx';
-import { useVoiceThreads } from '../hooks/useVoiceThreads.js';
+import { summarizeVoiceAttempt, useVoiceThreads } from '../hooks/useVoiceThreads.js';
 import VoiceAssistantCapture from './VoiceAssistantCapture.jsx';
 import VoicePracticeReceipt from './VoicePracticeReceipt.jsx';
 import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
-import { EXERCISES, SKILLS, localDay, recommendationMetrics } from './VoiceAssistantSkills.js';
+import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
+import { EXERCISES, SKILLS, localDay, measuredEvidence, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
 const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
@@ -41,9 +42,10 @@ const sampleRecommendation = '用户选择了「用这次测量推荐」。请�
 function recommendationObservations(row, previous, effort, preference) {
   const a=row?.analysis;
   if(!a?.materialId || !a.algorithmVersion || !a.quality || !a.summary)return undefined;
-  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:recommendationMetrics(a),
-    ...(previous?{previous:recommendationMetrics(previous.analysis)}:{}),
-    ...(effort?{effort}:{}),...(preference && preference!=='unsure'?{preference}:{})};
+  const material = VOICE_MATERIALS.find(m => m.id === a.materialId);
+  return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:measuredEvidence(a,material),
+    ...(previous?{previous:measuredEvidence(previous.analysis,material)}:{}),
+    ...chosenRatings(effort,previous ? preference : undefined)};
 }
 
 function recentRecommendationObservations(rows, drafts, active) {
@@ -57,14 +59,14 @@ function recentRecommendationObservations(rows, drafts, active) {
   if(!row?.analysis)return undefined;
   const previous=row.analysis.quality?.usable && recent.slice(0,-1).reverse().find(r=>r.analysis?.quality?.usable &&
     r.analysis.materialId===row.analysis.materialId && r.analysis.algorithmVersion===row.analysis.algorithmVersion);
-  const saved=[...drafts.values()].reverse().find(d=>d.payload?.details?.rounds?.some(r=>r.id===row.id))?.payload.details;
-  const effort=active?.itemId===row.itemId ? active.effort || saved?.effort : saved?.effort;
-  return recommendationObservations(row,previous,effort,saved?.preference);
+  const saved=[...drafts.values()].reverse().find(d=>d.payload?.details?.rounds?.at(-1)?.id===row.id)?.payload.details;
+  const effort=active?.itemId===row.itemId ? active.effort : saved?.effort;
+  // 单遍费力度随最新录音。只有刚才回听的同一对录音才沿用已填偏好。
+  const compared=saved?.rounds?.filter(r=>r.usable && r.materialId===row.materialId && r.algorithmVersion===row.analysis.algorithmVersion);
+  const preference=previous && compared?.at(-2)?.id===previous.id ? saved.preference : undefined;
+  return recommendationObservations(row,previous,effort,preference);
 }
 
-function stripAudio(row) {
-  const {blob, ...record} = row; return {...record, hasRecording: Boolean(blob || row.hasRecording)};
-}
 function guidedSummary(guided) {
   const values = list => (list || []).map(value => Number.isFinite(value) ? Number(value.toFixed(2)) : '缺测').join('、');
   if (guided.mode === 'breathing') return '本人确认完成 ' + guided.completedSteps + ' 步，体感为' + ({easy:'轻松',some:'稍费力',high:'很费力或头晕',pain:'疼痛'}[guided.comfort] || '尚未填写') + '。';
@@ -317,7 +319,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const payload={message:content,modelId:model,expectedPoints:selected.multiplier,timezone:dayFormatter,localDate:localDay(),
         ...(recommendation?{intent:recommendationIntent}:{}),requestId,history:history.slice(checkpoint?.coveredMessages || 0),...(checkpoint?{checkpoint}:{}),...(observations?{observations}: {})};
       if(record){
-        payload.practiceRecord={skill:record.flow.skill,input:record.payload,...(record.steps?{steps:record.steps}:{})};
+        payload.practiceRecord={skill:record.flow.skill,input:record.payload,...(record.steps?{steps:record.steps}:{}),...(record.breathing?{breathing:record.breathing}:{})};
         // 即使保存后的网络应答丢失，下一次操作也复用完全相同的事件内容和幂等键。
         eventDrafts.current.set(record.key,record);
       }
@@ -350,7 +352,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       const recordResult=record && response.practiceRecord?.requestId===record.payload.requestId ? response.practiceRecord : null;
       const saved=recordResult?.status==='saved' && typeof recordResult.eventId==='string' && Boolean(recordResult.eventId);
       if(record && !recordResult)eventDrafts.current.delete(record.key);
-      if(recordResult && !saved){
+      if(recordResult?.status==='retry'){
         eventDrafts.current.set(record.key,record);
         answer.actions.push({type:'retry_practice_record',key:record.key});
       }
@@ -373,7 +375,9 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
         // 服务端事件回执来自鉴权写入结果，重放历史回复不会再次执行。
         log('events.record',{input:record.payload,result:{eventId:recordResult.eventId}});
         await showRecord(record,recordResult.eventId);
-        if(!suggested || !mayOpen)closeRecordedCard(record.flow);
+        // 自选朗读可继续录第二遍和回听；同一张已保存的卡只会产生一个事件。
+        if((!suggested || !mayOpen) && (record.flow.skill!=='sentence_analysis' || record.flow.linked || recommendation))
+          closeRecordedCard(record.flow);
       }
       if(response.quota)setCatalog(c=>({...c,quota:response.quota}));
       if(!recommendation)setDraft('');
@@ -402,7 +406,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   function updateAttempt(row) {
     const existing=attemptsRef.current;const i=existing.findIndex(r=>r.id===row.id);
     const next=i<0?[...existing,row]:existing.map((r,j)=>i===j?row:r);attemptsRef.current=next;setAttempts(next);
-    log('audio.'+row.status,stripAudio(row));
+    log('audio.'+row.status,summarizeVoiceAttempt(row));
   }
   async function apply(operation,input,requestId) {
     if(lock.current)throw Error('正在处理上一项。');
@@ -419,12 +423,13 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       receiveState(result);note('练习计划已更新。');
     }finally{lock.current=false;if(alive.current)setBusy(false);}
   }
-  /** 同一份本地快照供主动结束、助手提交与失败重试使用，快照不含音频。 */
+  /** 仅为本轮可完成的任务准备摘要，模型决定提交后复用同一快照重试。 */
   function makeRecord(capture) {
     if(!capture)return undefined;
     const {flow:f,rows,effort,preference,interrupted,guided,selfReport}=capture;
     const key=f.sessionId+':'+f.itemId+(interrupted?':paused':'');
     const existing=eventDrafts.current.get(key);
+    if(existing?.eventId)return undefined;
     if(existing?.receiptTemplate)return existing;
     const good=rows.filter(r=>r.analysis?.quality.usable);
     const a=good.at(-1)?.analysis, isPractice=f.skill==='interactive_practice';
@@ -442,11 +447,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       ...(a?{materialId:a.materialId,algorithmVersion:a.algorithmVersion,
         durationSeconds:a.durationSec,coverage:a.quality.voicedCoverage,
         metrics:eventMetrics(a)}:{}),
-      effort,preference,rounds:roundList
+      ...chosenRatings(effort,preference),rounds:roundList
     };
     const payload=existing?.payload || {type:isPractice?'self_practice':'self_test',date:f.date || localDay(),details,requestId:f.eventRequestId || uid(),
       ...(f.linked && !interrupted?{link:{sessionId:f.sessionId,itemId:f.itemId,...(f.planId?{planId:f.planId}:{})}}:{})};
-    return {key,flow:f,interrupted,payload,...(capture.steps?{steps:capture.steps}:{}),
+    return {key,flow:f,interrupted,payload,
+      ...(guided?.mode==='breathing' ? {breathing:{itemId:f.itemId,completedSteps:guided.completedSteps}} : {}),...(capture.steps?{steps:capture.steps}:{}),
       receiptTemplate:buildVoicePracticeReceipt({title,notes:payload.details.notes,rows})};
   }
 
@@ -485,11 +491,6 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       closeRecordedCard(draft.flow);
     }finally{lock.current=false;if(alive.current)setBusy(false);}
   }
-  async function finish(capture) {
-    const draft=makeRecord(capture);
-    await saveRecordDraft(draft);
-    if(capture.guided)log('exercise.completed',{exerciseId:capture.flow.exercise?.id,guided:capture.guided,selfReport:capture.selfReport});
-  }
   function boundary(modelId=model,activeSkill=flow) {
     return {auditEnd:audit.current.length, recordedAt:new Date().toISOString(),modelId,
       workspace:latestState.current,activeSkill,day};
@@ -509,7 +510,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
   function makeSnapshot(){
     return {schemaVersion:1,sessionId:startId,recordedAt:cutoff?.recordedAt,localDate:cutoff?.day,timezone:dayFormatter,
       conversation:messagesThroughReply.map(row=>{const message={...row};delete message.boundary;delete message.rollback;return message;}),toolCalls:toolsThroughReply,
-      workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(stripAudio),
+      workspace:cutoff?.workspace,activeSkill:cutoff?.activeSkill,recordings:scopedAttempts.map(summarizeVoiceAttempt),
       modelId:cutoff?.modelId,contextScope:cutoff?'through-selected-reply':'conversation-only'};
   }
   /** 在用户点击时锁定此卡片的白名单摘要，供预览、提交及失败重试共用。 */
@@ -534,8 +535,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       recommendationCost={selected?.multiplier} onEffortChange={effort=>setFlow(f=>f?{...f,effort}:f)}
       onRecommend={(current,previous,effort,preference,capture)=>send(sampleRecommendation,
         recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId},[],makeRecord(capture))}
-      onAttempt={updateAttempt} onAskWord={(message,capture)=>send(message,undefined,undefined,[],makeRecord(capture))} onClose={()=>{setView('');setFlow(null);}} onCommit={finish}
-      onAsk={(obs,self,capture)=>send('材料 '+obs.materialId+'。我标记的费力度是 '+self.effort+'，回听偏好是 '+self.preference+'。'+selfReportText(self.selfReport)+'请根据这轮实测给出一个具体调整和回听方法。',obs,undefined,[],makeRecord(capture))}/>}
+      onAttempt={updateAttempt} onAskWord={(message,capture)=>send(message,undefined,undefined,[],makeRecord(capture))} onClose={()=>{setView('');setFlow(null);}}
+      onAsk={(obs,self,capture)=>{
+        const material = VOICE_MATERIALS.find(m=>m.id===obs.materialId);
+        return send('我读了「'+(material?.text || obs.materialId)+'」。'+ratingsText(self)+selfReportText(self.selfReport)+
+          '请根据这轮实测，给我一个下一遍可以尝试的动作，并告诉我回听时听哪里。',obs,undefined,[],makeRecord(capture));
+      }}/>}
   </>;
   function retryRecommendation() {
     if(!recommendationRetry)return;

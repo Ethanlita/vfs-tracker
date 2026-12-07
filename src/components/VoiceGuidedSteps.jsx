@@ -1,7 +1,8 @@
 import { useRef, useEffect, useState } from 'react';
 import { getSharedAudioContext } from '../utils/audioContextManager.js';
 import { GUIDED_VERSION, pitchError } from '../utils/guidedVoicePractice.js';
-import { numberText } from './VoiceAssistantSkills.js';
+import { PracticeFeedbackAction } from './VoiceReplyContent.jsx';
+import { chosenRatings, ratingsText, numberText } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:bg-violet-50 disabled:opacity-50';
 const breathingSteps = [
@@ -10,21 +11,15 @@ const breathingSteps = [
   '再轻松呼吸一轮，比较这次和第一轮，哪一遍更省力？',
 ];
 
-export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange, onFeedback}) {
+export function BreathingPractice({flow, busy, onAskWord, onClose, onEffortChange, onFeedback}) {
   const [completed, setCompleted] = useState(0);
-  const [effort, setEffort] = useState(flow.effort || 'unknown');
-  const [error, setError] = useState('');
-  const saving = useRef(false);
+  const [effort, setEffort] = useState(chosenRatings(flow.effort).effort || '');
   const stop = ['high','pain'].includes(effort);
-  async function save() {
-    if (saving.current || busy) return;
-    saving.current = true;
-    try {
-      setError('');
-      await onCommit({ flow, rows:[], effort, preference:'unsure', interrupted:stop,
-        guided:{ mode:'breathing', version:GUIDED_VERSION, completedSteps:completed, comfort:effort, source:'self_report' } });
-    } catch (e) { setError(e.message); }
-    finally { saving.current = false; }
+  function askCoach() {
+    if (busy || stop || !effort || completed !== breathingSteps.length) return;
+    const guided = {mode:'breathing', version:GUIDED_VERSION, completedSteps:completed, comfort:effort, source:'self_report'};
+    onAskWord('我按卡片完成了三步呼吸练习。'+ratingsText({effort})+'请根据我的体感给出下一步。',
+      {flow, rows:[], effort, interrupted:false, guided});
   }
   return <section className="vc-task-card space-y-4" aria-label="基础呼吸练习">
     <header className="flex flex-wrap items-center justify-between gap-3">
@@ -40,15 +35,14 @@ export function BreathingPractice({flow, busy, onCommit, onClose, onEffortChange
     {completed === breathingSteps.length && <p role="status">三个步骤已完成，选一下这一轮的体感。</p>}
     <label className="vc-task-field">呼吸时的费力度 <select value={effort} disabled={busy}
       className="vc-task-select" onChange={e=>{setEffort(e.target.value);onEffortChange?.(e.target.value);}}>
-      <option value="unknown">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option>
+      <option value="">尚未选择</option><option value="easy">轻松</option><option value="some">稍费力</option>
       <option value="high">很费力或头晕</option><option value="pain">疼痛</option></select></label>
-    {stop && <p role="status">停在这里，回到自然呼吸。可以记录这次体感。</p>}
-    {(stop || completed === breathingSteps.length) && <button className="btn-primary" disabled={busy || effort==='unknown'} onClick={save}>
-      {stop?'结束并记录感受':'结束并记录'}</button>}
-    {error && <p role="alert">{error}</p>}
-    {onFeedback && <button type="button" className={btn} onClick={() => onFeedback({skill:flow.skill, title:flow.exercise.title,
+    {stop && <p role="status">停在这里，回到自然呼吸。</p>}
+    {!stop && completed === breathingSteps.length && <button className="btn-primary" disabled={busy || !effort} onClick={askCoach}>
+      请助手点评这轮呼吸</button>}
+    {onFeedback && <PracticeFeedbackAction onClick={() => onFeedback({skill:flow.skill, title:flow.exercise.title,
       exerciseId:flow.exercise.id, stage:'breathing', step:Math.min(completed+1,breathingSteps.length),
-      status:error ? 'failed' : 'practicing', attemptCount:0, ...(error ? {message:'保存本次练习失败。'} : {})})}>反馈这张练习卡</button>}
+      status:'practicing', attemptCount:0})}/>}
   </section>;
 }
 

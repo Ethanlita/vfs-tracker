@@ -79,10 +79,14 @@ export async function prepareRecommendation(turn, read) {
     const partial = hz(current.detectedMedianF0Hz) && current.voicedCoverage >= minDetectedCoverage &&
       current.voicedCoverage <= 1 && current.voicedSec >= minVoicedSec;
     if (!comparable && !partial) return {status:'sample',source:'current',coverage:current.voicedCoverage};
-    const evidence = {id:'current',source:'本轮采样',materialId:obs.materialId,algorithmVersion:obs.algorithmVersion,
+    const evidence = {id:'current',source:'本轮采样',materialId:obs.materialId,materialText:materials.get(obs.materialId),algorithmVersion:obs.algorithmVersion,
       coverage:current.voicedCoverage,rmsDbfs:current.rmsDbfs,effort:obs.effort,preference:obs.preference,
       hz:comparable ? current.medianF0Hz : current.detectedMedianF0Hz,
       statistic:comparable ? '基频中位数' : '已检出帧的基频中位数'};
+    // 选卡与普通点评共享整段测量和字界状态，原始时间轴留在本机。
+    for (const key of ['durationSec','voicedSec','longestVoicedSec','alignmentStatus','expectedBoundaries','candidateBoundaries']) {
+      if (current[key] !== undefined) evidence[key] = current[key];
+    }
     if (comparable) {
       Object.assign(evidence,spread(current.p10F0Hz,current.medianF0Hz,current.p90F0Hz));
       if (previous && hz(previous.medianF0Hz) && covered(previous.voicedCoverage)) evidence.previous = {
@@ -117,7 +121,7 @@ export async function prepareRecommendation(turn, read) {
     const d = row.details;
     evidence.push({id:'recent-'+(evidence.length+1),source:'近期记录',date:row.date,eventType:row.type,...sample,
       effort:['some','easy'].includes(d.effort) ? d.effort : undefined,
-      preference:['previous','current','same','A','B'].includes(d.preference) ? d.preference : undefined,
+      preference:['previous','current','same','undecided','A','B'].includes(d.preference) ? d.preference : undefined,
       exerciseId:ASSISTANT_EXERCISES.some(c => c.id === d.exerciseId) ? d.exerciseId : undefined});
     if (evidence.length === 3) break;
   }

@@ -44,29 +44,30 @@ beforeEach(()=>{
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
 describe('Recorder 请求和资源归属',()=>{
- it('一句话练习在等待授权和转码期间持续禁用导入，一次麦克风录音仍能完成分析',async()=>{
+ it('一句话练习在等待授权和转码期间持续锁定返回，一次麦克风录音仍能完成分析',async()=>{
   const permission=deferred(), conversion=deferred(), onAttempt=vi.fn();
   getUserMedia.mockReturnValueOnce(permission.promise);
   vi.spyOn(AudioContext.prototype,'decodeAudioData').mockImplementationOnce(()=>conversion.promise);
   vi.spyOn(acoustics,'analyzeVoiceSampleInWorker').mockResolvedValue({quality:{usable:true}});
   render(<VoiceAssistantCapture flow={{skill:'sentence_analysis',sessionId:'s',itemId:'sample'}}
     attempts={[]} onAttempt={onAttempt} />);
-  const upload=screen.getByLabelText('导入同一材料的 WAV');
+  expect(screen.queryByLabelText('导入同一材料的 WAV')).toBeNull();
+  const back=screen.getByRole('button',{name:'返回对话'});
   fireEvent.click(screen.getByRole('button',{name:'开始录音'}));
-  expect(upload).toBeDisabled();
+  expect(back).toBeDisabled();
   await act(async()=>permission.resolve(stream()));
   act(()=>recorders[0].ondataavailable({data:new Blob(['mic capture'])}));
   fireEvent.click(screen.getByRole('button',{name:'停止录音且继续'}));
-  expect(upload).toBeDisabled();
+  expect(back).toBeDisabled();
   let stopped;
   await act(async()=>{stopped=recorders[0].onstop();});
-  expect(upload).toBeDisabled();
+  expect(back).toBeDisabled();
   expect(onAttempt).not.toHaveBeenCalled();
   await act(async()=>{
    conversion.resolve({duration:1,length:4,sampleRate:48000,numberOfChannels:1,getChannelData:()=>new Float32Array(4)});
    await stopped;
   });
-  await waitFor(()=>expect(upload).toBeEnabled());
+  await waitFor(()=>expect(back).toBeEnabled());
   expect(onAttempt.mock.calls.map(([row])=>[row.source,row.status])).toEqual([
    ['microphone','analyzing'], ['microphone','analyzed']
   ]);

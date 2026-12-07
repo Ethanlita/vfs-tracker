@@ -3,7 +3,6 @@ import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { recordTones } from '../../e2e/helpers/voice-assistant-audio.js';
-import { rehearsalWave } from './rehearsal-wave.mjs';
 
 const preview = '/tests/browser/voice-assistant-preview/index.html';
 // Exercise the full production menu without calling a model provider.
@@ -260,10 +259,7 @@ test('推荐按本人实测选卡；助手可为部分有声的整句保留测�
   await page.reload();
   await expect(work.getByRole('heading', { name:'一句话嗓音分析' })).toBeVisible();
   expect(requests).toHaveLength(2);
-  const partial = Buffer.from(rehearsalWave(10, { unvoicedCount:5 }));
-  await work.getByLabel('导入同一材料的 WAV').setInputFiles({
-    name:'partial-pitch.wav', mimeType:'audio/wav', buffer:partial,
-  });
+  await recordTones(page, work, 10, { unvoicedCount:5 });
   await expect(work.getByRole('heading', { name:'本轮实测' })).toBeVisible();
   // 录音和本地测量本身不触发保存。用户点推荐后，由工具处理当前完整练习。
   expect((await fixtureCall(page, 'b', 'events.query')).data.events).toEqual([]);
@@ -300,7 +296,8 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await expect(page.getByRole('heading', { name: '轻哼与元音共鸣' })).toBeVisible();
   const work = page.getByRole('region', { name: '本轮声音任务' });
   await recordTones(page, work, 3);
-  await work.getByRole('button', { name: '结束并记录', exact:true }).click();
+  await recordTones(page, work, 3);
+  await work.getByRole('button', { name: '发送本轮实测，请模型给建议' }).click();
   const plans = page.getByRole('region', { name: '练习计划' });
   await expect(plans.getByText('本组进度 1 / 2')).toBeVisible();
   await page.reload();
@@ -317,39 +314,38 @@ test('完成第一项，刷新并切换示例账户以后从第二项继续', as
   await work.getByRole('button', { name:'继续下一步' }).click();
   await expect(work.getByText(/第二遍：先留半秒安静/)).toBeVisible();
   await recordTones(page, work, 3);
-  await work.getByRole('button', { name: '结束并记录', exact:true }).click();
+  await work.getByRole('button', { name: '发送本轮实测，请模型给建议' }).click();
   await expect(plans.getByText('本组进度 2 / 2')).toBeVisible();
   const history = (await fixtureCall(page,'a','events.query')).data;
   expect(history.events).toHaveLength(2);
   expect(new Set(history.events.map(e => e.link.itemId))).toEqual(new Set(['sample-vowel','sample-onset']));
 });
 
-test('导入的 WAV 缺少候选字界时可以在本机波形上划定、回听和调整', async ({ page }, testInfo) => {
+test('现场录音缺少候选字界时可以在本机波形上划定、回听和调整', async ({ page }, testInfo) => {
   await page.setViewportSize({ width:390, height:844 });
   await page.goto(preview);
   await openSkill(page, '分析一句话');
   const work = page.getByRole('region', { name:'本轮声音任务' });
-  const input = work.getByLabel('导入同一材料的 WAV');
-  // 扩展名正确、文件头错误也不能产生新的录音或测量。
-  await input.setInputFiles({ name:'damaged.wav', mimeType:'audio/wav', buffer:Buffer.from('bad header') });
-  await expect(work.getByRole('alert')).toBeVisible();
-  await expect(work.getByLabel('回放本次录音')).toHaveCount(0);
-  await expect(work.getByRole('heading', { name:'本轮实测' })).toHaveCount(0);
-  // 原句十个字，文件中只有六段声音。浏览器使用真实的 WAV 解码和分析。
-  const wav = Buffer.from(rehearsalWave(6));
-  const duration = (wav.byteLength - 44) / (2 * 16000);
-  await input.setInputFiles({ name:'practice.wav', mimeType:'audio/wav', buffer:wav });
-  await expect(work.getByRole('heading', { name:'本轮实测' })).toBeVisible();
+  await expect(work.locator('input[type=file]')).toHaveCount(0);
+  await recordTones(page, work, 6);
+  const player = work.getByLabel('回放本次录音');
+  await expect.poll(() => player.evaluate(el => Number.isFinite(el.duration))).toBe(true);
+  const duration = await player.evaluate(el => el.duration);
+  const overview = work.getByRole('figure', {name:'本次录音的波形与字界'});
+  await expect(overview.getByRole('img', {name:'录音振幅'})).toBeVisible();
+  await expect(overview.locator('.vc-wave-word')).toHaveCount(0);
+  expect(await overview.locator('.vc-wave-voicing i').count()).toBeGreaterThan(0);
+  expect(await overview.locator('.vc-wave-guide').count()).toBeGreaterThan(0);
   const metrics = work.getByRole('region', { name:'整段录音的测量' });
   const layout = () => metrics.locator('dl').evaluate(node => ({
     rows:new Set([...node.children].map(cell => cell.offsetTop)).size,
     fits:node.scrollWidth <= node.clientWidth,
   }));
   await expect.poll(layout).toEqual({ rows:2, fits:true });
-  await metrics.screenshot({ path:testInfo.outputPath('voice-measurements-narrow.png') });
+  await metrics.screenshot({ path:testInfo.outputPath('voice-chat-measurements-narrow.png') });
   await page.setViewportSize({ width:1440, height:900 });
   await expect.poll(layout).toEqual({ rows:1, fits:true });
-  await metrics.screenshot({ path:testInfo.outputPath('voice-measurements-wide.png') });
+  await metrics.screenshot({ path:testInfo.outputPath('voice-chat-measurements-wide.png') });
   await page.setViewportSize({ width:390, height:844 });
   await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(0);
   await work.getByRole('button', { name:'手动校准字界' }).click();
@@ -426,6 +422,9 @@ test('导入的 WAV 缺少候选字界时可以在本机波形上划定、回听
   await confirm.press('Enter');
   await expect(work.getByText('已手动标记每个字。')).toBeVisible({ timeout:20000 });
   await expect(work.getByRole('button', { name:/^试听第/ })).toHaveCount(10);
+  await expect(overview.locator('.vc-wave-word')).toHaveCount(10);
+  await expect(work.getByRole('button',{name:'手动校准字界'})).toHaveCount(0);
+  await overview.screenshot({path:testInfo.outputPath('voice-chat-measured-words.png')});
   await work.getByRole('button', { name:'试听第 10 字 江' }).press('Enter');
   await expect(work.getByRole('region', { name:'「江」的测量' }).getByText('1.26–1.38 秒', { exact:true })).toBeVisible();
 });
@@ -441,10 +440,7 @@ test('模型打开的练习卡反馈包含之后产生的字界状态，手动�
   await sendText(page, privateMessage);
   const reply = page.getByRole('article', { name:'助手回复' }).filter({ hasText:'开始读这句话。' });
   const work = reply.getByRole('region', { name:'本轮声音任务' });
-  const wavName = 'private-take-for-testing.wav';
-  await work.getByLabel('导入同一材料的 WAV').setInputFiles({
-    name:wavName, mimeType:'audio/wav', buffer:Buffer.from(rehearsalWave(6)),
-  });
+  await recordTones(page, work, 6);
   await expect(work.getByText(/需要 9 处字间分界，本次找到 5 处候选/)).toBeVisible();
   await work.getByRole('button', { name:'手动校准字界' }).click();
   await work.getByRole('button', { name:'标记第 3 字 无' }).click();
@@ -470,7 +466,7 @@ test('模型打开的练习卡反馈包含之后产生的字界状态，手动�
     stage:'boundary-editor', selectedWord:3, markedWords:0 });
   expect(data.recordings).toEqual([]);
   expect(JSON.stringify(data.context)).not.toContain(privateMessage);
-  expect(JSON.stringify(data.context)).not.toContain(wavName);
+  expect(JSON.stringify(data.context)).not.toContain('data:audio');
   await fixtureCall(page, 'a', 'feedback.delete', { feedbackId:item.feedbackId });
   await page.keyboard.press('Escape');
 

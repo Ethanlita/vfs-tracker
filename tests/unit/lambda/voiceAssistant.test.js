@@ -171,7 +171,49 @@ describe('saving a completed live practice card', () => {
   });
 });
 
+describe('self-reported breathing practice',()=>{
+  const record={skill:'interactive_practice',breathing:{itemId:'breath-one',completedSteps:3},
+    input:{type:'self_practice',requestId:'breath-one',date:'2026-12-01',
+      details:{exerciseId:'breathing',practiceContent:'舒适呼吸',effort:'easy',rounds:[]},
+      link:{sessionId:'session-b',itemId:'breath-one'}}};
+  it('writes only after a tool call and returns the event receipt',async()=>{
+    const deps=services([batch(call('complete_current_practice')),done]);
+    deps.store.mockResolvedValue({eventId:'breath-result'});
+    const result=await dispatchVoiceAssistant({...request,practiceRecord:record},'ownerA',null,deps);
+    expect(result.body.practiceRecord).toEqual({status:'saved',requestId:'breath-one',eventId:'breath-result'});
+    expect(deps.store).toHaveBeenCalledWith('ownerA','events.record',record.input);
+    expect(deps.model.mock.calls[0][0].system).toContain('"selfReportedSteps":3');
+  });
+  it.each([
+    {...record,breathing:{...record.breathing,completedSteps:2}},
+    {...record,breathing:{...record.breathing,itemId:'other'}},
+    {...record,input:{...record.input,details:{...record.input.details,effort:'pain'}}},
+    {...record,input:{...record.input,details:{...record.input.details,metrics:{f0MedianHz:200}}}},
+  ])('rejects incomplete, mismatched or measured breathing submissions',async candidate=>{
+    const deps=services();
+    const result=await dispatchVoiceAssistant({...request,practiceRecord:candidate},'ownerA',null,deps);
+    expect(result.status).toBe(400);
+    expect(deps.store).not.toHaveBeenCalled();
+  });
+});
+
 describe('authenticated assistant',()=>{
+  it('sends first-take evidence and alignment limits to the provider and omits unset ratings',async()=>{
+    const d=services([done]);
+    const current={detectedMedianF0Hz:212, voicedSec:.79, voicedCoverage:.54, rmsDbfs:-21.5,
+      durationSec:3, longestVoicedSec:.32, alignmentStatus:'unavailable',expectedBoundaries:9,candidateBoundaries:7};
+    const observations={materialId:'wuxi',algorithmVersion:'test',effort:'unknown',preference:'unsure',
+      current:{...current,pcm:[1],voicedRegions:[[0,.3]]}};
+    const result=await dispatchVoiceAssistant({...request,message:'我读了「他去无锡市，我到黑龙江」。',observations},'ownerA',null,d);
+    expect(result.status).toBe(200);
+    const prompt=d.model.mock.calls[0][0];
+    expect(prompt.message).toContain(JSON.stringify(result.body.trace.context.observations));
+    expect(result.body.trace.context.observations).toEqual({materialId:'wuxi',algorithmVersion:'test',current});
+    expect(prompt.message).not.toMatch(/unknown|unsure|voicedRegions|pcm|previous/);
+    expect(prompt.system).toContain('第一遍基线');
+    expect(prompt.tools.some(t=>t.name==='complete_current_practice')).toBe(false);
+  });
+
   it('forwards only the authorized owner and exposes tool results as reviewable evidence',async()=>{
     const d=services([batch(call('query_events',{limit:5}),call('search_knowledge',{query:'音阶'})),batch(call('open_skill',{skill:'today_practice'})),done]);
     const r=await dispatchVoiceAssistant(request,'ownerA',null,d);
@@ -267,13 +309,16 @@ describe('authenticated assistant',()=>{
     });
     it('uses a partial detected-frame median to choose a card without claiming a word or two-take comparison',async()=>{
       const d=services([batch(call('open_skill',choose))]);
-      const sample={...observations,materialId:'wuxi',current:{voicedCoverage:0.45,detectedMedianF0Hz:270,voicedSec:0.4,rmsDbfs:-23.8}};
+      const sample={...observations,materialId:'wuxi',current:{voicedCoverage:0.45,detectedMedianF0Hz:270,voicedSec:0.4,rmsDbfs:-23.8,
+        longestVoicedSec:0.22,alignmentStatus:'unavailable',expectedBoundaries:9,candidateBoundaries:7}};
       const r=await recommend(d,{observations:sample});
       expect(r.status).toBe(200);
       expect(r.body.reply).toContain('已检出帧的基频中位数约 270 Hz');
       expect(r.body.reply).toContain('45%');
       const [evidence]=r.body.trace.calls[0].result.evidence;
       expect(evidence.limits).toContain('只覆盖部分发声');
+      expect(evidence).toMatchObject({materialText:'他去无锡市，我到黑龙江',longestVoicedSec:0.22,
+        alignmentStatus:'unavailable',expectedBoundaries:9,candidateBoundaries:7});
       expect(evidence.previous).toBeUndefined();
       expect(evidence.spanSemitones).toBeUndefined();
       expect(r.body.actions[0]).toMatchObject({skill:'interactive_practice',cardId:'anchor-ab'});
