@@ -525,6 +525,8 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await transcript.getByRole('button', { name:'发送本轮实测，请模型给建议' }).click();
   const measurementReply = replies.filter({ hasText:'我看到了这轮测量' });
   await expect(measurementReply).toBeVisible();
+  await expect(transcript.getByText(/已保存本次测试事件/)).toBeVisible();
+  await expect(work.getByLabel('回放本次录音')).toBeVisible();
   const laterMessage = '这条消息发生在我想反馈的回复之后';
   await sendText(page, laterMessage);
   await expect(replies.filter({ hasText:'这个示例账户有' })).toHaveCount(2);
