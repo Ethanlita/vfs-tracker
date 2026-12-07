@@ -1,10 +1,11 @@
 import { LOCAL_TOOL_PATHS } from '../routes/nav.js';
 import { safeReturnUrl, profileSetupUrl } from '../routes/authReturn.js';
+import { AuthenticationLoading } from '../routes/RouteAccessGuard.jsx';
 import React, { useEffect, useState, useRef } from 'react';
 import { Authenticator, translations } from '@aws-amplify/ui-react';
 import '@aws-amplify/ui-react/styles.css';
 import { I18n } from 'aws-amplify/utils';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { Amplify } from 'aws-amplify';
 import { Home } from 'lucide-react';
@@ -36,15 +37,24 @@ const LoginPage = () => {
     description: '登录 VFS Tracker 开始记录您的嗓音女性化训练旅程。'
   });
 
-  const navigate = useNavigate();
   const location = useLocation();
-  const { user, isAuthenticated, handleAuthSuccess, authInitialized, profileLoading, needsProfileSetup } = useAuth();
-
-  // 获取 returnUrl，默认为 /mypage
+  const { isAuthenticated, handleAuthSuccess, profileLoading, needsProfileSetup } = useAuth();
   const searchParams = new URLSearchParams(location.search);
-  const returnUrl = safeReturnUrl(searchParams.get('returnUrl'));
-  const message = searchParams.get('message');
 
+  // 守卫恢复会话后会重新挂载本页。先决定等待或跳转，访客表单只在确实需要登录时挂载。
+  if (isAuthenticated) {
+    if (profileLoading) return <AuthenticationLoading>正在读取用户资料…</AuthenticationLoading>;
+    const returnUrl = safeReturnUrl(searchParams.get('returnUrl'));
+    const requireSetup = needsProfileSetup && navigator.onLine !== false && !LOCAL_TOOL_PATHS.includes(returnUrl.split(/[?#]/)[0]);
+    return <Navigate to={requireSetup ? profileSetupUrl(returnUrl) : returnUrl} replace />;
+  }
+
+  return <GuestLoginForm message={searchParams.get('message')} onSuccess={handleAuthSuccess} />;
+};
+
+/** 访客登录界面，配置检查和新版、旧版认证器都只在访客阶段运行。 */
+function GuestLoginForm({ message, onSuccess }) {
+  const navigate = useNavigate();
   const [configReady, setConfigReady] = useState(false);
   const [useLegacyAuth, setUseLegacyAuth] = useState(false);
 
@@ -78,24 +88,8 @@ const LoginPage = () => {
     checkConfig();
   }, []);
 
-  // 处理登录成功后的跳转
-  useEffect(() => {
-    if (isAuthenticated && user && authInitialized && !profileLoading) {
-
-      // 用户已认证，跳转到目标页面
-      navigate(needsProfileSetup && navigator.onLine !== false && !LOCAL_TOOL_PATHS.includes(returnUrl.split(/[?#]/)[0]) ? profileSetupUrl(returnUrl) : returnUrl, { replace: true });
-    }
-  }, [isAuthenticated, user, authInitialized, navigate, returnUrl, profileLoading, needsProfileSetup]);
-
   if (!configReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-pink-50 via-purple-50 to-blue-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-pink-500 mx-auto mb-4"></div>
-          <p className="text-gray-600">正在加载认证服务...</p>
-        </div>
-      </div>
-    );
+    return <AuthenticationLoading>正在加载认证服务...</AuthenticationLoading>;
   }
 
   return (
@@ -139,7 +133,7 @@ const LoginPage = () => {
               >
                 {({ user }) => {
                   // 自定义认证器在完成事件中调用 children；它不是渲染插槽。
-                  if (user) handleAuthSuccess(user);
+                  if (user) onSuccess(user);
                   return null;
                 }}
               </CustomAuthenticator>
@@ -159,7 +153,7 @@ const LoginPage = () => {
           ) : (
             <>
               <Authenticator hideSignUp={false} loginMechanisms={['username', 'email']}>
-                {({ user }) => <AuthSuccessBridge user={user} onSuccess={handleAuthSuccess} />}
+                {({ user }) => <AuthSuccessBridge user={user} onSuccess={onSuccess} />}
               </Authenticator>
 
               <div className="mt-4 text-center">
@@ -191,7 +185,7 @@ const LoginPage = () => {
       </div>
     </div>
   );
-};
+}
 
 export default LoginPage;
 

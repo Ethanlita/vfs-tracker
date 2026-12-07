@@ -4,8 +4,10 @@
 
 ## 自动化验证
 
+从练声助手进入登录页后，身份和个人资料会依次就绪。登录页只在访客状态挂载认证表单。身份确认后显示「正在读取用户资料…」，随后按资料状态返回原地址或打开完善向导，保留原地址的查询参数和片段。
+
 ```sh
-npm test -- tests/unit/components/CustomAuthenticator.test.jsx tests/unit/utils/pendingSignUp.test.js
+npm test -- tests/unit/components/CustomAuthenticator.test.jsx tests/unit/components/LoginPage.return.test.jsx tests/unit/utils/pendingSignUp.test.js
 npx playwright test --config playwright.auth.config.js
 ```
 
@@ -14,6 +16,8 @@ npx playwright test --config playwright.auth.config.js
 浏览器保留真实 Amplify SDK，覆盖请求序列化、服务端错误解析、`CONFIRM_SIGN_UP` 转换和界面状态，不直接 mock SDK 方法。覆盖注册后刷新恢复、邮箱误填拦截、错误/过期验证码、重发成功和失败、验证成功后返回登录与清除记录。每个测试使用独立浏览器上下文，截图与失败 trace 位于 `test-results`。
 
 这些测试不能证明真实用户池配置或邮件投递正常。真实云端验收还需专用一次性邮箱：注册后关闭页面，再用注册用户名登录，收取最新验证码并确认；最后验证账号可正常登录。不要使用已有正式账号改变验证状态。
+
+`login-return.spec.js` 从练声助手入口提交一次登录，分别挂起账号属性和资料响应，检查等待界面，并验证表单未重新出现、最终返回同一地址。
 
 ## 2026-09-09 真实云端验收
 

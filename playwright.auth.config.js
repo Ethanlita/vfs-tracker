@@ -1,4 +1,4 @@
-/** @file 邮箱验证专项测试：真实 Amplify SDK、模拟 Cognito HTTP、开发与生产双模式。 */
+/** @file 登录、邮箱验证专项测试：真实 Amplify SDK、模拟 Cognito HTTP、开发与生产双模式。 */
 import { defineConfig, devices } from '@playwright/test';
 
 // 使用虚构配置；网络由测试拦截，不需要真实账号或云端凭据。
@@ -13,7 +13,7 @@ const env = {
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: 'signup-confirmation.spec.js',
+  testMatch: ['signup-confirmation.spec.js', 'login-return.spec.js'],
   timeout: 30000,
   workers: 2,
   retries: 0,
