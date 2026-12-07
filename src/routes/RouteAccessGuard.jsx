@@ -7,12 +7,12 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { profileSetupUrl, safeReturnUrl } from './authReturn.js';
 
-/** 在认证状态同步完成前显示稳定的页面级状态，避免先跳登录再跳回。 */
-const AuthenticationLoading = () => (
+/** 认证交接期间保持同一处状态提示，调用方可说明正在等待的步骤。 */
+export const AuthenticationLoading = ({ children = '正在验证身份认证状态...' }) => (
   <div role="status" className="min-h-[16rem] flex items-center justify-center">
     <div className="text-center">
       <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-500 mx-auto mb-4" />
-      <p className="text-gray-600">正在验证身份认证状态...</p>
+      <p className="text-gray-600">{children}</p>
     </div>
   </div>
 );
