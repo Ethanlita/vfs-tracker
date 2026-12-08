@@ -3,6 +3,8 @@
  * 采样与暂停由程序直接返回；有依据时只接受模型从审核库选出的一张卡。
  */
 import { ASSISTANT_EXERCISES } from './assistantExercises.mjs';
+import { listeningDirections, PRACTICE_FOCUS } from './assistantListening.mjs';
+import { VOICE_MATERIALS } from './assistantMaterials.mjs';
 
 const eventTypes = ['self_test','self_practice','voice_training','hospital_test'];
 const stopped = effort => ['high','pain'].includes(effort);
@@ -12,8 +14,9 @@ const covered = value => Number.isFinite(value) && value >= 0.75 && value <= 1;
 const minDetectedCoverage = 0.28;
 const minVoicedSec = 0.07;
 const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0,max) : '';
-const materials = new Map(Object.entries({wuxi:'他去无锡市，我到黑龙江',map:'我把地图递给你',cat:'猫咪',address:'把地址发给我吧',
-  a:'啊',i:'衣',u:'乌',free:'自由表达',scale:'舒适音阶'}));
+const materials = new Map(VOICE_MATERIALS.map(m => [m.id,m.text]));
+materials.set('free','自由表达');
+materials.set('scale','舒适音阶');
 const tasks = new Map(Object.entries({reading:'朗读',spontaneous:'自由说话',sustained:'持续元音',quick:'快速测试'}));
 const sampleAction = {type:'skill',skill:'sentence_analysis',label:'一句话嗓音分析',forRecommendation:true};
 
@@ -78,21 +81,28 @@ export async function prepareRecommendation(turn, read) {
     const comparable = hz(current.medianF0Hz) && covered(current.voicedCoverage);
     const partial = hz(current.detectedMedianF0Hz) && current.voicedCoverage >= minDetectedCoverage &&
       current.voicedCoverage <= 1 && current.voicedSec >= minVoicedSec;
-    if (!comparable && !partial) return {status:'sample',source:'current',coverage:current.voicedCoverage};
+    const directions = listeningDirections(current);
+    if (!comparable && !partial && !directions.length) return {status:'sample',source:'current',coverage:current.voicedCoverage};
     const evidence = {id:'current',source:'本轮采样',materialId:obs.materialId,materialText:materials.get(obs.materialId),algorithmVersion:obs.algorithmVersion,
       coverage:current.voicedCoverage,rmsDbfs:current.rmsDbfs,effort:obs.effort,preference:obs.preference,
-      hz:comparable ? current.medianF0Hz : current.detectedMedianF0Hz,
-      statistic:comparable ? '基频中位数' : '已检出帧的基频中位数'};
-    // 选卡与普通点评共享整段测量和字界状态，原始时间轴留在本机。
-    for (const key of ['durationSec','voicedSec','longestVoicedSec','alignmentStatus','expectedBoundaries','candidateBoundaries']) {
+      ...(comparable || partial ? {hz:comparable ? current.medianF0Hz : current.detectedMedianF0Hz,
+        statistic:comparable ? '基频中位数' : '已检出帧的基频中位数'} : {}),
+      ...(directions.length ? {directions} : {}), ...(obs.focus ? {focus:obs.focus} : {})};
+    // 从已校验的上下文复用与普通点评相同的原句位置和局部读数。
+    for (const key of ['durationSec','voicedSec','longestVoicedSec','alignmentStatus','expectedBoundaries','candidateBoundaries','syllables','replaySegments']) {
       if (current[key] !== undefined) evidence[key] = current[key];
     }
     if (comparable) {
       Object.assign(evidence,spread(current.p10F0Hz,current.medianF0Hz,current.p90F0Hz));
       if (previous && hz(previous.medianF0Hz) && covered(previous.voicedCoverage)) evidence.previous = {
         ...previous,...spread(previous.p10F0Hz,previous.medianF0Hz,previous.p90F0Hz)};
-    } else {
-      evidence.limits = '音高只覆盖部分发声，可以据此选回听练习，字调和两遍之间的音高差仍需另行核对。';
+    } else if (partial) {
+      evidence.limits = '音高只覆盖部分发声，整句的跨遍音高差仍需另行核对。';
+    }
+    if (previous && !evidence.previous && listeningDirections(previous).length) {
+      // 两遍可以核对局部时长、相对电平或同一元音，整段音高比较仍须两遍均达标。
+      const {syllables,replaySegments,alignmentStatus,durationSec} = previous;
+      evidence.previous = {syllables,replaySegments,alignmentStatus,durationSec};
     }
     return {status:'choose',evidence:[evidence]};
   }
@@ -145,8 +155,8 @@ export function guidanceFor(state) {
   let why = '近 30 天没有找到测试或练习记录。';
   if (state.source === 'current') {
     why = Number.isFinite(state.coverage) && state.coverage < minDetectedCoverage
-      ? '有效声音中检出可信基频的比例为 '+Number((state.coverage*100).toFixed(1))+'%，选卡至少需要 28%。'
-      : '这段采样缺少可用于选卡的可信基频中位数。';
+      ? '有效声音中检出可信基频的比例为 '+Number((state.coverage*100).toFixed(1))+'%，也没有可定位的节奏或音色测量。'
+      : '这遍还没有可定位的音色、节奏或可靠音高测量。';
   }
   else if (state.checked) why = '查看了近 30 天中最近的 '+state.checked+' 条测试和练习记录，还缺少适合这次推荐的声音测量。';
   return {reply:why+'请用日常音量读卡片里的短句。录好后可以用这次测量选一张练习卡。',actions:[{...sampleAction}]};
@@ -165,9 +175,13 @@ export function selectExercise(args, state) {
   if (!card || !evidence || !reason || !nextCheck) return null;
   const source = evidence.date ? evidence.date+' 的'+({hospital_test:'医院测试',self_test:'自测',self_practice:'练习',voice_training:'训练'}[evidence.eventType] || '记录') : '本轮采样';
   const material = materials.get(evidence.materialId) || tasks.get(evidence.task);
-  const basis = source+(material ? '（'+material+'）' : '')+'的'+evidence.statistic+'约 '+Math.round(evidence.hz)+' Hz';
-  const coverage = Number.isFinite(evidence.coverage) ? '，有声覆盖约 '+Math.round(evidence.coverage*100)+'%' : '';
-  const range = Number.isFinite(evidence.spanSemitones) ? '，P10–P90 为 '+Math.round(evidence.p10F0Hz)+'–'+Math.round(evidence.p90F0Hz)+' Hz（约 '+evidence.spanSemitones+' 个半音）' : '';
-  return {reply:basis+coverage+range+'。'+(evidence.limits || '')+'推荐「'+card.title+'」。'+reason+'\n\n下一遍可以这样核对：'+nextCheck,
+  const sampleName = source+(material ? '（'+material+'）' : '');
+  const local = evidence.syllables?.length ? evidence.syllables.length+' 个字' : (evidence.replaySegments?.length || 0)+' 个活动区段';
+  const describePitch = Number.isFinite(evidence.hz) && (!evidence.directions?.some(direction => direction !== 'pitch') || evidence.focus === 'pitch');
+  const basis = describePitch ? sampleName+'的'+evidence.statistic+'约 '+Math.round(evidence.hz)+' Hz' :
+    sampleName+'中有 '+local+'可以回听'+(evidence.focus ? '，本轮关注'+PRACTICE_FOCUS[evidence.focus] : '');
+  const coverage = describePitch && Number.isFinite(evidence.coverage) ? '，有声覆盖约 '+Math.round(evidence.coverage*100)+'%' : '';
+  const range = describePitch && Number.isFinite(evidence.spanSemitones) ? '，P10–P90 为 '+Math.round(evidence.p10F0Hz)+'–'+Math.round(evidence.p90F0Hz)+' Hz（约 '+evidence.spanSemitones+' 个半音）' : '';
+  return {reply:basis+coverage+range+'。'+(describePitch ? evidence.limits || '' : '')+'推荐「'+card.title+'」。'+reason+'\n\n下一遍可以这样核对：'+nextCheck,
     actions:[{type:'skill',skill:'interactive_practice',cardId:card.id,label:card.title}]};
 }

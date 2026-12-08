@@ -15,7 +15,8 @@ import VoicePracticeReceipt from './VoicePracticeReceipt.jsx';
 import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
-import { EXERCISES, SKILLS, localDay, measuredEvidence, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
+import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
+import { EXERCISES, SKILLS, localDay, measuredEvidence, reviewableTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
 const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
@@ -39,13 +40,13 @@ const recommendationIntent = 'exercise_recommendation';
 const menuRecommendation = '用户选择了「推荐练习卡」。请结合本次可用测量和近期记录，推荐一项练习，并说明依据与下一遍怎样验证。';
 const sampleRecommendation = '用户选择了「用这次测量推荐」。请根据这句朗读的测量推荐一项练习，并说明下一遍怎样验证。';
 
-function recommendationObservations(row, previous, effort, preference) {
+function recommendationObservations(row, previous, effort, preference, focus) {
   const a=row?.analysis;
   if(!a?.materialId || !a.algorithmVersion || !a.quality || !a.summary)return undefined;
   const material = VOICE_MATERIALS.find(m => m.id === a.materialId);
   return {materialId:a.materialId,algorithmVersion:a.algorithmVersion,current:measuredEvidence(a,material),
     ...(previous?{previous:measuredEvidence(previous.analysis,material)}:{}),
-    ...chosenRatings(effort,previous ? preference : undefined)};
+    ...chosenRatings(effort,previous ? preference : undefined), ...(focus ? {focus} : {})};
 }
 
 function recentRecommendationObservations(rows, drafts, active) {
@@ -57,7 +58,7 @@ function recentRecommendationObservations(rows, drafts, active) {
   });
   const row=recent.at(-1);
   if(!row?.analysis)return undefined;
-  const previous=row.analysis.quality?.usable && recent.slice(0,-1).reverse().find(r=>r.analysis?.quality?.usable &&
+  const previous=reviewableTake(row.analysis) && recent.slice(0,-1).reverse().find(r=>reviewableTake(r.analysis) &&
     r.analysis.materialId===row.analysis.materialId && r.analysis.algorithmVersion===row.analysis.algorithmVersion);
   const saved=[...drafts.values()].reverse().find(d=>d.payload?.details?.rounds?.at(-1)?.id===row.id)?.payload.details;
   const effort=active?.itemId===row.itemId ? active.effort : saved?.effort;
@@ -96,7 +97,7 @@ function eventMetrics(analysis) {
 function manifest(rows) {
   return rows.map(r=>({
     id:r.id,itemId:r.itemId,materialId:r.materialId,status:r.status,recordingId:r.id,createdAt:r.createdAt,
-    ...(r.analysis ? {algorithmVersion:r.analysis.algorithmVersion,usable:r.analysis.quality.usable,metrics:eventMetrics(r.analysis)}: {})
+    ...(r.analysis ? {algorithmVersion:r.analysis.algorithmVersion,usable:r.status === 'analyzed',metrics:eventMetrics(r.analysis)}: {})
   }));
 }
 function Proposal({action,disabled,proposalId,receipt,onApply,onSaved}) {
@@ -431,7 +432,7 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
     const existing=eventDrafts.current.get(key);
     if(existing?.eventId)return undefined;
     if(existing?.receiptTemplate)return existing;
-    const good=rows.filter(r=>r.analysis?.quality.usable);
+    const good=rows.filter(r=>r.analysis && r.status === 'analyzed');
     const a=good.at(-1)?.analysis, isPractice=f.skill==='interactive_practice';
     const roundList=manifest(rows);
     const title = f.skill === 'interactive_test' ? '持续元音与固定朗读' : isPractice ? f.exercise.title : '指定句朗读';
@@ -533,12 +534,12 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
         else setError('当前版本无法打开该计划项目。请在计划编辑器中选择支持的练习卡。');}}/>}
     {view==='capture' && flow && <VoiceAssistantCapture key={flow.itemId+':'+panelVersion} flow={flow} attempts={attempts} busy={allBusy} onFeedback={openCardFeedback}
       recommendationCost={selected?.multiplier} onEffortChange={effort=>setFlow(f=>f?{...f,effort}:f)}
-      onRecommend={(current,previous,effort,preference,capture)=>send(sampleRecommendation,
-        recommendationObservations(current,previous,effort,preference),{itemId:flow.itemId},[],makeRecord(capture))}
+      onRecommend={(current,previous,effort,preference,capture,focus)=>send(sampleRecommendation+(focus ? '这次想听'+PRACTICE_FOCUS[focus]+'。' : ''),
+        recommendationObservations(current,previous,effort,preference,focus),{itemId:flow.itemId},[],makeRecord(capture))}
       onAttempt={updateAttempt} onAskWord={(message,capture)=>send(message,undefined,undefined,[],makeRecord(capture))} onClose={()=>{setView('');setFlow(null);}}
       onAsk={(obs,self,capture)=>{
         const material = VOICE_MATERIALS.find(m=>m.id===obs.materialId);
-        return send('我读了「'+(material?.text || obs.materialId)+'」。'+ratingsText(self)+selfReportText(self.selfReport)+
+        return send('我读了「'+(material?.text || obs.materialId)+'」。'+(obs.focus ? '这次想听'+PRACTICE_FOCUS[obs.focus]+'。' : '')+ratingsText(self)+selfReportText(self.selfReport)+
           '请根据这轮实测，给我一个下一遍可以尝试的动作，并告诉我回听时听哪里。',obs,undefined,[],makeRecord(capture));
       }}/>}
   </>;

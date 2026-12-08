@@ -22,6 +22,8 @@ test('生产分析 Worker 在浏览器本机完成录音分析', async ({ page }
   expect(report.quality.usable).toBe(true);
   expect(report.algorithmVersion).toMatch(/^mandarin-local-/);
   expect(report.syllables).toHaveLength(1);
+  expect(report.quality.signalUsable).toBe(true);
+  expect(report.syllables[0]).toMatchObject({periodicity:expect.any(Number),rmsDbfs:expect.any(Number),highLowBandDb:expect.any(Number)});
   expect(report.voicedRegions).toHaveLength(1);
   const [[start,end]]=report.voicedRegions;
   expect(end-start).toBeCloseTo(report.summary.voicedSec,3);

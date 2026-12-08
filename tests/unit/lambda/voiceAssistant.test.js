@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { VOICE_MATERIALS } from '../../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
+import { validateTurn } from '../../../lambda-functions/gemini-proxy/voiceAssistant.mjs';
+import { prepareRecommendation, selectExercise } from '../../../lambda-functions/gemini-proxy/assistantRecommendation.mjs';
 import { dispatchVoiceAssistant, dispatchVoiceAssistantAttachments } from '../../../lambda-functions/gemini-proxy/voiceAssistantService.mjs';
 import { createModelConversation } from '../../../lambda-functions/gemini-proxy/voiceAssistantModels.mjs';
 
@@ -478,4 +481,50 @@ describe('native provider tool APIs',()=>{
       await expect(wrong.next()).rejects.toMatchObject({code:'provider_model_mismatch'});
     });
   }
+});
+
+describe('首遍声学数据的服务端边界', () => {
+  const words=VOICE_MATERIALS.find(m=>m.id==='map').syllables.map((w,i)=>({...w,startSec:i/4,endSec:i/4+.18,
+    rmsDbfs:-22+i, f2Hz:1550+i*5, highLowBandDb:-14, periodicity:.95, f0ContourHz:[null,186,189,191,null]}));
+  const observations={materialId:'map',algorithmVersion:'mandarin-local-1.4.0',focus:'timbre',
+    current:{alignmentStatus:'manual',durationSec:2,syllables:words}};
+  const timed={alignmentStatus:'unavailable',durationSec:2,voicedCoverage:0,rmsDbfs:-22,replaySegments:[
+    {startSec:.2,endSec:.5,rmsDbfs:-21},{startSec:.8,endSec:1.2,rmsDbfs:-18}]};
+  it('供应商实际收到方向与可回听的每个字，拼音取自语料，额外字段不进入请求',async()=>{
+    const d=services([done]);
+    const dirty=structuredClone(observations);
+    Object.assign(dirty.current.syllables[0],{pinyin:'forged',raw:[1,2],note:'INVALID FIELD'});
+    const result=await dispatchVoiceAssistant({...request,observations:dirty},'ownerA',null,d);
+    expect(result.status).toBe(200);
+    expect(result.body.trace.context.observations).toEqual(observations);
+    const {message,system}=d.model.mock.calls[0][0];
+    expect(message).toContain(JSON.stringify(result.body.trace.context.observations));
+    expect(message).not.toMatch(/forged|INVALID FIELD|"raw"/);
+    expect(system).toContain('replaySegments');
+  });
+  it('无全句基频也能按区段选卡并保留上遍的局部测量',async()=>{
+    const turn=validateTurn({...request,observations:{...observations,focus:'rhythm',current:timed,previous:observations.current}});
+    const result=await prepareRecommendation(turn,()=>{throw Error('应当只使用本次录音');});
+    expect(result.status).toBe('choose');
+    expect(result.evidence[0]).toMatchObject({directions:['rhythm'],focus:'rhythm',previous:{syllables:words}});
+    expect(result.evidence[0].hz).toBeUndefined();
+    const selection=selectExercise({evidenceId:'current',cardId:'anchor-ab',reason:'已有两个活动区段。',nextCheck:'回听间隔。'},result);
+    expect(selection.reply).toContain('2 个活动区段');
+    expect(selection.reply).not.toMatch(/Hz|NaN/);
+  });
+  it.each([
+    ['倒序',o=>{o.current.syllables.reverse();}],
+    ['覆盖重叠',o=>{o.current.syllables[1].startSec=0;}],
+    ['超出录音',o=>{o.current.syllables.at(-1).endSec=3;}],
+    ['字与语料不符',o=>{o.current.syllables[2].char='条';}],
+    ['曲线长度错误',o=>{o.current.syllables[1].f0ContourHz=[193];}],
+    ['同时缺测与有基频',o=>{o.current.syllables[1].pitchMissing='clipped';}],
+    ['未知方向',o=>{o.focus=['pitch'];}],
+    ['区段假配字',o=>{o.current.alignmentStatus='unavailable';}],
+    ['字和无标签区段混用',o=>{o.current.replaySegments=timed.replaySegments;}],
+    ['区段过多',o=>{o.current={...timed,replaySegments:Array(13).fill(timed.replaySegments[0])};}],
+  ])('拒绝%s',(_,change)=>{
+    const invalid=structuredClone(observations);change(invalid);
+    expect(()=>validateTurn({...request,observations:invalid})).toThrow('invalid_observations');
+  });
 });

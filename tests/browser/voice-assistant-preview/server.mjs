@@ -1,5 +1,6 @@
 /** 仅供显式本机预览配置加载。计划、事件、授权与录音均走正式服务，存储限制在当前进程。 */
 import { randomUUID } from 'node:crypto';
+import { listeningDirections } from '../../../lambda-functions/gemini-proxy/assistantListening.mjs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -76,15 +77,53 @@ const quota = { limit: 24, remaining: 24 };
 const catalog = { defaultModelId: 'fixture', models: [
   { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
 ], quota };
-const measurementReply = '我看到了这轮测量。请先回听句尾，再用舒服的音量读同一句，听听最后一个字是否同样清楚。';
+/** 本机示范按当前录音实测选择回听位置，展示真实模型在该次请求中能看到的证据。 */
+function previewObservation(observations) {
+  const take = observations?.current;
+  const parts = take?.syllables || take?.replaySegments || [];
+  const audible = parts.filter(p => Number.isFinite(p.rmsDbfs) && p.rmsDbfs >= -62);
+  if (!audible.length) return '可以回听这一遍，再用平常说话的节奏读一次，选一个想比较的地方。';
+  const supported = listeningDirections(take);
+  const chosen = supported.includes(observations.focus) ? observations.focus : supported[0];
+  const position = p => (p.char ? (take.alignmentStatus === 'candidate' ? '估算的' : '')+'「'+p.char+'」' : '区段')+
+    '（'+p.startSec.toFixed(2)+'–'+p.endSec.toFixed(2)+' 秒）';
+  if (chosen === 'timbre') {
+    const keys = [['f2Hz','第二共振峰','Hz'],['f1Hz','第一共振峰','Hz'],['f3Hz','第三共振峰','Hz'],['highLowBandDb','高低频带能量比','dB']];
+    for (const [key, label, unit] of keys) {
+      const matches = audible.filter(p => Number.isFinite(p[key]));
+      if (!matches.length) continue;
+      const first = matches.find(p => p.pinyin && matches.some(q => q !== p && q.pinyin === p.pinyin)) || matches[0];
+      const other = matches.find(p => p !== first && first.pinyin && p.pinyin === first.pinyin);
+      const value = p => p[key]+' '+unit;
+      if (other) return position(first)+'和'+position(other)+'的'+label+'分别为 '+value(first)+'、'+value(other)+
+        '。先点开两字核对范围，听听这两个元音的明暗是否相近。下一遍只试着把你更喜欢的那一个读法带到另一个字上。';
+      return position(first)+'的'+label+'为 '+value(first)+'。先回听这段元音，再用相近的音高和音量读同一句。对照同一处，哪一遍的音色更接近你的目标？';
+    }
+  }
+  if (chosen === 'pitch') {
+    const part = audible.find(p => Number.isFinite(p.medianF0Hz));
+    if (part) return position(part)+'的可信帧基频中位数为 '+part.medianF0Hz+' Hz。回听这段声音，再用说话时舒服的音高试一次。两遍的音高走向听起来一样吗？';
+  }
+  if (chosen === 'voiceQuality') {
+    const part = audible.find(p => Number.isFinite(p.periodicity));
+    if (part) return position(part)+'的可信帧周期性为 '+part.periodicity+'。回听声音刚开始的地方，感受起音的轻重。下一遍试着轻声说给近处的人听，哪次起音更合你心意？';
+  }
+  if (audible.length >= 2) {
+    const a = audible[0], b = audible[1];
+    return position(a)+'到'+position(b)+'之间相隔约 '+(b.startSec-a.endSec).toFixed(2)+
+      ' 秒。连续回听这两处，下一遍只试着把这个间隔稍微留长一点。连起来听时，你更喜欢哪种节奏？';
+  }
+  return position(audible[0])+'的相对电平为 '+audible[0].rmsDbfs+' dBFS。回听这段，下一遍在同一距离再读一次，比较两次的轻重。';
+}
 
 /** 点评和选卡都经过正式的工具及事件校验，仅替换模型和点数服务。 */
 async function previewPracticeTurn(fixture, profile, input) {
   const { dispatchVoiceAssistant } = await loadService('voiceAssistantService');
-  const reason = '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
+  const observation = previewObservation(input.observations);
+  const reason = input.observations ? observation : '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
   const nextCheck = '回听同一句的句尾，比较哪一遍更轻松。';
   const reply = input.intent === 'exercise_recommendation' ? reason + nextCheck :
-    input.practiceRecord?.breathing ? '这轮三步呼吸练习已完成。回想哪一步最轻松，下次仍用这个节奏。' : measurementReply;
+    input.practiceRecord?.breathing ? '这轮三步呼吸练习已完成。回想哪一步最轻松，下次仍用这个节奏。' : '我看到了这轮测量。'+observation;
   const model = '本机示范回复';
   return dispatchVoiceAssistant(
     { ...input, mode:'voice_assistant', modelId:'gpt-6-luna', expectedPoints:1 }, profile, null, {
@@ -105,7 +144,7 @@ async function previewPracticeTurn(fixture, profile, input) {
           if (input.intent === 'exercise_recommendation') calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
           } });
-          return { model, text:'', calls };
+          return { model, text:calls.length ? '' : reply, calls };
         },
       }),
     });
@@ -210,7 +249,7 @@ export function voiceAssistantPreview() {
           send(res, 200, { success:true, stages }); return;
         }
         if (op === 'catalog') { send(res, 200, catalog); return; }
-        if (op === 'chat' && (input.practiceRecord || input.intent === 'exercise_recommendation')) {
+        if (op === 'chat' && (input.observations || input.practiceRecord || input.intent === 'exercise_recommendation')) {
           const { status, body } = await previewPracticeTurn(fixture, profile, input);
           send(res, status, body); return;
         }

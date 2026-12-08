@@ -1,3 +1,4 @@
+import { listeningDetails, listeningDirections } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 export { ASSISTANT_EXERCISES as EXERCISES } from '../../lambda-functions/gemini-proxy/assistantExercises.mjs';
 
 export const SKILLS = [
@@ -31,12 +32,25 @@ export function measuredEvidence(sample, material) {
       }
     } else if (Number.isFinite(summary.voicedSec)) values.detectedMedianF0Hz = summary.medianF0Hz;
   }
-  if (material?.syllables?.length > 1 && alignment?.status) {
+  if (material?.syllables?.length && alignment?.status) {
     values.alignmentStatus = alignment.status;
-    values.expectedBoundaries = material.syllables.length - 1;
+    if (material.syllables.length > 1) values.expectedBoundaries = material.syllables.length - 1;
     if (Array.isArray(alignment.candidateBoundarySec)) values.candidateBoundaries = alignment.candidateBoundarySec.length;
   }
+  if (material && (quality.signalUsable ?? quality.usable)) {
+    const words = sample.syllables;
+    const details = words?.length ? {syllables:words.map(word => ({...word, pitchMissing:word.pitchEvidence?.reason}))} :
+      sample.replaySegments?.length ? {replaySegments:sample.replaySegments} : {};
+    Object.assign(values, listeningDetails({...values, ...details}, material.id));
+  }
   return values;
+}
+
+/** 低基频覆盖仅影响音高任务，朗读允许使用录音中独立成立的局部证据。 */
+export function reviewableTake(analysis) {
+  if (!analysis) return false;
+  return Boolean(analysis.quality.usable || (analysis.quality.signalUsable &&
+    listeningDirections({...analysis, alignmentStatus:analysis.alignment?.status}).length));
 }
 
 export const effortLabels = {easy:'轻松', some:'稍费力', high:'很费力', pain:'疼痛'};
