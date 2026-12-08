@@ -776,15 +776,20 @@ test('麦克风录音整遍没有基频时仍可按秒数回听并请求节奏�
   await expect(regions.getByRole('button').first()).toBeVisible();
   await regions.getByRole('button').first().click();
   await work.getByLabel('这次想听').selectOption('rhythm');
-  const sent=page.waitForRequest(req=>req.url().endsWith('/__voice_assistant_preview/call') &&
-    req.method()==='POST' && req.postDataJSON().op==='chat');
+  const pendingReview=page.waitForResponse(res=>res.url().endsWith('/__voice_assistant_preview/call') &&
+    res.request().method()==='POST' && res.request().postDataJSON().op==='chat');
   await work.getByRole('button',{name:'点评这遍录音'}).click();
-  const {observations}= (await sent).postDataJSON().input;
+  const response=await pendingReview;
+  expect(response.ok()).toBe(true);
+  const {observations}=response.request().postDataJSON().input;
   expect(observations.focus).toBe('rhythm');
   expect(observations.current.replaySegments.length).toBeGreaterThan(1);
   expect(observations.current.syllables).toBeUndefined();
   expect(observations.current.medianF0Hz).toBeUndefined();
   const log=page.getByRole('log');
-  await expect(log.getByRole('article',{name:'助手回复'}).last()).toContainText(/多持续|边界之间相隔约/);
+  // 保存回执可能排在点评后面，按本次请求的回复核对对话中实际展示的点评。
+  const {reply}=await response.json();
+  expect(reply).toMatch(/多持续|边界之间相隔约/);
+  await expect(log.getByRole('article',{name:'助手回复'}).filter({hasText:reply})).toBeVisible();
   await expect(log).toContainText('这次想听节奏与轻重');
 });
