@@ -790,7 +790,7 @@ test('麦克风录音整遍没有基频时仍可按秒数回听并请求节奏�
   expect(observations.current.syllables).toBeUndefined();
   expect(observations.current.medianF0Hz).toBeUndefined();
   const log=page.getByRole('log');
-  // 保存回执可能排在点评后面，按本次请求的回复核对对话中实际展示的点评。
+  expect(response.request().postDataJSON().input.practiceRecord).toBeUndefined();
   const {reply}=await response.json();
   expect(reply).toContain('还无法判断你的轻重或节奏');
   await expect(log.getByRole('article',{name:'助手回复'}).filter({hasText:reply})).toBeVisible();
@@ -808,5 +808,5 @@ test('连续元音有频谱转折时逐字回听，并标出最需核对的连�
   await expect(work.getByText(/连读处可优先核对/)).toHaveText(/去｜无.*黑｜龙/);
   await work.getByRole('button',{name:'试听第 9 字 龙'}).click();
   await expect(work.getByRole('region',{name:'「龙」的测量'})).toBeVisible();
-  await work.screenshot({path:testInfo.outputPath('connected-speech-syllables.png')});
+  await work.screenshot({path:testInfo.outputPath('voice-chat-connected-speech-syllables.png')});
 });

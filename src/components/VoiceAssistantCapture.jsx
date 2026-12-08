@@ -10,7 +10,7 @@ import VoiceWaveformEditor from './VoiceWaveformEditor.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { analyzeVoiceSampleInWorker } from '../utils/voiceAssistantAcousticsClient.js';
 import { decodeMono, useVoiceSegmentPlayer } from '../hooks/useVoiceSegmentPlayer.js';
-import { EXERCISES, numberText, measuredEvidence, reviewableTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
+import { EXERCISES, numberText, measuredEvidence, reviewableTake, voiceSupportedTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
 import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
@@ -174,7 +174,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
   const [preferences,setPreferences] = useState({});
   const [focus,setFocus] = useState('');
   // 音阶、起音和测试卡保留各自的完成条件；一般朗读可依赖局部节奏或音色。
-  const acceptsTake = (scale || onset || test) ? analysis => Boolean(analysis?.quality.usable) : reviewableTake;
+  const acceptsTake = (scale || onset || test) ? analysis => Boolean(analysis?.quality.usable) : voiceSupportedTake;
   const [reports,setReports] = useState({});
   const alive = useRef(true);
   const pending = useRef(null);
@@ -194,7 +194,8 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     comparison.id !== current.id ? comparison.id + ':' + current.id : '';
   const preference = preferences[pair] || '';
   const ratings = chosenRatings(effort, preference);
-  const usable = acceptsTake(current?.analysis);
+  const supported = acceptsTake(current?.analysis);
+  const usable = supported || (!scale && !onset && !test && !flow.forRecommendation && reviewableTake(current?.analysis));
   const askLocation = practice && vibrationCards.has(flow.exercise?.id);
   const askTimbre = practice && (askLocation || timbreCards.has(flow.exercise?.id));
   const selfReport = reports[current?.id];
@@ -203,7 +204,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     const id = current.id;
     setReports(all => ({...all,[id]:{...all[id],[name]:value}}));
   }
-  const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
+  const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : supported;
   const minimumTakes = EXERCISES.find(card=>card.id===flow.exercise?.id)?.minimumTakes || 1;
   const reviewComplete = complete && (!practice || matching.filter(r=>acceptsTake(r.analysis)).length >= minimumTakes);
   const stop = ['high','pain'].includes(effort);
@@ -278,6 +279,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
         return '这遍还缺少能定位的读数。可以回听原音，在波形上标出字界，重新计算各字的测量。';
       return '这遍可用的测量不足。先回听原音并查看上方的录音提示，声音没录清时可以重新录制。';
     }
+    if (!supported) return '这遍有可以回听的活动区段。先听听里面有没有你的说话声，目前的读数还不足以判断嗓音特点。';
     if (focus === 'timbre') return s.syllables.length ? '点一个字回听元音，听听它偏明亮还是偏圆厚，再看同一位置测到的频谱。' : '按秒数回听一个活动区段，听听其中的音色。想对应到某个字时，可以在这遍的波形上标出范围。';
     if (focus === 'voiceQuality') return '回听一个起音和后面的元音，留意喜欢的轻重、气声感和说起来是否轻松。';
     if (focus === 'rhythm' || !s.quality.usable) return s.syllables.length ? '点字比较时长和轻重，听听你想把重音放在哪里。' : '按秒数回听活动区段，留意节奏和相对轻重。';

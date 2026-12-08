@@ -21,21 +21,21 @@ function hasVowel(frames, lo, hi, activeDb, minimum = 3) {
 /** 找出高频突出、尚无稳定基频且随即进入元音的清声母。保留声母起点供整个字回听。 */
 function consonantOnsets(frames, rows, first, end, activeDb) {
   const runs = [];
-  let start = first;
-  for (let i = first; i <= end; i++) {
+  for (let i = first; i < end; i++) {
     const row = rows[i];
-    const noisy = i < end && frames[i].db >= activeDb - 4 && !frames[i].hz &&
-      Math.max(row[4],row[5],row[6],row[7]) - Math.max(row[0],row[1],row[2]) > 0.2;
-    if (noisy) continue;
-    if (i - start >= 6 && hasVowel(frames, i, Math.min(end, i + 15), activeDb)) {
-      const prior = runs.at(-1);
-      // 清辅音的频谱可短暂跌出高频带。相隔至多两帧且中间没有元音时仍是同一个声母。
-      if (prior && start - prior.end <= 2) prior.end = i;
-      else runs.push({i:start, end:i, noisy:true});
+    const noisy = frames[i].db >= activeDb - 4 && !frames[i].hz &&
+      Math.max(row[4], row[5], row[6], row[7]) - Math.max(row[0], row[1], row[2]) > 0.2;
+    if (!noisy) continue;
+    const prior = runs.at(-1);
+    // 擦音中可有至多两帧的微弱间断。先合并，再检查总有效帧数与后续元音。
+    if (prior && i - prior.end <= 2) {
+      prior.end = i + 1;
+      prior.count++;
+    } else {
+      runs.push({i, end:i + 1, count:1, noisy:true});
     }
-    start = i + 1;
   }
-  return runs;
+  return runs.filter(run => run.count >= 6 && hasVowel(frames, run.end, Math.min(end, run.end + 15), activeDb));
 }
 
 /** 只在两个分别可测的发声部分之间比较归一化频谱。忽略单帧尖峰及纯响度变化。 */

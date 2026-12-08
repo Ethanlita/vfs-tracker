@@ -1,4 +1,4 @@
-import { listeningDetails, listeningDirections, PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
+import { listeningDetails, listeningDirections, listeningParts, PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 import { VOICE_MATERIALS } from '../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 export { ASSISTANT_EXERCISES as EXERCISES } from '../../lambda-functions/gemini-proxy/assistantExercises.mjs';
@@ -49,10 +49,15 @@ export function measuredEvidence(sample, material) {
 }
 
 /** 低基频覆盖仅影响音高任务，朗读允许使用录音中独立成立的局部证据。 */
-export function reviewableTake(analysis) {
+export function voiceSupportedTake(analysis) {
   if (!analysis) return false;
   return Boolean(analysis.quality.usable || (analysis.quality.signalUsable &&
     listeningDirections({...analysis, alignmentStatus:analysis.alignment?.status}).length));
+}
+
+/** 只有活动电平时也可问助手怎样回听，完成练习和选卡须有独立的发声依据。 */
+export function reviewableTake(analysis) {
+  return voiceSupportedTake(analysis) || Boolean(analysis?.quality.signalUsable && listeningParts(analysis).length >= 2);
 }
 
 export const effortLabels = {easy:'轻松', some:'稍费力', high:'很费力', pain:'疼痛'};

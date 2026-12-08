@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { measuredEvidence, reviewableTake } from '../../src/components/VoiceAssistantSkills.js';
+import { measuredEvidence, reviewableTake, voiceSupportedTake } from '../../src/components/VoiceAssistantSkills.js';
 import { connectedReading } from '../fixtures/connected-reading.mjs';
 import { rehearsalWave } from '../browser/voice-assistant-preview/rehearsal-wave.mjs';
 import { previewObservation } from '../browser/voice-assistant-preview/preview-observation.mjs';
@@ -88,6 +88,16 @@ describe('local fixed-material voice measurements', () => {
       expect(result.syllables).toHaveLength(0);
       expect(result.replaySegments.length).toBeGreaterThan(0);
     });
+  });
+
+  it('末字回放排除静音后分离的瞬态尾声', () => {
+    const {pcm,rate,spans}=connectedReading('wuxi');
+    const withClick=new Float32Array(pcm.length+rate/2);
+    withClick.set(pcm);
+    withClick[pcm.length+Math.round(.28*rate)]=.55;
+    const result=analyzeVoiceSample(withClick,rate,'wuxi');
+    expect(result.syllables).toHaveLength(10);
+    expect(Math.abs(result.syllables.at(-1).endSec-spans.at(-1)[1])).toBeLessThan(.02);
   });
 
   it('starts at the phrase after a separated noise burst and keeps the source clock', () => {
@@ -399,7 +409,8 @@ describe('首遍的局部点评依据', () => {
     expect(take.syllables).toBeUndefined();
     expect(take.detectedMedianF0Hz).toBeUndefined();
     expect(take.replaySegments).toHaveLength(MAX_REPLAY_SEGMENTS);
-    expect(listeningDirections(take)).toEqual(['rhythm']);
+    expect(listeningDirections(take)).toEqual([]);
+    expect(voiceSupportedTake(sample)).toBe(false);
     expect(take.replaySegments[0]).toEqual({startSec:0.1,endSec:0.26,rmsDbfs:expect.any(Number),playbackOnly:true});
     expect(take.replaySegments[1].startSec).toBe(0.32);
   });

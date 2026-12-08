@@ -518,10 +518,13 @@ describe('首遍声学数据的服务端边界', () => {
     expect(d.model.mock.calls[0][0].message).toContain(JSON.stringify(segments));
   });
   it('无全句基频也能按区段选卡并保留上遍的局部测量',async()=>{
-    const turn=validateTurn({...request,observations:{...observations,focus:'rhythm',current:timed,previous:observations.current}});
+    const onlyActivity=validateTurn({...request,observations:{...observations,focus:'rhythm',current:timed}});
+    expect(await prepareRecommendation(onlyActivity,()=>{throw Error('不应读取历史');})).toMatchObject({status:'sample'});
+    const segments=timed.replaySegments.map(p=>({...p,medianF0Hz:201}));
+    const turn=validateTurn({...request,observations:{...observations,focus:'rhythm',current:{...timed,replaySegments:segments},previous:observations.current}});
     const result=await prepareRecommendation(turn,()=>{throw Error('应当只使用本次录音');});
     expect(result.status).toBe('choose');
-    expect(result.evidence[0]).toMatchObject({directions:['rhythm'],focus:'rhythm',previous:{syllables:words}});
+    expect(result.evidence[0]).toMatchObject({directions:['rhythm','pitch'],focus:'rhythm',previous:{syllables:words}});
     expect(result.evidence[0].hz).toBeUndefined();
     const selection=selectExercise({evidenceId:'current',cardId:'anchor-ab',reason:'已有两个活动区段。',nextCheck:'回听间隔。'},result);
     expect(selection.reply).toContain('2 个活动区段');

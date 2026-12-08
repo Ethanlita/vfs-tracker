@@ -88,7 +88,7 @@ export function listeningParts(take) {
  * @returns {string[]} 能在录音中定位的测量方向。
  */
 export function listeningDirections(take) {
-  const audible = listeningParts(take);
+  const audible = listeningParts(take).filter(part => part.char || hasVoicing(part));
   const directions = [];
   if (audible.some(p => [p.f1Hz,p.f2Hz,p.f3Hz,p.highLowBandDb].some(Number.isFinite))) directions.push('timbre');
   if (audible.length >= 2 || (audible.length && take.alignmentStatus === 'manual')) directions.push('rhythm');
