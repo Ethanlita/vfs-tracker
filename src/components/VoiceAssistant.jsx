@@ -16,7 +16,7 @@ import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
-import { EXERCISES, SKILLS, localDay, measuredEvidence, reviewableTake, chosenRatings, recordingReviewMessage } from './VoiceAssistantSkills.js';
+import { EXERCISES, SKILLS, localDay, measuredEvidence, voiceSupportedTake, chosenRatings, recordingReviewMessage } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
 const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
@@ -58,7 +58,7 @@ function recentRecommendationObservations(rows, drafts, active) {
   });
   const row=recent.at(-1);
   if(!row?.analysis)return undefined;
-  const previous=reviewableTake(row.analysis) && recent.slice(0,-1).reverse().find(r=>reviewableTake(r.analysis) &&
+  const previous=voiceSupportedTake(row.analysis) && recent.slice(0,-1).reverse().find(r=>voiceSupportedTake(r.analysis) &&
     r.analysis.materialId===row.analysis.materialId && r.analysis.algorithmVersion===row.analysis.algorithmVersion);
   const saved=[...drafts.values()].reverse().find(d=>d.payload?.details?.rounds?.at(-1)?.id===row.id)?.payload.details;
   const effort=active?.itemId===row.itemId ? active.effort : saved?.effort;

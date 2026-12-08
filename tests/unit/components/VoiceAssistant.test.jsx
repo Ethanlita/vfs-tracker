@@ -193,7 +193,7 @@ describe('VoiceAssistantWorkspace',()=>{
     fireEvent.click(await screen.findByRole('button', { name:'发送本轮实测，请模型给建议' }));
     await screen.findByText('请核对医院检查日期。');
     const question = chat.mock.calls[0][0].message;
-    expect(question).toContain('请根据这轮实测');
+    expect(question).toContain('现在能试的小练习');
     fireEvent.click(screen.getByRole('button', { name:'回滚上一轮' }));
     fireEvent.click(within(await screen.findByRole('dialog', { name:'回滚上一轮' })).getByRole('button', { name:'确认回滚' }));
     expect(composer).toHaveValue(question);
@@ -332,7 +332,7 @@ describe('VoiceAssistantWorkspace',()=>{
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'分析一句话',exact:true}));
     const record=()=>fireEvent.click(screen.getByRole('button',{name:'录制测试音'}));
-    const coach=()=>screen.getByRole('button',{name:'点评这遍录音'});
+    const coach=()=>screen.getByRole('button',{name:'点评我的嗓音'});
     record();
     await screen.findByRole('heading',{name:'本轮实测'});
     expect(screen.queryByLabelText('两遍回听偏好')).toBeNull();
@@ -342,7 +342,7 @@ describe('VoiceAssistantWorkspace',()=>{
       status:'saved',requestId:turn.practiceRecord.input.requestId,eventId:'standalone-test'}}));
     fireEvent.click(coach());
     await screen.findByText(/已保存本次测试事件/);
-    expect(chat.mock.calls[0][0].message).toContain('这遍录音的一个特点');
+    expect(chat.mock.calls[0][0].message).toContain('点评我说这句话时的嗓音');
     expect(chat.mock.calls[0][0].message).toContain('共鸣与音色');
     expect(chat.mock.calls[0][0].message).not.toMatch(/下一遍|再录|再读/);
     expect(chat.mock.calls[0][0].observations).not.toHaveProperty('previous');

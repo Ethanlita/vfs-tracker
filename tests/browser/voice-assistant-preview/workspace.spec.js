@@ -2,7 +2,9 @@
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
-import { recordTones } from '../../e2e/helpers/voice-assistant-audio.js';
+import { connectedReading } from '../../fixtures/connected-reading.mjs';
+import { pcmWave } from './rehearsal-wave.mjs';
+import { recordTones, recordWave } from '../../e2e/helpers/voice-assistant-audio.js';
 
 const preview = '/tests/browser/voice-assistant-preview/index.html';
 // Exercise the full production menu without calling a model provider.
@@ -524,7 +526,7 @@ test('完整授权后按原字节提交录音和上下文，另一账户不能�
   await expect(page.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
   const response = page.waitForResponse(res=>res.url().endsWith('/__voice_assistant_preview/call') &&
     res.request().method()==='POST' && res.request().postDataJSON().op==='chat');
-  await transcript.getByRole('button', { name:'点评这遍录音' }).click();
+  await transcript.getByRole('button', { name:'点评我的嗓音' }).click();
   const {reply:measuredReply}=await (await response).json();
   expect(measuredReply).toBeTruthy();
   const measurementReply = replies.filter({ hasText:measuredReply });
@@ -753,11 +755,12 @@ test('同一遍普通话的四种点评引用实测位置，每个方向都能�
     await chooser.selectOption(focus);
     await settings.getByRole('button',{name:'查看示例点评'}).click();
     await expect(results).toContainText(feature);
+    await expect(results).toContainText(/轻轻延长|轻点一下|轻哼/);
     await expect(results).toContainText(/回听|从这段开头听/);
     await expect(results).not.toContainText(/下一遍|再(?:读|录|测)|试一次|哪一遍/);
     const input=inputs.at(-1);
     expect(input.observations.focus).toBe(focus);
-    expect(input.message).toContain('这遍录音的一个特点');
+    expect(input.message).toContain('点评我说这句话时的嗓音');
     expect(input.observations.previous).toBeUndefined();
     expect(input.observations.current).toEqual(inputs[0].observations.current);
     if (focus==='timbre') await settings.screenshot({path:testInfo.outputPath('voice-chat-timbre-first-take.png')});
@@ -778,7 +781,7 @@ test('麦克风录音整遍没有基频时仍可按秒数回听并请求节奏�
   await work.getByLabel('这次想听').selectOption('rhythm');
   const pendingReview=page.waitForResponse(res=>res.url().endsWith('/__voice_assistant_preview/call') &&
     res.request().method()==='POST' && res.request().postDataJSON().op==='chat');
-  await work.getByRole('button',{name:'点评这遍录音'}).click();
+  await work.getByRole('button',{name:'点评我的嗓音'}).click();
   const response=await pendingReview;
   expect(response.ok()).toBe(true);
   const {observations}=response.request().postDataJSON().input;
@@ -787,9 +790,23 @@ test('麦克风录音整遍没有基频时仍可按秒数回听并请求节奏�
   expect(observations.current.syllables).toBeUndefined();
   expect(observations.current.medianF0Hz).toBeUndefined();
   const log=page.getByRole('log');
-  // 保存回执可能排在点评后面，按本次请求的回复核对对话中实际展示的点评。
+  expect(response.request().postDataJSON().input.practiceRecord).toBeUndefined();
   const {reply}=await response.json();
-  expect(reply).toMatch(/多持续|边界之间相隔约/);
+  expect(reply).toContain('还无法判断你的轻重或节奏');
   await expect(log.getByRole('article',{name:'助手回复'}).filter({hasText:reply})).toBeVisible();
   await expect(log).toContainText('这次想听节奏与轻重');
+});
+
+
+test('连续元音有频谱转折时逐字回听，并标出最需核对的连读处', async ({page}, testInfo) => {
+  const {pcm,rate}=connectedReading('wuxi');
+  await page.goto(preview);
+  await openSkill(page,'分析一句话');
+  const work=page.getByRole('region',{name:'本轮声音任务'});
+  await recordWave(page,work,pcmWave(pcm,rate));
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(10);
+  await expect(work.getByText(/连读处可优先核对/)).toHaveText(/去｜无.*黑｜龙/);
+  await work.getByRole('button',{name:'试听第 9 字 龙'}).click();
+  await expect(work.getByRole('region',{name:'「龙」的测量'})).toBeVisible();
+  await work.screenshot({path:testInfo.outputPath('voice-chat-connected-speech-syllables.png')});
 });

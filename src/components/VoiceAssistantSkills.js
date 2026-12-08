@@ -1,4 +1,4 @@
-import { listeningDetails, listeningDirections, PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
+import { listeningDetails, listeningDirections, listeningParts, PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 import { VOICE_MATERIALS } from '../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 export { ASSISTANT_EXERCISES as EXERCISES } from '../../lambda-functions/gemini-proxy/assistantExercises.mjs';
@@ -49,10 +49,15 @@ export function measuredEvidence(sample, material) {
 }
 
 /** 低基频覆盖仅影响音高任务，朗读允许使用录音中独立成立的局部证据。 */
-export function reviewableTake(analysis) {
+export function voiceSupportedTake(analysis) {
   if (!analysis) return false;
   return Boolean(analysis.quality.usable || (analysis.quality.signalUsable &&
     listeningDirections({...analysis, alignmentStatus:analysis.alignment?.status}).length));
+}
+
+/** 只有活动电平时也可问助手怎样回听，完成练习和选卡须有独立的发声依据。 */
+export function reviewableTake(analysis) {
+  return voiceSupportedTake(analysis) || Boolean(analysis?.quality.signalUsable && listeningParts(analysis).length >= 2);
 }
 
 export const effortLabels = {easy:'轻松', some:'稍费力', high:'很费力', pain:'疼痛'};
@@ -70,15 +75,15 @@ export function ratingsText({effort, preference}) {
     (preferenceLabels[preference] ? '回听两遍后的感受是「' + preferenceLabels[preference] + '」。' : '');
 }
 
-/** 组装卡片和本机试听共用的点评请求。只有主动打开的练习卡才额外询问练法。 */
+/** 用卡片的目标、自评和本轮测量请求嗓音指导，已有同句对照时一起使用。 */
 export function recordingReviewMessage(observations, { practice = false, selfReport } = {}) {
   const material = VOICE_MATERIALS.find(m => m.id === observations.materialId);
   const focus = PRACTICE_FOCUS[observations.focus];
   const intro = '我读了「'+(material?.text || observations.materialId)+'」。'+(focus ? '这次想听'+focus+'。' : '')+
     ratingsText(observations)+selfReportText(selfReport);
-  if (practice) return intro+'请根据这轮实测点评我的练习，给一个与这项练习有关的动作和回听位置。';
-  if (observations.previous) return intro+'请点评这遍录音，并对照已有的上一遍，指出可以回听比较的地方。';
-  return intro+'请根据这轮实测，指出这遍录音的一个特点，以及可以回听核对的位置。';
+  const comparison = observations.previous ? '请也对照已有的上一遍。' : '';
+  return intro+comparison+'请点评我说这句话时的嗓音。结合'+(practice ? '这项练习的目标' : '我的目标和实测')+
+    '，说说哪里已经做到了，哪里最值得调整。给我一个现在能试的小练习，指出回听哪里、怎样听出差别。';
 }
 
 export function numberText(value, digits = 0) {

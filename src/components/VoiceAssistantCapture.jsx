@@ -10,7 +10,7 @@ import VoiceWaveformEditor from './VoiceWaveformEditor.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { analyzeVoiceSampleInWorker } from '../utils/voiceAssistantAcousticsClient.js';
 import { decodeMono, useVoiceSegmentPlayer } from '../hooks/useVoiceSegmentPlayer.js';
-import { EXERCISES, numberText, measuredEvidence, reviewableTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
+import { EXERCISES, numberText, measuredEvidence, reviewableTake, voiceSupportedTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
 import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
@@ -96,6 +96,9 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
       {analysis.quality.flags.length > 0 && <p className="text-sm text-amber-800">{analysis.quality.flags.join(' · ')}</p>}
       {analysis.syllables.length > 0 && <div>
         <p className="text-sm text-gray-600">{analysis.alignment.status === 'manual' ? '已手动标记每个字。' : '以下是估算字界，点字回听核对。'}</p>
+        {analysis.alignment.reviewBoundaryIndices?.length > 0 && <p className="text-sm text-gray-600">
+          连读处可优先核对{analysis.alignment.reviewBoundaryIndices.map(i => '「'+analysis.syllables[i-1].char+'｜'+analysis.syllables[i].char+'」').join('、')}。
+        </p>}
         <div className="vc-word-buttons my-2 flex flex-wrap gap-1">{analysis.syllables.map((s,i) => <button type="button" key={i}
           className={button} style={wordTint(i)} aria-pressed={i === selected} aria-label={'试听第 '+(i+1)+' 字 '+s.char}
           onClick={() => playWord(i)}>{s.char}</button>)}</div>
@@ -106,7 +109,7 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
               const first=earlier && comparison?.analysis?.alignment?.status==='manual' ? '；上一遍同字：'+wordSummary(earlier) : '';
               onWordFeedback('我核对了「'+material.text+'」第 '+(selected+1)+' 个字「'+syllable.char+
                 '」（'+sec(syllable.startSec)+'–'+sec(syllable.endSec)+' 秒），这遍：'+wordSummary(syllable)+first+
-                '。请指出这个字有测量支持的特点，以及在这段回放中能核对什么。');
+                '。请点评我说这个字时的嗓音，用实测说明一个可改善的地方，给一个小练习和回听时可以核对的变化。');
             }}>发送已核对的「{syllable.char}」实测，请模型点评</button>}
           {row.blob && !editing && (analysis.quality.signalUsable ?? analysis.quality.usable) && material.syllables?.length > 1 &&
               <details className="text-sm"><summary>核对这个字的范围</summary>
@@ -116,6 +119,7 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
         </div>}
       </div>}
       {!analysis.syllables.length && analysis.replaySegments?.length > 0 && <div className="vc-word-buttons my-2 flex flex-wrap gap-1" role="group" aria-label="按时间回听活动区段">
+        <p className="w-full text-sm text-gray-600">这些时间段按声音活动划分，一段里可能连着几个字。点时间可以回听。</p>
         {analysis.replaySegments.map((seg,i) => <button type="button" className={button} key={seg.startSec}
           aria-label={'回听区段 '+(i+1)+'，'+sec(seg.startSec)+' 至 '+sec(seg.endSec)+' 秒'} onClick={()=>clip.play(seg.startSec, seg.endSec)}>
           {sec(seg.startSec)}–{sec(seg.endSec)} 秒</button>)}
@@ -170,7 +174,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
   const [preferences,setPreferences] = useState({});
   const [focus,setFocus] = useState('');
   // 音阶、起音和测试卡保留各自的完成条件；一般朗读可依赖局部节奏或音色。
-  const acceptsTake = (scale || onset || test) ? analysis => Boolean(analysis?.quality.usable) : reviewableTake;
+  const acceptsTake = (scale || onset || test) ? analysis => Boolean(analysis?.quality.usable) : voiceSupportedTake;
   const [reports,setReports] = useState({});
   const alive = useRef(true);
   const pending = useRef(null);
@@ -190,7 +194,8 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     comparison.id !== current.id ? comparison.id + ':' + current.id : '';
   const preference = preferences[pair] || '';
   const ratings = chosenRatings(effort, preference);
-  const usable = acceptsTake(current?.analysis);
+  const supported = acceptsTake(current?.analysis);
+  const usable = supported || (!scale && !onset && !test && !flow.forRecommendation && reviewableTake(current?.analysis));
   const askLocation = practice && vibrationCards.has(flow.exercise?.id);
   const askTimbre = practice && (askLocation || timbreCards.has(flow.exercise?.id));
   const selfReport = reports[current?.id];
@@ -199,7 +204,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     const id = current.id;
     setReports(all => ({...all,[id]:{...all[id],[name]:value}}));
   }
-  const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : usable;
+  const complete = scale ? measured.every(Number.isFinite) : onset ? onsetRows.every(r=>r?.analysis?.quality.usable) : test ? TEST.every(id=>rows.some(r=>r.materialId===id && r.analysis?.quality.usable)) : supported;
   const minimumTakes = EXERCISES.find(card=>card.id===flow.exercise?.id)?.minimumTakes || 1;
   const reviewComplete = complete && (!practice || matching.filter(r=>acceptsTake(r.analysis)).length >= minimumTakes);
   const stop = ['high','pain'].includes(effort);
@@ -274,6 +279,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
         return '这遍还缺少能定位的读数。可以回听原音，在波形上标出字界，重新计算各字的测量。';
       return '这遍可用的测量不足。先回听原音并查看上方的录音提示，声音没录清时可以重新录制。';
     }
+    if (!supported) return '这遍有可以回听的活动区段。先听听里面有没有你的说话声，目前的读数还不足以判断嗓音特点。';
     if (focus === 'timbre') return s.syllables.length ? '点一个字回听元音，听听它偏明亮还是偏圆厚，再看同一位置测到的频谱。' : '按秒数回听一个活动区段，听听其中的音色。想对应到某个字时，可以在这遍的波形上标出范围。';
     if (focus === 'voiceQuality') return '回听一个起音和后面的元音，留意喜欢的轻重、气声感和说起来是否轻松。';
     if (focus === 'rhythm' || !s.quality.usable) return s.syllables.length ? '点字比较时长和轻重，听听你想把重音放在哪里。' : '按秒数回听活动区段，留意节奏和相对轻重。';
@@ -287,7 +293,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       return '已有一遍可以点评。这张练习卡需要两遍来做对照，完成另一遍后可以回听同一处。';
     if (practice) return '回听这一步的目标音，留意卡片提示的特点。可以把这遍的测量交给助手点评。';
     if (material.syllables.length > 1 && !s.syllables.length) return '先回听整句。现在就可以请助手点评，想看逐字测量时再去波形上标出字界。';
-    return '点一个字回听，看看它持续了多久、读得多重，以及元音有哪些测量。选一个想听的方向，就能请助手点评这一遍。';
+    return '点字可回听。选一个想听的方向，助手会结合本次发声给你一项具体练习。';
   }
   /** 只用本卡实际录音和自评形成事件草稿；未做完的步骤不会交给助手记录。 */
   function capture() {
@@ -368,7 +374,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       {usable && !stop && (flow.forRecommendation ?
         <button type="button" className="btn-primary" disabled={disabled || !onRecommend}
           onClick={()=>onRecommend(current,previous,effort,preference,reviewComplete ? capture() : undefined,focus)}>用这次测量推荐</button> :
-        <button className={button} disabled={disabled} onClick={askCoach}>{flow.skill==='sentence_analysis' ? '点评这遍录音' : '发送本轮实测，请模型给建议'}</button>)}
+        <button className={button} disabled={disabled} onClick={askCoach}>{flow.skill==='sentence_analysis' ? '点评我的嗓音' : '发送本轮实测，请模型给建议'}</button>)}
       {flow.forRecommendation ? usable && !stop && recommendationCost > 0 && <small className="vc-recommend-cost">{recommendationCost} 点</small> :
         <p className="text-xs text-gray-600">{scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '点评会分享原句、选定的方向、字或区段的位置与实测值，以及已填自评。录音留在本机。'}</p>}
     </div>}

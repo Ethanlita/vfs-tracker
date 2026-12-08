@@ -4,8 +4,10 @@ import { PitchDetector } from 'pitchy';
 import { VOICE_MATERIALS } from '../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
 import { MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
+import { connectedBoundaries } from './voiceConnectedBoundaries.js';
+
 export { VOICE_MATERIALS };
-export const ACOUSTIC_VERSION = 'mandarin-local-1.4.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.5.0';
 
 const HOP = 0.01;
 const round = (value, places = 1) => Number.isFinite(value) ? Number(value.toFixed(places)) : null;
@@ -274,10 +276,23 @@ function inferBounds(frames, material, whole, narrow) {
       splits.splice(slot, 0, i);
     }
   }
+  let connected = null;
+  if (!ambiguous && splits.length <= n - 1) {
+    const rows = alignmentFeatures(narrow, 0, frames[last].end, HOP);
+    connected = connectedBoundaries(frames, rows, first, last, splits, material.syllables, whole.activeDb);
+    if (connected) splits.splice(0, splits.length, ...connected.splits);
+  }
   const candidateBoundarySec = splits.map(i => round(frames[i].t, 5));
   if (ambiguous) return { candidateBoundarySec, reason: '开头的短周期声可能属于首字，请回听并确认朗读起点。' };
   if (splits.length !== n - 1) {
     return { candidateBoundarySec, reason: `原句有 ${n} 个字，需要 ${n - 1} 处字间分界，本次找到 ${splits.length} 处候选。请回听并标记字界。` };
+  }
+  // 普通话固定材料以元音或鼻音收尾。最后一个音节核后的长静音截断其范围，排除按键等孤立尾声。
+  const lastVowel = frames.findLastIndex((f,i) => i <= last && f.nucleusCandidate && f.db >= whole.activeDb);
+  let quiet = 0;
+  for (let i = Math.max(lastVowel + 1, splits.at(-1) + 1); i <= last; i++) {
+    quiet = frames[i].db < whole.activeDb ? quiet + 1 : 0;
+    if (quiet >= 12) { last = i - quiet; break; }
   }
   const starts = [first, ...splits, last + 1];
   const bounds = [];
@@ -303,7 +318,8 @@ function inferBounds(frames, material, whole, narrow) {
     }
     bounds.push([frames[lo].start, frames[hi].end]);
   }
-  return { bounds, candidateBoundarySec };
+  return { bounds, candidateBoundarySec, ...(connected ? {method:'pinyin-spectral-onsets-v1',
+    reviewBoundaryIndices:connected.review, reason:'依据声母起点和连续元音的频谱变化估算，请回听核对。'} : {}) };
 }
 
 function validateManual(bounds, material, duration) {
@@ -459,13 +475,13 @@ function spectralEvidence(narrow, reliable, start, end) {
 const ALIGN_HOP = 0.02;
 
 // 八个带通频段的短时对数能量。整句归一化电平，每帧归一化频谱形状，使练习音量变化仍可比较。
-function alignmentFeatures(narrow, start, end) {
-  const bins = Math.max(1, Math.ceil((end - start) / ALIGN_HOP));
+function alignmentFeatures(narrow, start, end, hop = ALIGN_HOP) {
+  const bins = Math.max(1, Math.ceil((end - start) / hop));
   const rows = Array.from({ length: bins }, () => new Float64Array(9));
   const rate = narrow.rate;
   const lo = Math.max(0, Math.floor(start * rate));
   const hi = Math.min(narrow.signal.length, Math.ceil(end * rate));
-  const spanSamples = rate * ALIGN_HOP;
+  const spanSamples = rate * hop;
   const bands = [200, 350, 550, 850, 1250, 1800, 2600, 3500];
   for (const [b, center] of bands.entries()) {
     const omega = 2 * Math.PI * center / rate;
@@ -687,9 +703,10 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
     quality: whole.quality, summary: whole.summary, voicedRegions: voicedRegions(whole.reliable),
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
-      method: manual ? 'listener-marked' : (ref?.method || 'envelope-nuclei-v4'), status,
+      method: manual ? 'listener-marked' : (proposed.method || 'envelope-nuclei-v4'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
+      ...(proposed.reviewBoundaryIndices?.length ? {reviewBoundaryIndices:proposed.reviewBoundaryIndices} : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },
     replaySegments: !proposed.bounds && whole.quality.signalUsable ? replaySegments(frames, whole.activeDb, narrow) : [],
     syllables: (proposed.bounds || []).map((span, i) => describeSyllable(material.syllables[i], span, status, ctx)) };
