@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react';
 import { decodeMono } from '../../../src/hooks/useVoiceSegmentPlayer.js';
 import { analyzeVoiceSampleInWorker } from '../../../src/utils/voiceAssistantAcousticsClient.js';
-import { measuredEvidence } from '../../../src/components/VoiceAssistantSkills.js';
+import { measuredEvidence, recordingReviewMessage } from '../../../src/components/VoiceAssistantSkills.js';
 import { VOICE_MATERIALS } from '../../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
 import { PRACTICE_FOCUS } from '../../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
@@ -24,10 +24,10 @@ export function ListeningSample({ src, request }) {
         analysis.current = await analyzeVoiceSampleInWorker(pcm, rate, material.id);
       }
       const sample = analysis.current;
+      const observations = {materialId:material.id, algorithmVersion:sample.algorithmVersion,
+        focus, current:measuredEvidence(sample,material)};
       const result = await request('chat', {
-        requestId:crypto.randomUUID(), message:'我想听「'+material.text+'」的'+PRACTICE_FOCUS[focus]+'。',
-        observations:{materialId:material.id, algorithmVersion:sample.algorithmVersion,
-          focus, current:measuredEvidence(sample,material)},
+        requestId:crypto.randomUUID(), message:recordingReviewMessage(observations), observations,
       });
       setReply(result.reply);
     } catch (error) {

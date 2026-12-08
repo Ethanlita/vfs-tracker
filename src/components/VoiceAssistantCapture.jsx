@@ -106,7 +106,7 @@ function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disa
               const first=earlier && comparison?.analysis?.alignment?.status==='manual' ? '；上一遍同字：'+wordSummary(earlier) : '';
               onWordFeedback('我核对了「'+material.text+'」第 '+(selected+1)+' 个字「'+syllable.char+
                 '」（'+sec(syllable.startSec)+'–'+sec(syllable.endSec)+' 秒），这遍：'+wordSummary(syllable)+first+
-                '。请说明能听什么、下次只试哪个小动作以及如何回听核对。');
+                '。请指出这个字有测量支持的特点，以及在这段回放中能核对什么。');
             }}>发送已核对的「{syllable.char}」实测，请模型点评</button>}
           {row.blob && !editing && (analysis.quality.signalUsable ?? analysis.quality.usable) && material.syllables?.length > 1 &&
               <details className="text-sm"><summary>核对这个字的范围</summary>
@@ -268,8 +268,13 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     const s = current?.analysis;
     if (stop) return effort==='pain' ? '你标记了疼痛。请结束本轮并休息。' : '你标记了很费力。本轮到这里，先休息。';
     if (!s) return '';
-    if (!usable) return '这一遍的覆盖或音质不足。回听录音，调整麦克风距离，再用舒服的音量录一次。';
-    if (focus === 'timbre') return s.syllables.length ? '点一个字回听元音的明暗。下一遍保留同一个字、音高和麦克风距离，再听音色有什么变化。' : '先回听一个有声音的区段，再读同一句。标出同一个字后，可以直接对照两遍的元音音色。';
+    if (!usable) {
+      // 只差字界时，原音仍可用于定位或校准。
+      if (!practice && !test && s.quality.signalUsable && s.alignment.status === 'unavailable')
+        return '这遍还缺少能定位的读数。可以回听原音，在波形上标出字界，重新计算各字的测量。';
+      return '这遍可用的测量不足。先回听原音并查看上方的录音提示，声音没录清时可以重新录制。';
+    }
+    if (focus === 'timbre') return s.syllables.length ? '点一个字回听元音，听听它偏明亮还是偏圆厚，再看同一位置测到的频谱。' : '按秒数回听一个活动区段，听听其中的音色。想对应到某个字时，可以在这遍的波形上标出范围。';
     if (focus === 'voiceQuality') return '回听一个起音和后面的元音，留意喜欢的轻重、气声感和说起来是否轻松。';
     if (focus === 'rhythm' || !s.quality.usable) return s.syllables.length ? '点字比较时长和轻重，听听你想把重音放在哪里。' : '按秒数回听活动区段，留意节奏和相对轻重。';
     if (previous && focus === 'pitch') {
@@ -278,7 +283,9 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       if (a>0 && b>0) return '同一材料，上次和本次的音高中位数分别为 '+numberText(a)+' 和 '+numberText(b)+' Hz。回听两遍，选你更喜欢、更轻松的一遍。';
     }
     if (previous && !scale && !onset && !test) return '回听两遍的同一处，留意节奏、轻重或元音音色。选一个想保留的变化。';
-    if (practice) return '已完成这一遍。回听目标音，下一遍只试卡片里的一个动作，再比较喜欢哪次。';
+    if (practice && minimumTakes > 1 && !reviewComplete && !scale && !onset)
+      return '已有一遍可以点评。这张练习卡需要两遍来做对照，完成另一遍后可以回听同一处。';
+    if (practice) return '回听这一步的目标音，留意卡片提示的特点。可以把这遍的测量交给助手点评。';
     if (material.syllables.length > 1 && !s.syllables.length) return '先回听整句。现在就可以请助手点评，想看逐字测量时再去波形上标出字界。';
     return '点一个字回听，看看它持续了多久、读得多重，以及元音有哪些测量。选一个想听的方向，就能请助手点评这一遍。';
   }
@@ -361,7 +368,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       {usable && !stop && (flow.forRecommendation ?
         <button type="button" className="btn-primary" disabled={disabled || !onRecommend}
           onClick={()=>onRecommend(current,previous,effort,preference,reviewComplete ? capture() : undefined,focus)}>用这次测量推荐</button> :
-        <button className={button} disabled={disabled} onClick={askCoach}>发送本轮实测，请模型给建议</button>)}
+        <button className={button} disabled={disabled} onClick={askCoach}>{flow.skill==='sentence_analysis' ? '点评这遍录音' : '发送本轮实测，请模型给建议'}</button>)}
       {flow.forRecommendation ? usable && !stop && recommendationCost > 0 && <small className="vc-recommend-cost">{recommendationCost} 点</small> :
         <p className="text-xs text-gray-600">{scale || onset ? '发送本步任务、所示测量和自评。原始音频留在本机。' : '点评会分享原句、选定的方向、字或区段的位置与实测值，以及已填自评。录音留在本机。'}</p>}
     </div>}

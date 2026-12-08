@@ -213,7 +213,9 @@ describe('authenticated assistant',()=>{
     expect(prompt.message).toContain(JSON.stringify(result.body.trace.context.observations));
     expect(result.body.trace.context.observations).toEqual({materialId:'wuxi',algorithmVersion:'test',current});
     expect(prompt.message).not.toMatch(/unknown|unsure|voicedRegions|pcm|previous/);
-    expect(prompt.system).toContain('第一遍基线');
+    expect(prompt.system).toContain('一遍可用录音就能完成点评');
+    expect(prompt.system).toContain('需要而缺少对照才请补录');
+    expect(prompt.system).not.toContain('给下一遍一个舒适的小尝试');
     expect(prompt.tools.some(t=>t.name==='complete_current_practice')).toBe(false);
   });
 

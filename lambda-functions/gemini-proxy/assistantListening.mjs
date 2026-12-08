@@ -65,14 +65,22 @@ export function listeningDetails(take, materialId) {
 }
 
 /**
+ * 取得能在原录音定位且满足电平、时长门槛的区段，供方向判定和本机示例选取相同证据。
+ * @param {object} take 一次录音的逐字或未分字测量。
+ * @returns {object[]} 按录音时间排序的可用区段。
+ */
+export function listeningParts(take) {
+  const parts = take.syllables?.length ? take.syllables : (take.replaySegments || []);
+  return parts.filter(p => Number.isFinite(p.rmsDbfs) && p.rmsDbfs >= -62 && p.endSec - p.startSec >= 0.045);
+}
+
+/**
  * 按实际存在的局部证据确定可点评方向。单独的时长或底噪电平不视为有效练习。
  * @param {object} take 经筛选的逐字或活动区段测量。
  * @returns {string[]} 能在录音中定位的测量方向。
  */
 export function listeningDirections(take) {
-  const words = take.syllables || [];
-  const parts = words.length ? words : (take.replaySegments || []);
-  const audible = parts.filter(p => Number.isFinite(p.rmsDbfs) && p.rmsDbfs >= -62 && p.endSec - p.startSec >= 0.045);
+  const audible = listeningParts(take);
   const directions = [];
   if (audible.some(p => [p.f1Hz,p.f2Hz,p.f3Hz,p.highLowBandDb].some(Number.isFinite))) directions.push('timbre');
   if (audible.length >= 2 || (audible.length && take.alignmentStatus === 'manual')) directions.push('rhythm');

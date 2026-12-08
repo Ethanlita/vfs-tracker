@@ -16,7 +16,7 @@ import { buildVoicePracticeReceipt } from '../utils/voicePracticeReceipt.js';
 import { selfReportText } from '../utils/guidedVoicePractice.js';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
-import { EXERCISES, SKILLS, localDay, measuredEvidence, reviewableTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
+import { EXERCISES, SKILLS, localDay, measuredEvidence, reviewableTake, chosenRatings, recordingReviewMessage } from './VoiceAssistantSkills.js';
 
 const btn = 'rounded-lg border bg-white px-3 py-2 text-sm hover:border-violet-400 disabled:opacity-50';
 const panel = 'space-y-3 rounded-xl border border-gray-200 bg-white p-5';
@@ -537,11 +537,9 @@ function VoiceThreadWorkspace({ownerId,request:customRequest,chat:customChat,loa
       onRecommend={(current,previous,effort,preference,capture,focus)=>send(sampleRecommendation+(focus ? '这次想听'+PRACTICE_FOCUS[focus]+'。' : ''),
         recommendationObservations(current,previous,effort,preference,focus),{itemId:flow.itemId},[],makeRecord(capture))}
       onAttempt={updateAttempt} onAskWord={(message,capture)=>send(message,undefined,undefined,[],makeRecord(capture))} onClose={()=>{setView('');setFlow(null);}}
-      onAsk={(obs,self,capture)=>{
-        const material = VOICE_MATERIALS.find(m=>m.id===obs.materialId);
-        return send('我读了「'+(material?.text || obs.materialId)+'」。'+(obs.focus ? '这次想听'+PRACTICE_FOCUS[obs.focus]+'。' : '')+ratingsText(self)+selfReportText(self.selfReport)+
-          '请根据这轮实测，给我一个下一遍可以尝试的动作，并告诉我回听时听哪里。',obs,undefined,[],makeRecord(capture));
-      }}/>}
+      onAsk={(obs,self,capture)=>send(recordingReviewMessage(obs,{
+        practice:flow.skill==='interactive_practice', selfReport:self.selfReport,
+      }),obs,undefined,[],makeRecord(capture))}/>}
   </>;
   function retryRecommendation() {
     if(!recommendationRetry)return;
