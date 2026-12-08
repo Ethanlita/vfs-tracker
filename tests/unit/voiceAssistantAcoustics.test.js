@@ -104,6 +104,12 @@ describe('local fixed-material voice measurements', () => {
       expect(evidence.wordGroups).toBeUndefined();
     });
 
+    it('元音谱形在 140 毫秒内渐变时保留连读，不虚构一次字首', () => {
+      const {pcm,rate} = connectedReading(material,{glide:true});
+      const result = analyzeVoiceSample(pcm,rate,material);
+      expect(result.alignment.status).toBe('partial');
+      expect(result.wordGroups.map(group => group.text)).toEqual(material === 'wuxi' ? ['去无','黑龙'] : ['给我']);
+    });
     it('缺读一个字时保留无字的回放', () => {
       const {pcm,rate}=connectedReading(material,{omit:2});
       const result=analyzeVoiceSample(pcm,rate,material);

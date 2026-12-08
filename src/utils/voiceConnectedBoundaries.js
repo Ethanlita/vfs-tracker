@@ -114,23 +114,24 @@ export function connectedBoundaries(frames, rows, first, last, valleys, material
   const {syllables:labels, text} = material;
   const end = last + 1;
   const consonants = consonantOnsets(frames, rows, first, end, activeDb);
+  const pauses = valleys.map(v => valleyPause(frames,v,first,end,activeDb)).filter(Boolean);
+  if (consonants.length < 2) {
+    // 孤立的噪声也可能像清声母；没有第二处声母可核对时，只使用有独立静音或非周期依据的谷。
+    const guides = pauses.map(p => p.i);
+    const cuts = pauses.length === labels.length-1 ? pauses.map((p,index) => ({i:p.i, after:index+1})) : [];
+    return {guides, cuts, phonetic:false};
+  }
   const anchors = consonants.filter(c => hasVowel(frames, first, c.i, activeDb));
-  for (const valley of valleys) {
-    const {i} = valley;
+  for (const pause of pauses) {
+    const {i} = pause;
     const inOnset = consonants.some(c => (i >= c.i && i <= c.end + 2) ||
       (i < c.i && !hasVowel(frames, i, c.i, activeDb)));
-    const pause = !inOnset && valleyPause(frames, valley, first, end, activeDb);
-    if (pause) anchors.push(pause);
+    if (!inOnset) anchors.push(pause);
   }
   anchors.sort((a,b) => a.i-b.i);
   const guides = anchors.map(a => a.i);
   const types = labels.map(label => initialType(label.pinyin));
   const uncertain = {guides, cuts:[], phonetic:false};
-  if (consonants.length < 2) {
-    if (anchors.length !== labels.length-1 ||
-        anchors.some((anchor,index) => anchor.noisy && types[index+1] !== 'noisy')) return uncertain;
-    return {guides, cuts: anchors.map((a,index) => ({i:a.i, after:index+1})), phonetic:false};
-  }
   const groups = [{i:first}, ...anchors];
   if (groups.length > labels.length || groups.length*2 < labels.length) return uncertain;
   const firstSound = consonants.find(c => c.i < (anchors[0]?.i ?? end));
@@ -145,8 +146,8 @@ export function connectedBoundaries(frames, rows, first, last, valleys, material
     group.join = spectralJoin(frames, rows, lo, hi, activeDb);
   }
   const mean = groups.reduce((sum, g) => sum + g.duration, 0) / labels.length;
-  const pauses = anchors.filter(a => a.quiet).sort((a,b) => b.quiet-a.quiet);
-  const clausePause = pauses[0]?.quiet >= 15 && pauses[0].quiet >= 1.6*(pauses[1]?.quiet || 0) ? pauses[0] : null;
+  const rankedPauses = anchors.filter(a => a.quiet).sort((a,b) => b.quiet-a.quiet);
+  const clausePause = rankedPauses[0]?.quiet >= 15 && rankedPauses[0].quiet >= 1.6*(rankedPauses[1]?.quiet || 0) ? rankedPauses[0] : null;
   const punctuation = clauseEnds(text);
   const paths = [];
   /** 穷举固定短句中的一字或两字分组。时长只在已经观测到的边界间比较，不产生分界点。 */
