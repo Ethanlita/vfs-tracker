@@ -13,7 +13,7 @@ const scores = {
 const shapes = [[1,.04,.02,.01,.01,.01],[.42,.1,.52,.31,.48,.12],[.36,.45,.18,.40,.12,.42]];
 
 /** 生成不含真实人声的测试 PCM，可改变语速、增益并让两个元音听不出交界或缺失一个字。 */
-export function connectedReading(materialId, {speed=1, gain=.23, indistinct=false, omit=-1} = {}) {
+export function connectedReading(materialId, {speed=1, gain=.23, indistinct=false, internalDips=false, omit=-1} = {}) {
   const rate=16000, data=[], spans=[];
   let seed=45, prior=0, previousShape=0;
   for (const [index,[gap,noise,vowel,shape]] of scores[materialId].entries()) {
@@ -30,9 +30,14 @@ export function connectedReading(materialId, {speed=1, gain=.23, indistinct=fals
     }
     const weights=shapes[indistinct && join ? previousShape : shape];
     const norm=Math.hypot(...weights);
-    for (let i=0; i<ticks(vowel); i++) {
+    const hasDip = internalDips && [0,1,4,9].includes(index);
+    const vowelLength = ticks(vowel);
+    for (let i=0; i<vowelLength; i++) {
       const phase=2*Math.PI*185*data.length/rate;
-      data.push(gain*weights.reduce((sum,w,h) => sum+w*Math.sin((h+1)*phase),0)/norm);
+      // 单个元音内的轻重变化不改变音素或原文字序。
+      const phaseInVowel = (i+.5)/vowelLength;
+      const dip = hasDip ? 1 - .86*Math.exp(-((phaseInVowel-.5)**2)/.015) : 1;
+      data.push(gain*dip*weights.reduce((sum,w,h) => sum+w*Math.sin((h+1)*phase),0)/norm);
     }
     previousShape=shape;
     spans.push([start/rate,data.length/rate]);

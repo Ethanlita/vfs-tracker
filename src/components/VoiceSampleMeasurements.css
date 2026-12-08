@@ -66,3 +66,8 @@
 .vc-wave figcaption { margin-top:.2rem; font-size:.78rem; color:#615760; }
 .vc-word-buttons button { border-bottom: 3px solid hsl(var(--word-hue) 48% 52%); }
 .vc-word-buttons button[aria-pressed="true"] { border-color:hsl(var(--word-hue) 55% 38%); background:hsl(var(--word-hue) 65% 93%); color:#382c39; }
+
+.vc-wave-word[data-joined="true"],
+.vc-word-buttons button[data-joined="true"] {
+  background-image: repeating-linear-gradient(125deg, transparent 0 5px, hsl(var(--word-hue) 45% 52% / .19) 5px 7px);
+}

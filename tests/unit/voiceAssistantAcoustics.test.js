@@ -73,7 +73,7 @@ describe('local fixed-material voice measurements', () => {
     it.each([[1,.23],[1.27,.23],[.79,.08]])('在 %.2f 倍速和 %.2f 增益下吻合已知的每个起止点', (speed,gain) => {
       const {pcm,rate,spans}=connectedReading(material,{speed,gain});
       const result=analyzeVoiceSample(pcm,rate,material);
-      expect(result.alignment).toMatchObject({status:'candidate',method:'pinyin-spectral-onsets-v1',
+      expect(result.alignment).toMatchObject({status:'candidate',method:'pinyin-spectral-onsets-v2',
         reviewBoundaryIndices:material==='wuxi' ? [2,8] : [5],recognizedText:false});
       expect(result.syllables).toHaveLength(spans.length);
       result.syllables.forEach((word,i)=>{
@@ -81,8 +81,31 @@ describe('local fixed-material voice measurements', () => {
         expect(Math.abs(word.endSec-spans[i][1])).toBeLessThan(.025);
       });
     });
-    it.each([{indistinct:true},{omit:2}])('声学依据缺失时保留无字的回放 %o', options => {
-      const {pcm,rate}=connectedReading(material,options);
+    it.each([false,true])('连续元音听不出交界时保留原文字序和整组回听，字内能量谷 %s', internalDips => {
+      const {pcm,rate,spans} = connectedReading(material,{indistinct:true,internalDips});
+      const result = analyzeVoiceSample(pcm,rate,material);
+      const text = VOICE_MATERIALS.find(m => m.id === material);
+      expect(result.alignment.status).toBe('partial');
+      expect(result.wordGroups.map(group => group.text)).toEqual(material === 'wuxi' ? ['去无','黑龙'] : ['给我']);
+      for (const group of result.wordGroups) {
+        expect(Object.keys(group).sort()).toEqual(['wordIndex','wordCount','text','startSec','endSec'].sort());
+        expect(Math.abs(group.startSec - spans[group.wordIndex][0])).toBeLessThan(.025);
+        expect(Math.abs(group.endSec - spans[group.wordIndex+group.wordCount-1][1])).toBeLessThan(.025);
+      }
+      const indices = result.syllables.map(w => w.wordIndex);
+      expect(indices).toEqual(material === 'wuxi' ? [0,3,4,5,6,9] : [0,1,2,3,6]);
+      for (const word of result.syllables) {
+        expect(word.char).toBe(text.syllables[word.wordIndex].char);
+        expect(Math.abs(word.startSec - spans[word.wordIndex][0])).toBeLessThan(.025);
+        expect(Math.abs(word.endSec - spans[word.wordIndex][1])).toBeLessThan(.025);
+      }
+      const evidence = measuredEvidence(result,text);
+      expect(evidence.syllables.map(w => w.wordIndex)).toEqual(indices);
+      expect(evidence.wordGroups).toBeUndefined();
+    });
+
+    it('缺读一个字时保留无字的回放', () => {
+      const {pcm,rate}=connectedReading(material,{omit:2});
       const result=analyzeVoiceSample(pcm,rate,material);
       expect(result.alignment.status).toBe('unavailable');
       expect(result.syllables).toHaveLength(0);

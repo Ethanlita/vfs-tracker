@@ -1,6 +1,9 @@
 /** @file 本机合成账号，真实浏览器和正式计划／反馈服务的联合回归。 */
 import { test, expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { connectedReading } from '../../fixtures/connected-reading.mjs';
 import { pcmWave } from './rehearsal-wave.mjs';
@@ -809,4 +812,45 @@ test('连续元音有频谱转折时逐字回听，并标出最需核对的连�
   await work.getByRole('button',{name:'试听第 9 字 龙'}).click();
   await expect(work.getByRole('region',{name:'「龙」的测量'})).toBeVisible();
   await work.screenshot({path:testInfo.outputPath('voice-chat-connected-speech-syllables.png')});
+});
+
+test('一次漏切仍能定位后面的字，连读校准从正确字序开始', async ({page}, testInfo) => {
+  const {pcm,rate} = connectedReading('wuxi',{indistinct:true,internalDips:true});
+  await page.goto(preview);
+  await openSkill(page,'分析一句话');
+  const work = page.getByRole('region',{name:'本轮声音任务'});
+  await recordWave(page,work,pcmWave(pcm,rate));
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(6);
+  await expect(work.getByRole('button',{name:'连读回听 黑龙'})).toBeVisible();
+  await expect(work.locator('.vc-wave-word[data-joined="true"]')).toHaveCount(2);
+  await work.getByRole('button',{name:'试听第 7 字 到'}).click();
+  await expect(work.getByRole('region',{name:'「到」的测量'})).toBeVisible();
+  await work.getByRole('button',{name:'连读回听 去无'}).click();
+  await expect(work.locator('.vc-word-measurements')).toHaveCount(0);
+  await work.screenshot({path:testInfo.outputPath('voice-chat-partial-boundaries.png')});
+  await work.getByRole('button',{name:'校准这段连读的字界'}).click();
+  await expect(work.getByText(/第 2 字「去」/)).toBeVisible();
+  await expect(work.getByText(/已标记 6 \/ 10/)).toBeVisible();
+});
+
+test('下载的试听页断网后仍能回听、切换参考并读取自己的 WAV', async ({page,context},testInfo) => {
+  const file = testInfo.outputPath('voice-boundaries.html');
+  execFileSync(process.execPath,[resolve('tests/browser/voice-assistant-preview/build-boundary-trial.mjs'),file]);
+  await context.setOffline(true);
+  const external = [];
+  page.on('request',req => { if (/^https?:/.test(req.url())) external.push(req.url()); });
+  await page.goto(pathToFileURL(file).href);
+  await expect(page.getByRole('button',{name:'连读回听 黑龙'})).toBeVisible();
+  await page.getByRole('button',{name:'示例参考字界'}).click();
+  await expect(page.getByRole('button',{name:/^试听第/})).toHaveCount(10);
+  const {pcm,rate,spans} = connectedReading('wuxi',{indistinct:true});
+  await page.getByLabel('用自己的朗读试听').setInputFiles({name:'合成测试.wav',mimeType:'audio/wav',buffer:Buffer.from(pcmWave(pcm,rate))});
+  await expect(page.getByText('合成测试.wav',{exact:true})).toBeVisible();
+  await page.getByText('对照已有的逐字时间',{exact:true}).click();
+  await page.locator('textarea').fill(spans.map(pair=>pair.join(' ')).join('\n'));
+  await page.getByRole('button',{name:'查看我的标注'}).click();
+  await expect(page.getByRole('button',{name:'我的标注',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('button',{name:'试听第 7 字 到'}).click();
+  await expect(page.getByRole('region',{name:'「到」的测量'})).toBeVisible();
+  expect(external).toEqual([]);
 });
