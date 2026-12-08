@@ -16,7 +16,7 @@ function sample() {
 }
 
 /** 文件由浏览器读取，测量、播放和标注只存于当前页面。切换录音后忽略先前仍在解码的结果。 */
-function BoundaryTrial() {
+export default function BoundaryTrial() {
   const [take,setTake] = useState(sample);
   const [mode,setMode] = useState('auto');
   const [notice,setNotice] = useState('');
