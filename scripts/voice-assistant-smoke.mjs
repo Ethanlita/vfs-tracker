@@ -1,6 +1,6 @@
-/** Real Anthropic tool-use on one ephemeral synthetic account. No tracker account, AWS data, or user audio is used. */
+/** Real Anthropic checks on an ephemeral synthetic account, using a fixture plan and generated acoustic measurements. */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { dispatchVoiceAssistant } from '../lambda-functions/gemini-proxy/voiceAssistantService.mjs';
 import { createModelConversation } from '../lambda-functions/gemini-proxy/voiceAssistantModels.mjs';
 import { resolvePracticeModel } from '../lambda-functions/gemini-proxy/practiceModels.mjs';
@@ -54,3 +54,30 @@ assert.equal(log[0],'hold');assert.equal(log.at(-1),'charge');assert.ok(log.incl
 assert.equal(result.body.quota.used,row.multiplier);
 console.log(JSON.stringify({provider:result.body.provider,model:result.body.model,providerCalls:steps,tools:result.body.toolActivity.map(t=>t.name),
   randomizedPlanTitleMatched:true,syntheticLedger:'settled once',realUserData:false}));
+
+// Vary which word is longer so reviewers can check the exercise against this take.
+const longWord = randomInt(2);
+let onsetMs = 120;
+const syllables = ['猫', '咪'].map((char, index) => {
+  const startMs = onsetMs;
+  const endMs = startMs + (index === longWord ? 520 : 120);
+  onsetMs = endMs + 50;
+  return {char, startSec:startMs / 1000, endSec:endMs / 1000, rmsDbfs:-23, medianF0Hz:205, voicedCoverage:0.9};
+});
+steps = 0;
+const coaching = await dispatchVoiceAssistant({
+  mode:'voice_assistant', requestId:randomUUID(), modelId:row.id, expectedPoints:row.multiplier,
+  message:'我想让「猫咪」两个字的节奏更匀。请用这遍的测量点评我的嗓音，给我一个现在能试的小练习，告诉我回听哪里。',
+  observations:{materialId:'cat', algorithmVersion:'synthetic-rhythm-v1', focus:'rhythm',
+    current:{alignmentStatus:'manual', durationSec:1, syllables}},
+}, owner, null, run);
+assert.equal(coaching.status, 200, 'First-take coaching must complete in the normal assistant service');
+assert.equal(coaching.body.provider, 'anthropic');
+const reply = coaching.body.reply;
+assert.match(reply, /猫/);
+assert.match(reply, /咪/);
+assert.match(reply, /长|短|拖|匀|拍|快|慢/u);
+assert.match(reply, /练|试|读|念|拍|说/u);
+assert.match(reply, /听|回放/u);
+console.log(JSON.stringify({check:'first-take-coaching', syntheticLongWord:syllables[longWord].char,
+  providerCalls:steps, reply, realUserData:false}));
