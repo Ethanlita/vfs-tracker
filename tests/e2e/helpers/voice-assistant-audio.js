@@ -3,6 +3,11 @@ import { rehearsalWave } from '../../browser/voice-assistant-preview/rehearsal-w
 
 // A deterministic synthetic microphone feeds the normal MediaRecorder and WAV conversion.
 export async function recordTones(page, work, count, options) {
+  return recordWave(page, work, rehearsalWave(count, options));
+}
+
+/** 从已知时钟的 WAV 经正式麦克风录制流程输入，供有间隔和连读两类信号共用。 */
+export async function recordWave(page, work, bytes) {
   const fixture = await page.evaluateHandle(async data => {
     const context = new AudioContext();
     const signal = context.createBufferSource();
@@ -28,7 +33,7 @@ export async function recordTones(page, work, count, options) {
         await context.close();
       },
     };
-  }, Buffer.from(rehearsalWave(count, options)).toString('base64'));
+  }, Buffer.from(bytes).toString('base64'));
   try {
     const player = work.getByLabel('回放本次录音').first();
     const old = await player.count() ? await player.getAttribute('src') : null;

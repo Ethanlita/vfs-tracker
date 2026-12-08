@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { measuredEvidence, reviewableTake } from '../../src/components/VoiceAssistantSkills.js';
+import { connectedReading } from '../fixtures/connected-reading.mjs';
 import { rehearsalWave } from '../browser/voice-assistant-preview/rehearsal-wave.mjs';
 import { previewObservation } from '../browser/voice-assistant-preview/preview-observation.mjs';
 import { listeningDirections, MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
@@ -67,6 +68,27 @@ describe('local fixed-material voice measurements', () => {
     });
   });
 
+
+  describe.each(['wuxi','address'])('连读字界 %s', material => {
+    it.each([[1,.23],[1.27,.23],[.79,.08]])('在 %.2f 倍速和 %.2f 增益下吻合已知的每个起止点', (speed,gain) => {
+      const {pcm,rate,spans}=connectedReading(material,{speed,gain});
+      const result=analyzeVoiceSample(pcm,rate,material);
+      expect(result.alignment).toMatchObject({status:'candidate',method:'pinyin-spectral-onsets-v1',
+        reviewBoundaryIndices:material==='wuxi' ? [2,8] : [5],recognizedText:false});
+      expect(result.syllables).toHaveLength(spans.length);
+      result.syllables.forEach((word,i)=>{
+        expect(Math.abs(word.startSec-spans[i][0])).toBeLessThan(.025);
+        expect(Math.abs(word.endSec-spans[i][1])).toBeLessThan(.025);
+      });
+    });
+    it.each([{indistinct:true},{omit:2}])('声学依据缺失时保留无字的回放 %o', options => {
+      const {pcm,rate}=connectedReading(material,options);
+      const result=analyzeVoiceSample(pcm,rate,material);
+      expect(result.alignment.status).toBe('unavailable');
+      expect(result.syllables).toHaveLength(0);
+      expect(result.replaySegments.length).toBeGreaterThan(0);
+    });
+  });
 
   it('starts at the phrase after a separated noise burst and keeps the source clock', () => {
     const rate = 16000;
@@ -353,6 +375,8 @@ describe('首遍的局部点评依据', () => {
     expect(results[3]).toContain('第 5 段约 '+tu.f0ContourHz[4]+' Hz');
     for (const reply of results) {
       expect(reply).toContain('估算的');
+      expect(reply).toMatch(/轻轻延长|轻点一下|轻哼/);
+      expect(reply).toContain('回听');
       expect(reply).not.toMatch(/下一遍|再(?:读|录|测)|试一次|哪一遍/);
     }
   });
@@ -361,10 +385,11 @@ describe('首遍的局部点评依据', () => {
     const timed=previewObservation({current,focus:'pitch'});
     expect(timed).toContain('缺少可定位的音高');
     expect(timed).toMatch(/区段（[\d.]+–[\d.]+ 秒）/);
-    expect(timed).not.toMatch(/「|再录|下一遍/);
+    expect(timed).toContain('还无法判断你的轻重或节奏');
+    expect(timed).not.toMatch(/再录|下一遍/);
     const summary=previewObservation({current:{detectedMedianF0Hz:270,voicedCoverage:0.45},focus:'pitch'});
     expect(summary).toContain('有声帧基频中位数约为 270 Hz');
-    expect(summary).not.toMatch(/「|再录|下一遍/);
+    expect(summary).not.toMatch(/再录|下一遍/);
   });
   it('丢失全部音高时仍可按实际秒数比较节奏，不给噪声或停顿配字', () => {
     const sample = segments(16,16);
@@ -375,7 +400,7 @@ describe('首遍的局部点评依据', () => {
     expect(take.detectedMedianF0Hz).toBeUndefined();
     expect(take.replaySegments).toHaveLength(MAX_REPLAY_SEGMENTS);
     expect(listeningDirections(take)).toEqual(['rhythm']);
-    expect(take.replaySegments[0]).toEqual({startSec:0.1,endSec:0.26,rmsDbfs:expect.any(Number)});
+    expect(take.replaySegments[0]).toEqual({startSec:0.1,endSec:0.26,rmsDbfs:expect.any(Number),playbackOnly:true});
     expect(take.replaySegments[1].startSec).toBe(0.32);
   });
   it('未对齐短段可有自己的频谱，缺少周期的区段保持缺测', () => {

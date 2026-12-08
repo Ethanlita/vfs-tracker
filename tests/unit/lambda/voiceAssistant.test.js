@@ -215,7 +215,10 @@ describe('authenticated assistant',()=>{
     expect(prompt.message).not.toMatch(/unknown|unsure|voicedRegions|pcm|previous/);
     expect(prompt.system).toContain('一遍可用录音就能完成点评');
     expect(prompt.system).toContain('需要而缺少对照才请补录');
-    expect(prompt.system).not.toContain('给下一遍一个舒适的小尝试');
+    expect(prompt.system).toContain('普通首遍点评直接给一个现在能试的小练习');
+    expect(prompt.system).toContain('一个最值得改善的地方');
+    expect(prompt.system).toContain('playbackOnly=true');
+    expect(prompt.system).not.toContain('用户主动要练法或选卡时才给练习动作');
     expect(prompt.tools.some(t=>t.name==='complete_current_practice')).toBe(false);
   });
 
@@ -503,6 +506,16 @@ describe('首遍声学数据的服务端边界', () => {
     expect(message).toContain(JSON.stringify(result.body.trace.context.observations));
     expect(message).not.toMatch(/forged|INVALID FIELD|"raw"/);
     expect(system).toContain('replaySegments');
+  });
+  it('从局部测量判定回听用途，客户端不能将一个噪声段标为声音依据',async()=>{
+    const current={...timed,replaySegments:[{...timed.replaySegments[0],playbackOnly:false},
+      {...timed.replaySegments[1],periodicity:.97,medianF0Hz:208,playbackOnly:true}]};
+    const d=services([done]);
+    const result=await dispatchVoiceAssistant({...request,observations:{...observations,current}},'ownerA',null,d);
+    const segments=result.body.trace.context.observations.current.replaySegments;
+    expect(segments[0].playbackOnly).toBe(true);
+    expect(segments[1].playbackOnly).toBeUndefined();
+    expect(d.model.mock.calls[0][0].message).toContain(JSON.stringify(segments));
   });
   it('无全句基频也能按区段选卡并保留上遍的局部测量',async()=>{
     const turn=validateTurn({...request,observations:{...observations,focus:'rhythm',current:timed,previous:observations.current}});

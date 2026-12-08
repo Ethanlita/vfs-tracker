@@ -59,9 +59,17 @@ export function listeningDetails(take, materialId) {
       if (bins.some(Number.isFinite)) out.f0ContourHz = [...bins];
     }
     if (out.pitchMissing) requireMeasurement(out.medianF0Hz === undefined && out.f0ContourHz === undefined);
+    // 未配字且仅有活动电平的片段可能是底噪。此标记由服务端重算，防止把回听路标当作个人嗓音依据。
+    if (!words && !hasVoicing(out)) out.playbackOnly = true;
     return out;
   });
   return words ? {syllables:result} : {replaySegments:result};
+}
+
+/** 局部时间窗内是否测到了周期性、基频或在有声窗中估算的频谱特征。 */
+function hasVoicing(part) {
+  return [part.periodicity,part.medianF0Hz,part.highLowBandDb,part.f1Hz,part.f2Hz,part.f3Hz].some(Number.isFinite) ||
+    Boolean(part.f0ContourHz?.some(Number.isFinite));
 }
 
 /**
