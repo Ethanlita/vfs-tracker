@@ -1,5 +1,6 @@
 /** 仅供显式本机预览配置加载。计划、事件、授权与录音均走正式服务，存储限制在当前进程。 */
 import { randomUUID } from 'node:crypto';
+import { previewObservation } from './preview-observation.mjs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -76,15 +77,14 @@ const quota = { limit: 24, remaining: 24 };
 const catalog = { defaultModelId: 'fixture', models: [
   { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
 ], quota };
-const measurementReply = '我看到了这轮测量。请先回听句尾，再用舒服的音量读同一句，听听最后一个字是否同样清楚。';
-
 /** 点评和选卡都经过正式的工具及事件校验，仅替换模型和点数服务。 */
 async function previewPracticeTurn(fixture, profile, input) {
   const { dispatchVoiceAssistant } = await loadService('voiceAssistantService');
-  const reason = '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
+  const observation = previewObservation(input.observations);
+  const reason = input.observations ? observation : '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
   const nextCheck = '回听同一句的句尾，比较哪一遍更轻松。';
   const reply = input.intent === 'exercise_recommendation' ? reason + nextCheck :
-    input.practiceRecord?.breathing ? '这轮三步呼吸练习已完成。回想哪一步最轻松，下次仍用这个节奏。' : measurementReply;
+    input.practiceRecord?.breathing ? '这轮三步呼吸练习已完成。回想哪一步最轻松，下次仍用这个节奏。' : observation;
   const model = '本机示范回复';
   return dispatchVoiceAssistant(
     { ...input, mode:'voice_assistant', modelId:'gpt-6-luna', expectedPoints:1 }, profile, null, {
@@ -105,7 +105,7 @@ async function previewPracticeTurn(fixture, profile, input) {
           if (input.intent === 'exercise_recommendation') calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
           } });
-          return { model, text:'', calls };
+          return { model, text:calls.length ? '' : reply, calls };
         },
       }),
     });
@@ -210,7 +210,7 @@ export function voiceAssistantPreview() {
           send(res, 200, { success:true, stages }); return;
         }
         if (op === 'catalog') { send(res, 200, catalog); return; }
-        if (op === 'chat' && (input.practiceRecord || input.intent === 'exercise_recommendation')) {
+        if (op === 'chat' && (input.observations || input.practiceRecord || input.intent === 'exercise_recommendation')) {
           const { status, body } = await previewPracticeTurn(fixture, profile, input);
           send(res, status, body); return;
         }

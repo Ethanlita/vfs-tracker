@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { measuredEvidence, reviewableTake } from '../../src/components/VoiceAssistantSkills.js';
+import { rehearsalWave } from '../browser/voice-assistant-preview/rehearsal-wave.mjs';
+import { previewObservation } from '../browser/voice-assistant-preview/preview-observation.mjs';
+import { listeningDirections, MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { ACOUSTIC_VERSION, VOICE_MATERIALS, analyzeVoiceSample } from '../../src/utils/voiceAssistantAcoustics.js';
@@ -306,5 +310,88 @@ describe('local fixed-material voice measurements', () => {
     expect(() => analyzeVoiceSample(pcm, 4000, 'a')).toThrow();
     expect(() => analyzeVoiceSample(Float32Array.of(NaN), 16000, 'a')).toThrow();
     expect(() => analyzeVoiceSample(pcm, 48000, 'unrecognized')).toThrow();
+  });
+});
+
+describe('首遍的局部点评依据', () => {
+  function segments(count, unvoicedCount) {
+    const bytes = rehearsalWave(count, {unvoicedCount});
+    const pcm = Float32Array.from(new Int16Array(bytes.buffer, 44), n => n / 32768);
+    return analyzeVoiceSample(pcm, 16000, 'wuxi');
+  }
+  it('分享同一遍合成普通话的逐字音色、节奏、音质和音高，保留缺测', () => {
+    const {rate,pcm} = storedSentence();
+    const sample = analyzeVoiceSample(pcm, rate, 'map');
+    const current = measuredEvidence(sample, VOICE_MATERIALS.find(m => m.id === 'map'));
+    expect(current.syllables.map(w => w.char)).toEqual([...('我把地图递给你')]);
+    expect(current.alignmentStatus).toBe('candidate');
+    expect(listeningDirections(current)).toEqual(['timbre','rhythm','voiceQuality','pitch']);
+    const readout = current.syllables[3];
+    expect(readout).toMatchObject({char:'图',pinyin:'tú',startSec:sample.syllables[3].startSec,
+      rmsDbfs:sample.syllables[3].rmsDbfs,f2Hz:sample.syllables[3].f2Hz,periodicity:sample.syllables[3].periodicity});
+    expect(readout.f2Hz).toBeGreaterThan(500);
+    expect(current.syllables[2].f2Hz).toBeUndefined();
+    expect(current.syllables[4].f2Hz).toBeUndefined();
+    expect(current.replaySegments).toBeUndefined();
+    expect(JSON.stringify(current)).not.toMatch(/samples|pitchEvidence|voicedRegions/);
+  });
+  it('四种示范回复用同一条原音中实际支持的字和读数完成点评', () => {
+    const {rate,pcm}=storedSentence();
+    const current=measuredEvidence(analyzeVoiceSample(pcm,rate,'map'),VOICE_MATERIALS.find(m=>m.id==='map'));
+    const [wo,gei,ni,tu]=['我','给','你','图'].map(char=>current.syllables.find(p=>p.char===char));
+    const length=p=>p.endSec-p.startSec;
+    const review=focus=>previewObservation({current,focus});
+    const results=[review('timbre'),review('rhythm'),review('voiceQuality'),review('pitch')];
+    expect(results[0]).toContain('「我」');
+    expect(results[0]).toContain(Math.abs(wo.highLowBandDb)+' dB');
+    expect(results[1]).toContain('「给」');
+    expect(results[1]).toContain('「你」');
+    expect(results[1]).toContain((length(ni)-length(gei)).toFixed(2)+' 秒');
+    expect(results[2]).toContain('「图」');
+    expect(results[2]).toContain(String(tu.periodicity));
+    expect(results[3]).toContain('第 2 段约 '+tu.f0ContourHz[1]+' Hz');
+    expect(results[3]).toContain('第 5 段约 '+tu.f0ContourHz[4]+' Hz');
+    for (const reply of results) {
+      expect(reply).toContain('估算的');
+      expect(reply).not.toMatch(/下一遍|再(?:读|录|测)|试一次|哪一遍/);
+    }
+  });
+  it('字界和音高缺失时仍解释本遍可测的节奏，只有旧摘要时只引用整段读数', () => {
+    const current=measuredEvidence(segments(16,16),VOICE_MATERIALS[0]);
+    const timed=previewObservation({current,focus:'pitch'});
+    expect(timed).toContain('缺少可定位的音高');
+    expect(timed).toMatch(/区段（[\d.]+–[\d.]+ 秒）/);
+    expect(timed).not.toMatch(/「|再录|下一遍/);
+    const summary=previewObservation({current:{detectedMedianF0Hz:270,voicedCoverage:0.45},focus:'pitch'});
+    expect(summary).toContain('有声帧基频中位数约为 270 Hz');
+    expect(summary).not.toMatch(/「|再录|下一遍/);
+  });
+  it('丢失全部音高时仍可按实际秒数比较节奏，不给噪声或停顿配字', () => {
+    const sample = segments(16,16);
+    expect(sample.quality).toMatchObject({usable:false,signalUsable:true});
+    expect(reviewableTake(sample)).toBe(true);
+    const take = measuredEvidence(sample,VOICE_MATERIALS[0]);
+    expect(take.syllables).toBeUndefined();
+    expect(take.detectedMedianF0Hz).toBeUndefined();
+    expect(take.replaySegments).toHaveLength(MAX_REPLAY_SEGMENTS);
+    expect(listeningDirections(take)).toEqual(['rhythm']);
+    expect(take.replaySegments[0]).toEqual({startSec:0.1,endSec:0.26,rmsDbfs:expect.any(Number)});
+    expect(take.replaySegments[1].startSec).toBe(0.32);
+  });
+  it('未对齐短段可有自己的频谱，缺少周期的区段保持缺测', () => {
+    const sample = segments(10,5);
+    const current = measuredEvidence(sample, VOICE_MATERIALS[0]);
+    expect(current.replaySegments).toHaveLength(10);
+    expect(current.replaySegments[0].periodicity).toBeUndefined();
+    const tail = current.replaySegments.at(-1);
+    expect(tail).toMatchObject({highLowBandDb:expect.any(Number),periodicity:expect.any(Number)});
+    expect(tail.f0ContourHz).toHaveLength(5);
+    expect(tail.f0ContourHz[0]).toBeNull();
+    expect(tail.char).toBeUndefined();
+  });
+  it.each([0,1])('安静或削波时不会仅凭时长放行 %s', value => {
+    const sample=analyzeVoiceSample(new Float32Array(16000).fill(value),16000,'wuxi');
+    expect(reviewableTake(sample)).toBe(false);
+    expect(sample.replaySegments).toEqual([]);
   });
 });

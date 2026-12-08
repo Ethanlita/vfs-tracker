@@ -7,6 +7,7 @@ import { makeAttachmentForm } from '../../../src/utils/voiceChatAttachments.js';
 import { VoiceAssistantWorkspace } from '../../../src/components/VoiceAssistant.jsx';
 import { ProfilePracticeWorkspace } from '../../../src/components/ProfilePracticeSettings.jsx';
 import '../../../src/index.css';
+import { ListeningSample } from './listening-sample.jsx';
 import { rehearsalWave } from './rehearsal-wave.mjs';
 
 async function local(path, body = {}) {
@@ -59,7 +60,7 @@ export function Preview({ fixtureId, sampleMail }) {
   return <BrowserRouter>
     <aside className="mx-auto my-5 max-w-4xl space-y-2 rounded-xl border bg-violet-50 p-4" aria-label="本机试玩设置">
       <h2 className="text-xl font-semibold">本机试玩</h2>
-      <p>甲有两项练习，乙从空计划开始。请打开麦克风，按卡片提示录制这一轮。聊天使用固定示范回复，语音分析与计划和反馈的校验均使用应用代码。</p>
+      <p>甲有两项练习，乙从空计划开始。请打开麦克风，按卡片提示录制这一轮。语音分析使用应用代码。测量点评按本遍数据生成示范回复。</p>
       <p className="text-sm">录音与反馈仅在这台电脑上处理。关闭预览服务后，临时账户和已提交的录音随之清空。</p>
       <label>示例账户 <select className="rounded border bg-white p-1" value={profile} onChange={e => {
         sessionStorage.setItem(key, e.target.value); setProfile(e.target.value);
@@ -68,6 +69,8 @@ export function Preview({ fixtureId, sampleMail }) {
         <button className="rounded-lg border bg-white px-3 py-1" aria-pressed={section === 'assistant'} onClick={() => showSection('assistant')}>本机练声助手</button>
         <button className="rounded-lg border bg-white px-3 py-1" aria-pressed={section === 'profile'} onClick={() => showSection('profile')}>本机个人中心</button>
       </nav>
+      {section === 'assistant' && window.VFSListeningDemo?.takes?.B?.src &&
+        <ListeningSample key={profile} src={window.VFSListeningDemo.takes.B.src} request={adapter.request}/>}
       {section === 'profile' && <details className="text-sm">
         <summary className="cursor-pointer">预览提醒邮件</summary>
         <p className="my-2">示例地址用于本机预览，保存提醒设置不会发送邮件。</p>

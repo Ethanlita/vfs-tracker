@@ -332,14 +332,20 @@ describe('VoiceAssistantWorkspace',()=>{
     await waitFor(()=>expect(screen.getByRole('button',{name:'模型',exact:true})).toHaveTextContent('开发模型'));
     fireEvent.click(screen.getByRole('button',{name:'分析一句话',exact:true}));
     const record=()=>fireEvent.click(screen.getByRole('button',{name:'录制测试音'}));
-    const coach=()=>screen.getByRole('button',{name:'发送本轮实测，请模型给建议'});
+    const coach=()=>screen.getByRole('button',{name:'点评这遍录音'});
     record();
     await screen.findByRole('heading',{name:'本轮实测'});
     expect(screen.queryByLabelText('两遍回听偏好')).toBeNull();
+    fireEvent.change(screen.getByLabelText('这次想听'),{target:{value:'timbre'}});
+    expect(screen.getByText(/点一个字回听元音|按秒数回听一个活动区段/)).toBeVisible();
     chat.mockImplementationOnce(async turn=>({success:true,reply:'回听句尾。',practiceRecord:{
       status:'saved',requestId:turn.practiceRecord.input.requestId,eventId:'standalone-test'}}));
     fireEvent.click(coach());
     await screen.findByText(/已保存本次测试事件/);
+    expect(chat.mock.calls[0][0].message).toContain('这遍录音的一个特点');
+    expect(chat.mock.calls[0][0].message).toContain('共鸣与音色');
+    expect(chat.mock.calls[0][0].message).not.toMatch(/下一遍|再录|再读/);
+    expect(chat.mock.calls[0][0].observations).not.toHaveProperty('previous');
     expect(chat.mock.calls[0][0].observations).not.toHaveProperty('preference');
     expect(chat.mock.calls[0][0].observations).not.toHaveProperty('effort');
     record();
@@ -352,6 +358,7 @@ describe('VoiceAssistantWorkspace',()=>{
     const compared=chat.mock.calls[1][0];
     expect(compared.observations).toMatchObject({preference:'current',previous:{rmsDbfs:-12},current:{rmsDbfs:-12}});
     expect(compared.message).toContain('更喜欢这一遍');
+    expect(compared.message).toContain('对照已有的上一遍');
     expect(compared.practiceRecord).toBeUndefined();
     record();
     await waitFor(()=>expect(screen.getByLabelText('两遍回听偏好')).toHaveValue(''));

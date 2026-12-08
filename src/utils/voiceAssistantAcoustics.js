@@ -1,23 +1,11 @@
 /** @file 浏览器端普通话固定语料分析。所有时间都使用原始录音时钟。 */
 import { PitchDetector } from 'pitchy';
 
-export const ACOUSTIC_VERSION = 'mandarin-local-1.3.0';
+import { VOICE_MATERIALS } from '../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
+import { MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
-function reading(id, text, pinyin) {
-  const chars = [...text].filter(char => /[\u3400-\u9fff]/u.test(char));
-  return { id, text, kind: 'sentence', syllables: chars.map((char, index) => ({ char, pinyin: pinyin[index] })) };
-}
-
-export const VOICE_MATERIALS = [
-  reading('wuxi', '他去无锡市，我到黑龙江', ['tā', 'qù', 'wú', 'xī', 'shì', 'wǒ', 'dào', 'hēi', 'lóng', 'jiāng']),
-  reading('map', '我把地图递给你', ['wǒ', 'bǎ', 'dì', 'tú', 'dì', 'gěi', 'nǐ']),
-  reading('cat', '猫咪', ['māo', 'mī']),
-  reading('address', '把地址发给我吧', ['bǎ', 'dì', 'zhǐ', 'fā', 'gěi', 'wǒ', 'ba']),
-  ...[['a', '啊', 'a'], ['i', '衣', 'i'], ['u', '乌', 'u']].map(([id, char, pinyin]) =>
-    ({ id, text: char, kind: 'vowel', syllables: [{ char, pinyin }] })),
-  { id: 'free', text: '说一句自己的话', kind: 'free', syllables: [] },
-  { id: 'scale', text: '用舒服的声音哼一组音阶', kind: 'scale', syllables: [] },
-];
+export { VOICE_MATERIALS };
+export const ACOUSTIC_VERSION = 'mandarin-local-1.4.0';
 
 const HOP = 0.01;
 const round = (value, places = 1) => Number.isFinite(value) ? Number(value.toFixed(places)) : null;
@@ -138,6 +126,8 @@ function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.len
   if (stop - start < 0.12) flags.push('片段过短');
   if (clippedFraction >= 0.01) flags.push('录音削波');
   if (activeSec < 0.08) flags.push('有效声音太短或电平过低');
+  // 时间与电平可以在缺少可靠周期声时独立使用。
+  const signalUsable = flags.length === 0;
   if (voicedSec < 0.07 || coverage < 0.28) flags.push('可信基频覆盖不足');
   const usable = flags.length === 0;
   // 按信号活动时间等分三段，排除开头/结尾的静音；每帧按相交时长分摊。
@@ -159,7 +149,7 @@ function summarize(frames, rate, raw, clippedFraction, start = 0, stop = raw.len
   const p10 = quantile(pitches, 0.1), p90 = quantile(pitches, 0.9);
   const { power } = level(raw, Math.round(start * rate), Math.min(raw.length, Math.round(stop * rate)));
   return { activeDb, usable, reliable,
-    quality: { usable, flags, pitchComparable, pitchCoverageByThird: thirdCoverage.map(c => round(c, 3)), voicedCoverage: round(coverage, 3), clippedFraction: round(clippedFraction, 4),
+    quality: { usable, signalUsable, flags, pitchComparable, pitchCoverageByThird: thirdCoverage.map(c => round(c, 3)), voicedCoverage: round(coverage, 3), clippedFraction: round(clippedFraction, 4),
       activeSec: round(activeSec, 3), recordingCoverage: round(voicedSec / (stop - start || 1), 3) },
     summary: { medianF0Hz: round(quantile(pitches, 0.5)), p10F0Hz: round(p10), p90F0Hz: round(p90),
       pitchRangeSt: p10 && p90 ? round(12 * Math.log2(p90 / p10)) : null,
@@ -607,6 +597,43 @@ function supportedWordFrames(reliable) {
   return supported;
 }
 
+/** 在原时间轴等分五段，仅报告有可靠帧支持的位置。 */
+function pitchContour(reliable, start, end) {
+  return Array.from({ length: 5 }, (_, i) => {
+    const values = reliable.filter(f => Math.min(4, Math.floor(5 * (f.t - start) / (end - start))) === i);
+    return values.length >= 2 ? round(quantile(values.map(f => f.hz), 0.5)) : null;
+  });
+}
+
+/** 从活动电平定位可回听区段。短暂的低电平（小于 50 ms）可以出现在同一区段内部。 */
+function replaySegments(frames, activeDb, narrow) {
+  const groups = [];
+  let group;
+  for (const frame of frames) {
+    if (frame.db < activeDb || frame.clipped) continue;
+    if (!group || frame.start - group.at(-1).end >= 0.05 - 1e-6) {
+      group = [];
+      groups.push(group);
+    }
+    group.push(frame);
+  }
+  // 只分享最多十二个区段的统计值，不传逐帧数据。按录音顺序保留，不推测对应的汉字。
+  return groups.filter(part => part.reduce((sum, f) => sum + f.end - f.start, 0) >= 0.08 - 1e-6).slice(0, MAX_REPLAY_SEGMENTS).map(part => {
+    const startSec = part[0].start, endSec = part.at(-1).end;
+    const voiced = supportedWordFrames(part.filter(f => f.hz !== null && f.t - 0.024 >= startSec && f.t + 0.024 <= endSec));
+    const power = part.reduce((sum, f) => sum + f.power * (f.end - f.start), 0);
+    const activeSec = part.reduce((sum, f) => sum + f.end - f.start, 0);
+    // 单个短区段内有持续的一串周期帧时才概括频谱，避免把几个未知元音混为一次共振峰测量。
+    const compactVoicing = voiced.length >= 5 && endSec - startSec <= 0.30 &&
+      voiced.every((frame, i) => !i || frame.start === voiced[i - 1].end);
+    const spectrum = compactVoicing ? spectralEvidence(narrow, voiced, startSec, endSec) : {};
+    return { startSec: round(startSec, 5), endSec: round(endSec, 5),
+      ...spectrum, periodicity: round(quantile(voiced.map(f => f.periodicity), 0.5), 3),
+      rmsDbfs: round(db(power / activeSec)), medianF0Hz: round(quantile(voiced.map(f => f.hz), 0.5)),
+      f0ContourHz: pitchContour(voiced, startSec, endSec) };
+  });
+}
+
 function describeSyllable(label, span, status, ctx) {
   const [start, end] = span;
   const frames = ctx.frames.filter(f => f.t >= start && f.t < end);
@@ -622,15 +649,11 @@ function describeSyllable(label, span, status, ctx) {
   else if (end - start < 0.048) reason = 'window_too_short';
   else if (!part.quality.activeSec) reason = 'no_active_signal';
   else if (!reliable.length) reason = 'insufficient_voicing';
-  const contour = Array.from({ length: 5 }, (_, i) => {
-    const values = reliable.filter(f => Math.min(4, Math.floor(5 * (f.t - start) / (end - start))) === i);
-    return values.length >= 2 ? round(quantile(values.map(f => f.hz), 0.5)) : null;
-  });
   return { ...label, startSec: round(start, 5), endSec: round(end, 5), durationSec: round(end - start, 3),
     confidence: status, voicedCoverage: part.quality.voicedCoverage, medianF0Hz: round(quantile(reliable.map(f => f.hz), 0.5)),
     pitchEvidence: { reliableFrames: part.reliable.length, supportedFrames: reliable.length,
       voicedSec: part.summary.voicedSec, longestRunSec: part.summary.longestVoicedSec, reason },
-    rmsDbfs: part.summary.rmsDbfs, f0ContourHz: contour,
+    rmsDbfs: part.summary.rmsDbfs, f0ContourHz: pitchContour(reliable, start, end),
     periodicity: round(quantile(reliable.map(f => f.periodicity), 0.5), 3),
     ...spectralEvidence(ctx.narrow, reliable, start, end) };
 }
@@ -668,5 +691,6 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },
+    replaySegments: !proposed.bounds && whole.quality.signalUsable ? replaySegments(frames, whole.activeDb, narrow) : [],
     syllables: (proposed.bounds || []).map((span, i) => describeSyllable(material.syllables[i], span, status, ctx)) };
 }
