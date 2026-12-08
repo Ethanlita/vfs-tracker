@@ -14,7 +14,7 @@
         const onAttempt = row => setAttempts(rows => [...rows.filter(x => x.id !== row.id), row]);
         return React.createElement(VoiceAssistantCapture, {
           flow: { skill: 'sentence_analysis', sessionId: 'sample-session', itemId: 'test-item' },
-          attempts, onAttempt, onCommit: async () => {}, onAsk: () => {}, busy: false, onClose: () => {}
+          attempts, onAttempt, onAsk: () => {}, busy: false, onClose: () => {}
         });
       }
       createRoot(document.getElementById('root')).render(React.createElement(TestCapture));

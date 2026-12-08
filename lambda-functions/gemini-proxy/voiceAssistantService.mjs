@@ -29,7 +29,7 @@ export function dispatchVoiceAssistant(body,owner,logger,deps=defaults) {
  */
 export async function dispatchVoiceAssistantAttachments(body,owner,logger,files,deps=defaults) {
   if (!owner || typeof owner !== 'string') return fail(401,'authentication_required');
-  if (body?.mode !== 'voice_assistant' || body.intent !== undefined || !Array.isArray(files) || !files.length)
+  if (body?.mode !== 'voice_assistant' || body.intent !== undefined || body.practiceRecord !== undefined || !Array.isArray(files) || !files.length)
     return fail(400,'invalid_assistant_request');
   return dispatch(body,owner,logger,deps,files);
 }
@@ -89,7 +89,20 @@ async function dispatch(body,owner,logger,deps,files) {
     if(!charged.ok)return fail(charged.status,charged.reason||charged.error||'coach_quota_unavailable');
     hold=null;
     const {limit,remaining,used,nextResetAt}=charged;
-    return {status:200,body:{success:true,...result,trace:{...result.trace,provider:selected.provider,modelId:selected.id,model:result.model},modelId:selected.id,provider:selected.provider,quota:{limit,remaining,used,nextResetAt}}};
+    // 仅在模型完成整轮并成功结算后写入；失败或失去回执可单独用同一事件请求 ID 重试。
+    const {recordRequested,...answer}=result;
+    let practiceRecord;
+    if(recordRequested && turn.practiceRecord){
+      const {input}=turn.practiceRecord;
+      practiceRecord={requestId:input.requestId,status:'retry'};
+      try {
+        const saved=await deps.store(owner,'events.record',input);
+        if(typeof saved?.eventId==='string' && saved.eventId)practiceRecord={requestId:input.requestId,status:'saved',eventId:saved.eventId};
+      }catch{logger?.warn?.('voice_assistant_practice_record_pending');}
+      // 普通模型的自由文本可能提前宣称写入成功；失败时只呈现服务端能证实的结果。
+      if(practiceRecord.status==='retry' && !recommendation)answer.reply='本轮练习已完成，记录尚未确认保存。可以重试保存记录。';
+    }
+    return {status:200,body:{success:true,...answer,...(practiceRecord?{practiceRecord}:{}),trace:{...result.trace,provider:selected.provider,modelId:selected.id,model:result.model},modelId:selected.id,provider:selected.provider,quota:{limit,remaining,used,nextResetAt}}};
   } catch(error){
     logger?.warn?.('voice_assistant_request_failed',{stage:body?.mode==='assistant_action'?'action':'conversation'});
     const status=Number(error.status||error.statusCode);

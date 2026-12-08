@@ -22,5 +22,8 @@ test('生产分析 Worker 在浏览器本机完成录音分析', async ({ page }
   expect(report.quality.usable).toBe(true);
   expect(report.algorithmVersion).toMatch(/^mandarin-local-/);
   expect(report.syllables).toHaveLength(1);
+  expect(report.voicedRegions).toHaveLength(1);
+  const [[start,end]]=report.voicedRegions;
+  expect(end-start).toBeCloseTo(report.summary.voicedSec,3);
   expect(report.summary.medianF0Hz).toBeCloseTo(190, 0);
 });

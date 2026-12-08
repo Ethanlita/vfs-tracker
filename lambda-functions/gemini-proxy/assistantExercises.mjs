@@ -2,6 +2,7 @@
 export const ASSISTANT_EXERCISES = [
   {
     id: "anchor-ab",
+    minimumTakes: 2,
     title: "同一句，选自己喜欢的听感",
     materialId: "map",
     cue: "用日常音量读两遍。回听「递给你」，选更接近自己目标的一遍。",
@@ -20,6 +21,7 @@ export const ASSISTANT_EXERCISES = [
   },
   {
     id: "resonance",
+    minimumTakes: 2,
     title: "轻哼与元音共鸣",
     materialId: "i",
     cue: "用舒服的音高自然说一次「衣」。下一遍轻轻哼 m，接「咪」，再去掉 m 录下「衣」。比较两遍的音色。",
@@ -82,24 +84,28 @@ export const ASSISTANT_EXERCISES = [
   },
   {
     id: "cat-hum",
+    minimumTakes: 2,
     title: "用「猫咪」寻找舒服的共鸣",
     materialId: "cat",
     cue: "先自然说「猫咪」。第二遍在录音前轻哼 m，再打开成「咪」，录下自然说的「猫咪」。回听两遍的「咪」，记下喜欢哪遍，以及哼鸣时唇边、脸部有无振感。",
   },
   {
     id: "vowel-a",
+    minimumTakes: 2,
     title: "同音高比较「啊」的音色",
     materialId: "a",
     cue: "用舒服的音高和音量说「啊」。第二遍下颌再放松一点，仍说同一个「啊」。回听你更喜欢的音色，在基频、电平相近时再对照元音的共振峰。",
   },
   {
     id: "vowel-u",
+    minimumTakes: 2,
     title: "同音高比较「乌」的音色",
     materialId: "u",
     cue: "自然说「乌」。第二遍轻轻改变一点圆唇程度，保持相近音高和音量再说「乌」。比较两遍是否仍清楚、轻松；有可靠测量时再看同一元音的共振峰。",
   },
   {
     id: "resonance-pitch",
+    minimumTakes: 2,
     title: "在两个舒服的音高上找「衣」",
     materialId: "i",
     cue: "在日常说话的高度轻哼再打开成「衣」，只录下「衣」。第二遍任选稍高或稍低、仍轻松的音重复。回听音色，留意哪次更合意，以及你自己感觉振动在哪里。",
@@ -112,6 +118,7 @@ export const ASSISTANT_EXERCISES = [
   },
   {
     id: "lightness",
+    minimumTakes: 2,
     title: "回听两遍「衣」的轻重感",
     materialId: "i",
     cue: "先自然说「衣」。第二遍把它当作近距离和朋友打招呼，舒适地再说一次。回听那一遍是否更轻或更实，选出偏好并记下费力度；同时对照音量变化。",

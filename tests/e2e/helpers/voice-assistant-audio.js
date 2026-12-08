@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { rehearsalWave } from '../../browser/voice-assistant-preview/rehearsal-wave.mjs';
 
 // A deterministic synthetic microphone feeds the normal MediaRecorder and WAV conversion.
-export async function recordTones(page, work, count) {
+export async function recordTones(page, work, count, options) {
   const fixture = await page.evaluateHandle(async data => {
     const context = new AudioContext();
     const signal = context.createBufferSource();
@@ -28,13 +28,16 @@ export async function recordTones(page, work, count) {
         await context.close();
       },
     };
-  }, Buffer.from(rehearsalWave(count)).toString('base64'));
+  }, Buffer.from(rehearsalWave(count, options)).toString('base64'));
   try {
+    const player = work.getByLabel('回放本次录音').first();
+    const old = await player.count() ? await player.getAttribute('src') : null;
     await work.getByRole('button', { name:'开始录音', exact:true }).click();
     const stop = work.getByRole('button', { name:'停止录音且继续', exact:true });
     await expect(stop).toBeVisible();
     await fixture.evaluate(mic => mic.play());
     await stop.click();
+    if (old) await expect(player).not.toHaveAttribute('src', old);
     await expect(work.getByRole('heading', { name:'本轮实测' }).first()).toBeVisible({ timeout:20000 });
   } finally {
     await fixture.evaluate(mic => mic.close());
@@ -49,7 +52,11 @@ export async function verifyAssistantSyllables(page) {
   await expect(skill.getByRole('button', { name: /^试听第/ })).toHaveCount(10);
   await skill.getByRole('button', { name: '试听第 10 字 江' }).click();
   await expect(skill.getByRole('button', { name: '试听第 10 字 江' })).toHaveAttribute('aria-pressed', 'true');
-  await skill.getByRole('button', { name: '手动校准字界' }).click();
+  await expect(skill.getByRole('button', { name: '手动校准字界' })).toHaveCount(0);
+  const timeline = skill.getByRole('figure', { name:'本次录音的波形与字界' });
+  await expect(timeline.locator('.vc-wave-word')).toHaveCount(10);
+  await skill.getByText('核对这个字的范围', { exact:true }).click();
+  await skill.getByRole('button', { name: '核对或调整字界' }).click();
   await skill.getByRole('button', { name: '标记第 1 字 他' }).click();
   await skill.getByText('精确输入秒数', { exact:true }).click();
   await skill.getByRole('spinbutton', { name: '第1字开始秒' }).fill('0.11');
@@ -70,7 +77,7 @@ export async function verifyAssistantSyllables(page) {
     const whole = skill.getByLabel('回放本次录音');
     const before = await whole.evaluate(player => player.currentTime);
     await skill.getByRole('button', { name: '试听第 1 字 他' }).click();
-    const detail = skill.getByText(/「他」0\.11–[\d.]+ 秒/);
+    const detail = skill.getByRole('region', { name:'「他」的测量' }).getByText(/^0\.11–[\d.]+ 秒$/);
     await expect(detail).toBeVisible();
     const end = Number((await detail.innerText()).match(/–([\d.]+) 秒/)[1]);
     await expect.poll(() => schedule.evaluate(probe => probe.calls.length)).toBe(1);

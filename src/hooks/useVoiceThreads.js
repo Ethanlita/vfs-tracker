@@ -77,9 +77,17 @@ function isEmpty(thread) {
     !thread.drafts.length && !thread.audit.length && !thread.draft && !thread.flow && !thread.view && !thread.recommendationRetry;
 }
 
+/** 仅保存可在刷新后使用的摘要，本机回放用的音频与逐帧区段留在内存。 */
+export function summarizeVoiceAttempt({blob, ...row}) {
+  if (row.analysis?.voicedRegions) {
+    row.analysis = {...row.analysis};
+    delete row.analysis.voicedRegions;
+  }
+  return {...row,hasRecording:Boolean(blob || row.hasRecording)};
+}
+
 function toStorage(thread) {
-  return { ...thread, attempts: thread.attempts.map(({ blob, ...row }) =>
-    ({ ...row, hasRecording: Boolean(blob || row.hasRecording) })) };
+  return { ...thread, attempts: thread.attempts.map(summarizeVoiceAttempt) };
 }
 
 // One sessionStorage record per thread. A quota error cannot erase a previously saved thread.

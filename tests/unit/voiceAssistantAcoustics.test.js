@@ -103,6 +103,27 @@ describe('local fixed-material voice measurements', () => {
     expect(result.alignment.reason).toContain('确认朗读起点');
   });
 
+  it.each([8000, 16000, 48000])('recognizes an ambiguous low-frequency lead even without a quiet gap at %i Hz', rate => {
+    const tail = Array.from({length: 9}, (_, i) => [0.47 + i * 0.235, 0.65 + i * 0.235, 215 + i * 7]);
+    const pcm = pulses(rate, tail);
+    // 两个低频干扰的叠加能产生音节候选，却没有持续的可信基频。
+    for (let i = 0; i < Math.round(0.45 * rate); i++) {
+      const t = i / rate;
+      const env = Math.min(1, t / 0.02, (0.45 - t) / 0.015);
+      pcm[i] = 0.11 * env * (Math.sin(2 * Math.PI * 82 * t) + 0.52 * Math.sin(2 * Math.PI * 63 * t));
+    }
+    const suspect = analyzeVoiceSample(pcm, rate, 'wuxi');
+    expect(suspect.alignment.reason).toContain('开头以低频声为主');
+    expect(suspect.alignment.candidateBoundarySec).toHaveLength(8);
+    expect(suspect.alignment.candidateBoundarySec[0]).toBeGreaterThan(0.65);
+    expect(suspect.syllables).toEqual([]);
+    expect(suspect.summary.medianF0Hz).toBeGreaterThan(200);
+    // 同样低的正常有声元音有连续的基频，必须保留首字。
+    const voiced = analyzeVoiceSample(pulses(rate, [[0, 0.45, 82], ...tail]), rate, 'wuxi');
+    expect(voiced.syllables).toHaveLength(10);
+    expect(voiced.syllables[0].medianF0Hz).toBeCloseTo(82, 0);
+  });
+
   it('keeps a soft first syllable and leaves long silent pauses outside both neighboring words', () => {
     const rate = 16000;
     const spans = [[0.15, 0.40, 155], [1.25, 1.5, 200]];
@@ -183,13 +204,46 @@ describe('local fixed-material voice measurements', () => {
     const r = analyzeVoiceSample(pcm, rate, 'map', { manualBounds: bounds });
     expect(r.alignment.status).toBe('manual');
     expect(r.syllables[3]).toMatchObject({ confidence: 'manual', startSec: 0.4, endSec: 0.52, medianF0Hz: null, rmsDbfs: null });
+    expect(r.syllables[3].pitchEvidence).toMatchObject({ supportedFrames: 0, reason: 'no_active_signal' });
+    expect(r.syllables[3].f0ContourHz).toEqual([null, null, null, null, null]);
     expect(() => analyzeVoiceSample(pcm, rate, 'map', { manualBounds: [...bounds].reverse() })).toThrow();
     expect(() => analyzeVoiceSample(pcm, rate, 'map', { manualBounds: [[0,2]] })).toThrow();
+  });
+
+  it('measures a brief voiced nucleus on its own evidence and leaves the surrounding bins empty', () => {
+    const rate = 16000;
+    const pcm = new Float32Array(rate);
+    let state = 12345;
+    for (let i = 0; i < pcm.length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      pcm[i] = 0.18 * (state / 2 ** 31 - 1);
+    }
+    pcm.set(syntheticVowel(175, [[650,90],[1480,105],[2480,150]], 0.14, rate), Math.round(rate * 0.43));
+    const result = analyzeVoiceSample(pcm, rate, 'a', {manualBounds: [[0, 1]]});
+    expect(result.summary.medianF0Hz).toBeNull();
+    const [word] = result.syllables;
+    expect(word.voicedCoverage).toBeLessThan(0.28);
+    expect(word.pitchEvidence.reason).toBeNull();
+    expect(word.pitchEvidence.supportedFrames).toBeGreaterThanOrEqual(4);
+    expect(word.medianF0Hz).toBeCloseTo(175, 0);
+    expect(word.f0ContourHz).toEqual([null, null, expect.closeTo(175, 0), null, null]);
+    pcm.fill(1, 0, Math.round(rate * 0.04));
+    const clipped = analyzeVoiceSample(pcm, rate, 'a', {manualBounds: [[0, 1]]}).syllables[0];
+    expect(clipped.medianF0Hz).toBeNull();
+    expect(clipped.pitchEvidence.reason).toBe('clipped');
   });
 
   it('keeps longest continuous phonation separate from total voiced seconds', () => {
     const rate = 16000;
     const r = analyzeVoiceSample(pulses(rate, [[0.1,0.7,175],[1.0,1.6,210]]), rate, 'a');
+    // 波形上的有声条与统计使用同一组帧，不能跨过中间静音。
+    const runs = r.voicedRegions;
+    expect(runs).toHaveLength(2);
+    expect(runs[0][1]).toBeLessThan(.8);
+    expect(runs[1][0]).toBeGreaterThan(.9);
+    const seconds = runs.map(([start,end])=>end-start);
+    expect(seconds.reduce((sum,sec)=>sum+sec,0)).toBeCloseTo(r.summary.voicedSec,3);
+    expect(Math.max(...seconds)).toBeCloseTo(r.summary.longestVoicedSec,3);
     expect(r.summary.voicedSec).toBeGreaterThan(1.05);
     expect(r.summary.longestVoicedSec).toBeLessThan(0.66);
     expect(r.summary.longestVoicedSec).toBeGreaterThan(0.48);

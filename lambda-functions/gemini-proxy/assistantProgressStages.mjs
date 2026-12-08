@@ -8,6 +8,7 @@ export const assistantProgressLabels = Object.freeze({
   search_knowledge: '正在检索练声资料',
   open_skill: '正在准备练习或测试卡片',
   recommendation: '正在核对选卡所需的测量',
+  complete_current_practice: '正在核对本轮练习记录',
   draft_event: '正在准备记录草稿',
   draft_plan: '正在拟定练习计划',
 });

@@ -76,12 +76,15 @@ const quota = { limit: 24, remaining: 24 };
 const catalog = { defaultModelId: 'fixture', models: [
   { id: 'fixture', label: '本机示范回复', available: true, multiplier: 0 },
 ], quota };
+const measurementReply = '我看到了这轮测量。请先回听句尾，再用舒服的音量读同一句，听听最后一个字是否同样清楚。';
 
-// Run the real recommendation lookup and tool validation. Only the provider and quota ledger are local fixtures.
-async function previewRecommendation(fixture, profile, input) {
+/** 点评和选卡都经过正式的工具及事件校验，仅替换模型和点数服务。 */
+async function previewPracticeTurn(fixture, profile, input) {
   const { dispatchVoiceAssistant } = await loadService('voiceAssistantService');
   const reason = '已有可回听的测量，先用两遍相同材料找出自己喜欢的听感。';
-  const nextCheck = '回听两遍「递给你」，记下偏好和费力度。';
+  const nextCheck = '回听同一句的句尾，比较哪一遍更轻松。';
+  const reply = input.intent === 'exercise_recommendation' ? reason + nextCheck :
+    input.practiceRecord?.breathing ? '这轮三步呼吸练习已完成。回想哪一步最轻松，下次仍用这个节奏。' : measurementReply;
   const model = '本机示范回复';
   return dispatchVoiceAssistant(
     { ...input, mode:'voice_assistant', modelId:'gpt-6-luna', expectedPoints:1 }, profile, null, {
@@ -91,12 +94,19 @@ async function previewRecommendation(fixture, profile, input) {
       reserve:async () => ({ ok:true, reservationToken:'preview-only' }),
       commit:async () => ({ ok:true, ...quota, used:0 }),
       release:async () => {},
-      model:() => ({
-        next:async results => results.length
-          ? { model, text:reason + nextCheck, calls:[] }
-          : { model, text:'', calls:[{ id:'preview-card', name:'open_skill', args:{
+      model:({ tools }) => ({
+        next:async results => {
+          if (results.length) return { model, text:reply, calls:[] };
+          const calls = [];
+          // 只在正式服务开放完成工具时作出保存决定，检查实际的工具写入和回执。
+          if (tools.some(tool => tool.name === 'complete_current_practice')) {
+            calls.push({ id:'preview-finish', name:'complete_current_practice', args:{} });
+          }
+          if (input.intent === 'exercise_recommendation') calls.push({ id:'preview-card', name:'open_skill', args:{
             skill:'exercise_recommendation', cardId:'anchor-ab', evidenceId:input.observations ? 'current' : 'recent-1', reason, nextCheck,
-          } }] },
+          } });
+          return { model, text:'', calls };
+        },
       }),
     });
 }
@@ -200,8 +210,8 @@ export function voiceAssistantPreview() {
           send(res, 200, { success:true, stages }); return;
         }
         if (op === 'catalog') { send(res, 200, catalog); return; }
-        if (op === 'chat' && input.intent === 'exercise_recommendation') {
-          const { status, body } = await previewRecommendation(fixture, profile, input);
+        if (op === 'chat' && (input.practiceRecord || input.intent === 'exercise_recommendation')) {
+          const { status, body } = await previewPracticeTurn(fixture, profile, input);
           send(res, status, body); return;
         }
         if (op === 'chat') {
@@ -213,7 +223,7 @@ export function voiceAssistantPreview() {
             const history = await fixture.dispatch(profile,'events.query', { limit:5 });
             await progress?.record('analyze');
             const answer = input.observations
-              ? '这轮测量已记录。回听你刚才圈选的片段，挑一个最想保留的变化，再录一遍比较。'
+              ? measurementReply
               : '这个示例账户有 ' + state.plans.length + ' 份计划、' + history.total + ' 条事件。可以从今天的第一项未完成练习继续。';
             send(res, 200, { success:true, reply:answer, model:'本机示范回复', quota, citations:[],
               actions:[{ type:'skill', skill:'today_practice', label:'继续示例计划' }],

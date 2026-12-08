@@ -1,0 +1,68 @@
+.vc-sample-summary { container-type: inline-size; }
+.vc-sample-summary h3 { margin: 0 0 .55rem; font-size: .98rem; font-weight: 650; }
+.vc-sample-metrics {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem;
+}
+.vc-sample-metrics > div {
+  min-width: 0; padding: .65rem .8rem; background: #fff;
+  border: 1px solid var(--vc-line, #e5dfe4); border-radius: .65rem;
+}
+.vc-sample-metrics dt { color: #665b65; font-size: .78rem; }
+.vc-sample-metrics dd {
+  margin: .12rem 0 0; color: var(--vc-ink, #302534); font-weight: 650;
+  font-size: 1.35rem; line-height: 1.3; font-variant-numeric: tabular-nums;
+}
+.vc-sample-metrics dd small, .vc-word-values dd small { font-size: .76rem; font-weight: 450; color: #655967; }
+.vc-reading-missing { color: #706570; font-size: .82rem; font-weight: 450; }
+@container (min-width: 34rem) {
+  .vc-sample-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 15rem) {
+  .vc-sample-metrics { grid-template-columns: 1fr; }
+}
+
+.vc-word-buttons button[aria-pressed="true"] {
+  border-color: var(--vc-pink, #a91d5c); background: var(--vc-tint, #faedf3); color: #84204c;
+}
+.vc-word-measurements {
+  margin: .5rem 0; padding: .65rem .8rem; background: #fff; border: 1px solid var(--vc-line, #e5dfe4);
+  border-radius: .65rem; font-size: .875rem; font-variant-numeric: tabular-nums;
+}
+.vc-word-measurements header, .vc-word-values, .vc-spectral-values dd {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem;
+}
+.vc-word-measurements header { gap: .25rem .4rem; }
+.vc-word-measurements header span, .vc-measure-note { color: #655967; font-size: .8rem; }
+.vc-word-values { margin: .4rem 0 0; gap: .3rem 1.1rem; }
+.vc-word-values > div, .vc-spectral-values > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .33rem; }
+.vc-word-values dt, .vc-spectral-values dt { color: #665b65; }
+.vc-word-values dd { margin: 0; font-weight: 600; }
+.vc-measure-note { margin: .4rem 0 0; }
+.vc-word-spectra { margin-top: .55rem; border-top: 1px solid #eee6eb; padding-top: .45rem; }
+.vc-word-spectra summary { width: fit-content; cursor: pointer; color: #6e3c58; }
+.vc-tone-contour { width: 100%; max-width: 29rem; table-layout: fixed; margin: .65rem 0; border-collapse: collapse; }
+.vc-tone-contour caption { text-align: start; font-weight: 550; margin-bottom: .3rem; }
+.vc-tone-contour th, .vc-tone-contour td { padding: .25rem .05rem; text-align: center; }
+.vc-tone-contour th { color: #665b65; font-size: .72rem; font-weight: 450; background: #faf4f7; }
+.vc-tone-contour td { color: #752047; font-weight: 600; }
+.vc-spectral-values { margin: .45rem 0 0; font-size: .8rem; }
+.vc-spectral-values dd { margin: 0; }
+.vc-recommend-cost { margin-inline-start: .55rem; color: #655967; font-size: .78rem; }
+
+.vc-wave { margin: .65rem 0; }
+.vc-wave-plot {
+  position: relative; height: 6.4rem; overflow: hidden; isolation: isolate;
+  border: 1px solid #dcd2db; border-radius: .6rem; background: #fbf8fb;
+}
+.vc-wave-plot svg { position: absolute; inset: 25% 0 15%; width: 100%; height: 60%; pointer-events: none; }
+.vc-wave-word { position: absolute; inset-block: 0; overflow: hidden; padding: 0; border: 0;
+  background: hsl(var(--word-hue) 65% 92%); box-shadow: inset 1px 0 hsl(var(--word-hue) 38% 63%); }
+.vc-wave-word span { position: absolute; top: .15rem; left: 0; right: 0; color: #3b2f3b; font-size: .78rem; font-weight: 600; }
+.vc-wave-word[data-selected="true"] { box-shadow: inset 0 0 0 2px hsl(var(--word-hue) 54% 39%); }
+.vc-wave-guide { position: absolute; inset-block: 0; border-left: 1px dashed #7e687b; }
+.vc-wave-voicing { position:absolute; bottom: .25rem; left: 0; right: 0; height: .3rem; pointer-events: none; }
+.vc-wave-voicing i { position:absolute; height: 100%; background: #007c6d; }
+.vc-wave-times { display:flex; justify-content: space-between; font-size:.7rem; font-variant-numeric: tabular-nums; color:#665b65; }
+.vc-wave figcaption { margin-top:.2rem; font-size:.78rem; color:#615760; }
+.vc-word-buttons button { border-bottom: 3px solid hsl(var(--word-hue) 48% 52%); }
+.vc-word-buttons button[aria-pressed="true"] { border-color:hsl(var(--word-hue) 55% 38%); background:hsl(var(--word-hue) 65% 93%); color:#382c39; }
