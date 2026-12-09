@@ -7,7 +7,7 @@ import { MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assista
 import { connectedBoundaries } from './voiceConnectedBoundaries.js';
 
 export { VOICE_MATERIALS };
-export const ACOUSTIC_VERSION = 'mandarin-local-1.6.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.7.0';
 
 const HOP = 0.01;
 const round = (value, places = 1) => Number.isFinite(value) ? Number(value.toFixed(places)) : null;
@@ -182,10 +182,11 @@ function sentenceStart(frames, first, last, activeDb, narrow) {
     const nucleus = frames.slice(i - run + 1, i + 1);
     const peak = quantile(nucleus.map(f => f.db), 0.8);
     const leadLevel = quantile(voiced.map(f => f.db), 0.8);
-    if (voiced.length >= 10 || (leadLevel !== null && leadLevel > peak - 10)) break;
+    const sustained = supportedWordFrames(voiced).length > 0;
+    if (voiced.length >= 10 || (sustained && leadLevel !== null && leadLevel > peak - 10)) break;
     // 短而轻的独立元音也可能是首字。与整段质量筛选一致，检查活动区中可靠周期声的占比。
     const activeCount = prefix.filter(f => f.db >= activeDb).length;
-    if (voiced.length >= 3 && voiced.length / activeCount >= 0.28) {
+    if (sustained && voiced.length / activeCount >= 0.28) {
       const center = voiced[Math.floor(voiced.length / 2)].t;
       const window = prepareWindow(narrow.signal, narrow.rate, center);
       if (window && bandBalance(window.x, narrow.rate).distributed) break;
@@ -319,8 +320,35 @@ function inferBounds(frames, material, whole, narrow) {
     bounds.push([frames[lo].start, frames[hi].end]);
   }
   return { bounds, wordStarts, candidateBoundarySec,
+    hints:(match.hints ?? []).map(h => ({wordIndex:h.after-1, timeSec:round(frames[h.i].t,5)})),
     ...(match.phonetic ? {method:'pinyin-spectral-onsets-v2', reviewBoundaryIndices:match.cuts.filter(c => c.spectral).map(c => c.after),
       reason:bounds.length < n ? '部分字界可定位，未分开的字可以整组回听。' : '依据声母和元音的频谱变化估算，请回听核对。'} : {}) };
+}
+
+/** 仅接受当前录音内一个已定位双字组的内部切点；两侧外界沿用原估计。 */
+function acceptReviewedSplits(proposed, splits) {
+  if (!Array.isArray(splits)) throw new RangeError('请提供已确认的连读切点');
+  if (!splits.length) return proposed;
+  if (!proposed.wordStarts || splits.some(s => !Number.isInteger(s?.wordIndex) || !Number.isFinite(s.timeSec))) {
+    throw new RangeError('该录音没有对应的连读切点');
+  }
+  const bounds = [], wordStarts = [], reviewedSplits = [];
+  for (const [i, span] of (proposed.bounds ?? []).entries()) {
+    const index = proposed.wordStarts?.[i];
+    const split = splits.find(s => s.wordIndex === index);
+    wordStarts.push(index);
+    if (!split) { bounds.push(span); continue; }
+    const t = round(split.timeSec,5);
+    if (proposed.wordStarts[i+1]-index !== 2 || t <= round(span[0],5) || t >= round(span[1],5)) {
+      throw new RangeError('切点须位于这两个连读字之间');
+    }
+    bounds.push([span[0],t],[t,span[1]]);
+    wordStarts.push(index+1);
+    reviewedSplits.push({wordIndex:index,timeSec:t});
+  }
+  if (reviewedSplits.length !== splits.length) throw new RangeError('该字组已变更，请重新选择');
+  wordStarts.push(proposed.wordStarts.at(-1));
+  return {...proposed, bounds, wordStarts, reviewedSplits, reason:'已采用回听确认的组内字界，其余范围按声学证据估算。'};
 }
 
 function validateManual(bounds, material, duration) {
@@ -680,7 +708,7 @@ function describeSyllable(label, span, status, ctx) {
  * @param {Float32Array} samples 归一化单声道 PCM
  * @param {number} sampleRate 原始采样率（Hz）
  * @param {string} materialId VOICE_MATERIALS 中的语料标识
- * @param {object} options 可选的人工区间 manualBounds 或已标记同句的 reference 录音
+ * @param {object} options 可选人工区间 manualBounds、同句参考 reference 或已回听确认的组内切点 reviewedSplits
  * @returns {object} 电平单位为 dBFS。voicedCoverage 分母为有效活动区，recordingCoverage 分母为整条录音。
  */
 export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}) {
@@ -699,7 +727,8 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   const whole = summarize(frames, sampleRate, samples, clippedFraction);
   const ctx = { pcm: samples, rate: sampleRate, narrow, frames };
   const ref = !manual && options.reference ? matchReference(options.reference, ctx, material, whole) : null;
-  const proposed = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole, narrow));
+  const inferred = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole, narrow));
+  const proposed = options.reviewedSplits === undefined ? inferred : acceptReviewedSplits(inferred, options.reviewedSplits);
   const partial = Boolean(proposed.wordStarts && proposed.bounds.length < material.syllables.length);
   const status = !proposed.bounds ? 'unavailable' : manual ? 'manual' : partial ? 'partial' : 'candidate';
   const syllables = [], wordGroups = [];
@@ -710,7 +739,8 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
       const measure = describeSyllable(material.syllables[wordIndex], span, status, ctx);
       syllables.push(partial ? {...measure, wordIndex} : measure);
     } else {
-      wordGroups.push({wordIndex, wordCount, text:material.syllables.slice(wordIndex, wordIndex+wordCount).map(s => s.char).join(''),
+      const hint = wordCount === 2 && proposed.hints?.find(h => h.wordIndex === wordIndex && h.timeSec > span[0] && h.timeSec < span[1]);
+      wordGroups.push({wordIndex, wordCount, ...(hint ? {suggestedSplitSec:hint.timeSec} : {}), text:material.syllables.slice(wordIndex, wordIndex+wordCount).map(s => s.char).join(''),
         startSec:round(span[0],5), endSec:round(span[1],5)});
     }
   }
@@ -721,6 +751,7 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       ...(proposed.reviewBoundaryIndices?.length ? {reviewBoundaryIndices:proposed.reviewBoundaryIndices} : {}),
+      ...(proposed.reviewedSplits?.length ? {reviewedSplits:proposed.reviewedSplits} : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },
     replaySegments: !proposed.bounds && whole.quality.signalUsable ? replaySegments(frames, whole.activeDb, narrow) : [],
     syllables, ...(partial ? {wordGroups} : {}) };

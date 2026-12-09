@@ -3,6 +3,7 @@ import { useVoiceSegmentPlayer } from '../hooks/useVoiceSegmentPlayer.js';
 import { numberText, reviewableTake } from './VoiceAssistantSkills.js';
 import { RecordingMeasurements, SyllableMeasurements } from './VoiceSampleMeasurements.jsx';
 import PracticeWaveform, { wordTint } from './PracticeWaveform.jsx';
+import VoiceJoinAudition from './VoiceJoinAudition.jsx';
 import VoiceWaveformEditor from './VoiceWaveformEditor.jsx';
 
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
@@ -10,11 +11,11 @@ const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hov
 function sec(value) { return numberText(value,2); }
 
 /** 在同一录音时钟上回听可定位的字或连读组，校准和同字比较均沿用原文字序。 */
-export default function VoiceSampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef}) {
+export default function VoiceSampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef,initialSelected=0}) {
   const analysis = row.analysis;
   const audio = useRef(null);
   const [url,setUrl] = useState('');
-  const [selected,setSelected] = useState(0);
+  const [selected,setSelected] = useState(initialSelected);
   const [editing,setEditing] = useState(false);
   const [decoded,setDecoded] = useState(null);
   const [failure,setFailure] = useState('');
@@ -23,6 +24,12 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
   const units = [...words, ...(analysis?.wordGroups ?? [])].sort((a,b) => a.wordIndex-b.wordIndex);
   const currentUnit = units.find(unit => unit.wordIndex === selected);
   const syllable = currentUnit?.char ? currentUnit : null;
+  const reviewed = analysis?.alignment?.reviewedSplits ?? [];
+  const accepted = reviewed.find(r => selected === r.wordIndex || selected === r.wordIndex+1);
+  const pair = accepted && [accepted.wordIndex,accepted.wordIndex+1].map(i => words.find(w => w.wordIndex===i));
+  const join = currentUnit?.wordCount === 2 ? currentUnit : pair?.every(Boolean) ? {
+    wordIndex:accepted.wordIndex,startSec:pair[0].startSec,endSec:pair[1].endSec
+  } : null;
   const hasSelectedWord = Boolean(syllable);
   // 只在点击反馈时读取，避免把频繁变化的波形选区存入会话记录。
   useImperativeHandle(feedbackRef, () => () => ({
@@ -73,6 +80,13 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
     setSelected(word.wordIndex);
     clip.play(word.startSec, word.endSec);
   }
+  /** 确认或撤销当前组的内部字界，其他字组的确认继续保留。 */
+  async function changeJoin(timeSec) {
+    const splits = reviewed.filter(item => item.wordIndex !== join.wordIndex);
+    if (timeSec !== null) splits.push({wordIndex:join.wordIndex,timeSec});
+    await onEdit(row,{reviewedSplits:splits},decoded);
+    setSelected(join.wordIndex);
+  }
   function openEditor() {
     clip.stop();
     setFailure('');
@@ -96,14 +110,21 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
           onClick={() => playWord(unit)}>{unit.text ?? unit.char}</button>)}</div>
         {currentUnit?.wordCount && <div className="space-y-2 text-sm">
           <p>「{currentUnit.text}」的连读范围为 {sec(currentUnit.startSec)}–{sec(currentUnit.endSec)} 秒。组内字界待核对。</p>
-          {row.blob && !editing && <button type="button" className={button} disabled={disabled} onClick={openEditor}>校准这段连读的字界</button>}
         </div>}
+        {decoded && join && !editing && <VoiceJoinAudition key={[row.id,join.wordIndex,accepted?.timeSec].join(':')}
+          group={join} chars={material.syllables.slice(join.wordIndex,join.wordIndex+2).map(s=>s.char)}
+          decoded={decoded} clip={clip} confirmed={accepted?.timeSec} disabled={disabled} onChange={changeJoin}/>}
+        {currentUnit?.wordCount && row.blob && !editing && <details className="text-sm">
+          <summary>核对整句字界</summary>
+          <button type="button" className={button} disabled={disabled} onClick={openEditor}>编辑整句字界</button>
+        </details>}
         {syllable && <SyllableMeasurements syllable={syllable}/>}
         {syllable && <div className="space-y-2">
           {earlier && <p className="text-sm">上一遍同一个「{syllable.char}」：{wordSummary(earlier)}。</p>}
-          {onWordFeedback && analysis.alignment.status==='manual' && reviewableTake(analysis) && <button className={button} disabled={!canAsk} onClick={()=>{
+          {onWordFeedback && (analysis.alignment.status==='manual' || accepted) && reviewableTake(analysis) && <button className={button} disabled={!canAsk} onClick={()=>{
               const first=earlier && comparison?.analysis?.alignment?.status==='manual' ? '；上一遍同字：'+wordSummary(earlier) : '';
-              onWordFeedback('我核对了「'+material.text+'」第 '+(selected+1)+' 个字「'+syllable.char+
+              const scope=accepted ? '我已回听确认这两个连读字的内部切点，字组外侧为估算范围。材料「' : '我核对了「';
+              onWordFeedback(scope+material.text+'」第 '+(selected+1)+' 个字「'+syllable.char+
                 '」（'+sec(syllable.startSec)+'–'+sec(syllable.endSec)+' 秒），这遍：'+wordSummary(syllable)+first+
                 '。请点评我说这个字时的嗓音，用实测说明一个可改善的地方，给一个小练习和回听时可以核对的变化。');
             }}>发送已核对的「{syllable.char}」实测，请模型点评</button>}
@@ -125,7 +146,7 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
         <button type="button" className={button} disabled={disabled} onClick={openEditor}>手动校准字界</button>}
       {editing && (decoded ? <VoiceWaveformEditor decoded={decoded} syllables={material.syllables} feedbackRef={editorFeedback}
         initialSelected={selected} initialBounds={material.syllables.map((_,i) => words.find(word => word.wordIndex === i))} guides={analysis.alignment.candidateBoundarySec} clip={clip} disabled={disabled}
-        onSave={async (bounds, data, index) => { await onEdit(row, bounds, data); setSelected(index); closeEditor(); }}
+        onSave={async (bounds, data, index) => { await onEdit(row, {manualBounds:bounds}, data); setSelected(index); closeEditor(); }}
         onCancel={closeEditor} /> : <p role="status">正在读取本机录音波形…
           <button type="button" className={button} onClick={closeEditor}>取消</button></p>)}
     </>}

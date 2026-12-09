@@ -69,6 +69,61 @@ describe('local fixed-material voice measurements', () => {
   });
 
 
+  describe('回听并确认一处连读字界', () => {
+    const material = VOICE_MATERIALS.find(m=>m.id==='wuxi');
+    const {pcm,rate,spans} = connectedReading(material.id,{indistinct:true,changingFlank:true});
+    const analyze = (options={})=>analyzeVoiceSample(pcm,rate,material.id,options);
+    it('把唯一的弱转折留在本机试听，不增加可分享的字数或候选边界数', () => {
+      const result = analyze(), evidence=measuredEvidence(result,material);
+      const [first,second] = result.wordGroups;
+      expect(first.text).toBe('去无');
+      expect(first.suggestedSplitSec).toBeUndefined();
+      expect(second.text).toBe('黑龙');
+      expect(Math.abs(second.suggestedSplitSec-spans[8][0])).toBeLessThan(.02);
+      expect(result.alignment.candidateBoundarySec).not.toContain(second.suggestedSplitSec);
+      expect(evidence.syllables.map(w=>w.wordIndex)).toEqual([0,3,4,5,6,9]);
+      expect(JSON.stringify(evidence)).not.toMatch(/suggestedSplitSec|reviewedSplits/);
+    });
+    it('录音相对于分析帧轻微平移时仍保留两组和六个独立字',()=>{
+      for (let delay=0; delay<10; delay++) {
+        const offset=rate*delay/1000, shifted=new Float32Array(pcm.length+offset);
+        shifted.set(pcm,offset);
+        const r=analyzeVoiceSample(shifted,rate,material.id);
+        expect(r.wordGroups.map(g=>g.text)).toEqual(['去无','黑龙']);
+        expect(r.syllables.map(w=>w.wordIndex)).toEqual([0,3,4,5,6,9]);
+        expect(r.wordGroups[0].suggestedSplitSec).toBeUndefined();
+        const t=r.wordGroups[1].suggestedSplitSec;
+        if (t !== undefined) expect(Math.abs(t-delay/1000-spans[8][0])).toBeLessThan(.025);
+      }
+    });
+    it('两处不同的局部转折仍然保留为整组，旁边的字可定位', () => {
+      const take=connectedReading(material.id,{indistinct:true,competingPeaks:true});
+      const r=analyzeVoiceSample(take.pcm,take.rate,material.id);
+      expect(r.wordGroups.map(g=>[g.text,g.suggestedSplitSec])).toEqual([['去无',undefined],['黑龙',undefined]]);
+      expect(r.syllables.map(w=>w.wordIndex)).toEqual([0,3,4,5,6,9]);
+    });
+    it('单处确认、调整与撤销只影响所选组；可依次确认两个组', () => {
+      const original=analyze(), t=(Math.round(spans[8][0]*1000)-2)/1000, split={wordIndex:7,timeSec:t};
+      const accepted=analyze({reviewedSplits:[split]});
+      expect(accepted.alignment).toMatchObject({status:'partial',reviewedSplits:[split]});
+      expect(accepted.wordGroups).toEqual(original.wordGroups.slice(0,1));
+      expect(accepted.syllables.filter(w=>![7,8].includes(w.wordIndex))).toEqual(original.syllables);
+      const pair=measuredEvidence(accepted,material).syllables.filter(w=>[7,8].includes(w.wordIndex));
+      expect(pair.map(w=>[w.startSec,w.endSec])).toEqual([[original.wordGroups[1].startSec,t],[t,original.wordGroups[1].endSec]]);
+      const adjusted=analyze({reviewedSplits:[{wordIndex:7,timeSec:t+.001}]});
+      expect(adjusted.syllables.find(w=>w.wordIndex===8).startSec).toBeCloseTo(t+.001,5);
+      const complete=analyze({reviewedSplits:[split,{wordIndex:1,timeSec:spans[2][0]}]});
+      expect(complete.alignment.status).toBe('candidate');
+      expect(complete.wordGroups).toBeUndefined();
+      expect(measuredEvidence(complete,material).syllables).toHaveLength(10);
+      expect(analyze({reviewedSplits:[]})).toEqual(original);
+    });
+    it.each([[{wordIndex:0,timeSec:.12}],[{wordIndex:7,timeSec:-1}],[{wordIndex:7,timeSec:NaN}],
+      [{wordIndex:1,timeSec:1},{wordIndex:1,timeSec:1}], [{wordIndex:7,timeSec:spans[7][0]+1e-8}], [null]])('拒绝错误或重复的切点 %#', (...splits)=>{
+      expect(()=>analyze({reviewedSplits:splits})).toThrow(RangeError);
+    });
+  });
+
   describe.each(['wuxi','address'])('连读字界 %s', material => {
     it.each([[1,.23],[1.27,.23],[.79,.08]])('在 %.2f 倍速和 %.2f 增益下吻合已知的每个起止点', (speed,gain) => {
       const {pcm,rate,spans}=connectedReading(material,{speed,gain});

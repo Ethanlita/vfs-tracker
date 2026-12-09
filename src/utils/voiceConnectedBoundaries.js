@@ -49,30 +49,32 @@ function spectralDistance(rows, left, right, width) {
   return Math.sqrt(squared / 8);
 }
 
-/** 只在两个分别可测的发声部分之间比较归一化频谱。忽略单帧尖峰及纯响度变化。 */
+/**
+ * 在两个可定位的外界内查找持续变色的起点。宽窗找局部峰，近窗排除渐变。
+ * 两侧均稳定且没有可比的另一处谱变时才能估算逐字范围；单侧稳定仅用于回听。
+ */
 function spectralJoin(frames, rows, lo, hi, activeDb) {
-  let best = null;
-  const changes = [];
   const width = 6;
+  const changes = [];
   for (let i = lo + width; i <= hi - width; i++) {
-    if (!hasVowel(frames, i-width, i, activeDb) || !hasVowel(frames, i, i+width, activeDb)) continue;
-    const contrast = spectralDistance(rows, i-width, i, width);
-    if (contrast < 3) continue;
-    const change = {i, contrast};
-    changes.push(change);
-    if (!best || contrast > best.contrast) best = change;
+    changes.push(spectralDistance(rows, i-width, i, width));
   }
-  // 同一元音内也会变色。相隔至少两个比较窗且同样突出的解释不能区分时，不补入字界。
-  if (!best || changes.some(c => Math.abs(c.i-best.i) >= 2*width && c.contrast >= .9*best.contrast)) return undefined;
-  const k = best.i;
-  if (k - lo < width * 2 || hi - k < width * 2 ||
-      !hasVowel(frames, k - width*2, k - width, activeDb) ||
-      !hasVowel(frames, k + width, k + width*2, activeDb)) return undefined;
-  // 元音内部的渐变也会令长窗产生较大谱差。检查近邻瞬变以及两侧谱形的稳定性。
-  if (spectralDistance(rows, k-2, k, 2) < best.contrast * .8 ||
-      Math.max(spectralDistance(rows, k-2*width, k-width, width),
-        spectralDistance(rows, k, k+width, width)) > best.contrast * .65) return undefined;
-  return k;
+  const peaks = [];
+  for (let j = width; j < changes.length-width; j++) {
+    const contrast = changes[j], i = lo + width + j;
+    if (contrast < 3 || contrast < changes[j-1] || contrast <= changes[j+1]) continue;
+    if (![-2*width,-width,0,width].every(d => hasVowel(frames,i+d,i+d+width,activeDb))) continue;
+    if (spectralDistance(rows,i-2,i,2) < .8*contrast ||
+        spectralDistance(rows,i,i+width,width) > .65*contrast) continue;
+    peaks.push({i, contrast, leftStable:spectralDistance(rows,i-2*width,i-width,width) <= .65*contrast});
+  }
+  if (!peaks.length) return;
+  const peak = peaks.reduce((a,b) => a.contrast >= b.contrast ? a : b);
+  // 分开的两处瞬变有不同的听感解释，任取其一都会误导回听。
+  if (peaks.some(p => Math.abs(p.i-peak.i) >= width)) return;
+  const competing = changes.some((d,j) => Math.abs(lo+width+j-peak.i) >= 2*width && d >= .9*peak.contrast &&
+    hasVowel(frames,lo+j,lo+width+j,activeDb) && hasVowel(frames,lo+width+j,lo+2*width+j,activeDb));
+  return {i:peak.i, automatic:peak.leftStable && !competing};
 }
 
 /** 返回候选帧所在的连续帧数；候选不符合条件时返回零。 */
@@ -92,6 +94,16 @@ function valleyPause(frames, {i, depth}, first, end, activeDb) {
   if (quiet >= 2 || (aperiodic >= 3 && depth >= 10) || (aperiodic >= 2 && depth >= 18 && plateau >= 5)) {
     return {i, quiet};
   }
+  // 平滑包络的谷底和清浊变化可能差一两帧。检查同一深谷的低电平区，而非只看中点。
+  if (depth >= 18) {
+    const floor = Math.min(...frames.slice(Math.max(first,i-1), Math.min(end,i+2)).map(f => f.db));
+    let lo=i, hi=i;
+    while (lo>first && frames[lo-1].db <= floor+9) lo--;
+    while (hi+1<end && frames[hi+1].db <= floor+9) hi++;
+    const trough = frames.slice(lo,hi+1);
+    if (trough.length >= 5 && trough.some(f => !f.nucleusCandidate) &&
+        trough.some((f,j) => j > 0 && f.hz === null && trough[j-1].hz === null)) return {i,quiet};
+  }
   return null;
 }
 
@@ -108,7 +120,7 @@ function clauseEnds(text) {
 
 /**
  * 将可靠的停顿、清声母及可复核的元音转折与语料对齐。相近的可行路径必须同意相同的字序和声学位置。
- * @returns {{guides:number[],cuts:{i:number,after:number,spectral?:boolean}[],phonetic:boolean}} 帧索引及分界前的原文字数。
+ * @returns {{guides:number[],cuts:object[],hints?:object[],phonetic:boolean}} cuts 为可测分界，hints 仅供试听；二者均携带帧索引及分界前的原文字数。
  */
 export function connectedBoundaries(frames, rows, first, last, valleys, material, activeDb) {
   const {syllables:labels, text} = material;
@@ -162,8 +174,8 @@ export function connectedBoundaries(frames, rows, first, last, valleys, material
     const penalty = group === clausePause && punctuation.size && !punctuation.has(word) ? 1 : 0;
     const score = count => cost + penalty + Math.log(group.duration/(mean*count)) ** 2;
     visit(g+1, word+1, next, score(1));
-    if (types[word+1] === 'sonorant' && (group.join !== undefined || group.duration >= 1.4*mean)) {
-      const two = group.join === undefined ? next : [...next,{i:group.join, after:word+1, spectral:true}];
+    if (types[word+1] === 'sonorant' && (group.join?.automatic || group.duration >= 1.4*mean)) {
+      const two = group.join ? [...next,{i:group.join.i, after:word+1, spectral:group.join.automatic, audition:!group.join.automatic}] : next;
       visit(g+1, word+2, two, score(2));
     }
   }
@@ -171,6 +183,7 @@ export function connectedBoundaries(frames, rows, first, last, valleys, material
   if (!paths.length) return uncertain;
   paths.sort((a,b) => a.cost-b.cost);
   const plausible = paths.filter(p => p.cost <= paths[0].cost+.55);
-  const cuts = paths[0].cuts.filter(c => plausible.every(p => p.cuts.some(other => other.i === c.i && other.after === c.after)));
-  return {guides, cuts, phonetic:true};
+  const agreed = paths[0].cuts.filter(c => plausible.every(p => p.cuts.some(other =>
+    other.i === c.i && other.after === c.after && Boolean(other.audition) === Boolean(c.audition))));
+  return {guides, cuts:agreed.filter(c => !c.audition), hints:agreed.filter(c => c.audition), phonetic:true};
 }

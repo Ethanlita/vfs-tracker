@@ -828,9 +828,44 @@ test('一次漏切仍能定位后面的字，连读校准从正确字序开始',
   await work.getByRole('button',{name:'连读回听 去无'}).click();
   await expect(work.locator('.vc-word-measurements')).toHaveCount(0);
   await work.screenshot({path:testInfo.outputPath('voice-chat-partial-boundaries.png')});
-  await work.getByRole('button',{name:'校准这段连读的字界'}).click();
+  await work.getByText('核对整句字界',{exact:true}).click();
+  await work.getByRole('button',{name:'编辑整句字界'}).click();
   await expect(work.getByText(/第 2 字「去」/)).toBeVisible();
   await expect(work.getByText(/已标记 6 \/ 10/)).toBeVisible();
+});
+
+test('试听连读候选可以放大、微调、独立确认和撤销', async ({page},testInfo) => {
+  const {pcm,rate}=connectedReading('wuxi',{indistinct:true,changingFlank:true});
+  await page.goto(preview);
+  await openSkill(page,'分析一句话');
+  const work=page.getByRole('region',{name:'本轮声音任务'});
+  await recordWave(page,work,pcmWave(pcm,rate));
+  await work.getByRole('button',{name:'连读回听 黑龙'}).click();
+  const panel=work.getByRole('region',{name:'黑｜龙的字界试听'});
+  await expect(panel.getByText('建议切点 · 待回听')).toBeVisible();
+  const pointer=panel.getByRole('slider',{name:'黑｜龙切点'});
+  const start=Number(await pointer.inputValue());
+  await panel.getByRole('button',{name:'4×'}).click();
+  await pointer.press('ArrowLeft');
+  await expect(pointer).toHaveValue(String(start-1));
+  await pointer.press('Shift+ArrowRight');
+  await expect(pointer).toHaveValue(String(start+9));
+  await panel.getByRole('button',{name:'听「黑」'}).click();
+  await panel.getByRole('button',{name:'听「龙」'}).click();
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(6);
+  await panel.screenshot({path:testInfo.outputPath('joined-syllable-audition.png')});
+  await panel.getByRole('button',{name:'确认这处字界'}).click();
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(8);
+  await work.getByRole('button',{name:'试听第 9 字 龙'}).click();
+  await expect(work.getByRole('region',{name:'「龙」的测量'})).toBeVisible();
+  await expect(work.getByRole('button',{name:/发送已核对的「龙」/})).toBeVisible();
+  await panel.getByRole('button',{name:'撤销确认'}).click();
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(6);
+  await work.getByRole('button',{name:'连读回听 去无'}).click();
+  const other=work.getByRole('region',{name:'去｜无的字界试听'});
+  await expect(other.getByRole('slider')).toHaveCount(0);
+  await other.getByRole('button',{name:'手动放置试听切点'}).click();
+  await expect(other.getByRole('slider')).toBeVisible();
 });
 
 test('下载的试听页断网后仍能回听、切换参考并读取自己的 WAV', async ({page,context},testInfo) => {

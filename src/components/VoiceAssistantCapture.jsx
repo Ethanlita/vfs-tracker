@@ -112,15 +112,17 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       }
     } finally {locked.current=false;if(alive.current)setWorking(false);}
   }
-  async function edit(row,bounds,{pcm,rate}) {
+  /** 整句人工标注可以作为同句参考，单组确认只用于当前这遍。 */
+  async function edit(row,options,{pcm,rate}) {
     if (locked.current || disabled) throw Error('请先完成当前录音或处理任务。');
     locked.current=true;setWorking(true);
     const controller=new AbortController();pending.current=controller;
     try{
-      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,{manualBounds:bounds},controller.signal);
+      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,options,controller.signal);
       if(!alive.current)return;
-      references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
-      onAttempt({...row,analysis,manualBounds:bounds,status:acceptsTake(analysis)?'analyzed':'low_quality'});
+      const bounds = options.manualBounds;
+      if (bounds) references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
+      onAttempt({...row,analysis,...(bounds ? {manualBounds:bounds} : {}),status:acceptsTake(analysis)?'analyzed':'low_quality'});
     }finally{locked.current=false;if(alive.current)setWorking(false);}
   }
   function askCoach() {
