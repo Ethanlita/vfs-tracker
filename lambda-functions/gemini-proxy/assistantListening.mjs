@@ -29,21 +29,26 @@ export function listeningDetails(take, materialId) {
   const entries = words ? take.syllables : take.replaySegments;
   requireMeasurement(Array.isArray(entries) && entries.length > 0 && inRange(take.durationSec, 0, 60));
   const labels = VOICE_MATERIALS.find(m => m.id === materialId)?.syllables;
+  const partial = take.alignmentStatus === 'partial';
   if (words) {
-    requireMeasurement(take.replaySegments === undefined && ['manual','candidate'].includes(take.alignmentStatus)
-      && entries.length === labels?.length);
+    requireMeasurement(take.replaySegments === undefined && labels &&
+      (partial ? entries.length <= labels.length-2 : ['manual','candidate'].includes(take.alignmentStatus) && entries.length === labels.length));
   } else {
     requireMeasurement(entries.length <= MAX_REPLAY_SEGMENTS && (!take.alignmentStatus || take.alignmentStatus === 'unavailable'));
   }
-  let lastEnd = 0;
+  let lastEnd = 0, lastWord = -1;
   const result = entries.map((item, index) => {
     requireMeasurement(item && inRange(item.startSec, lastEnd, take.durationSec) &&
       inRange(item.endSec, item.startSec, take.durationSec) && item.endSec > item.startSec);
     lastEnd = item.endSec;
     const out = { startSec:item.startSec, endSec:item.endSec };
     if (words) {
-      const label = labels[index];
+      const wordIndex = partial ? item.wordIndex : index;
+      requireMeasurement(Number.isInteger(wordIndex) && wordIndex > lastWord && wordIndex < labels.length);
+      lastWord = wordIndex;
+      const label = labels[wordIndex];
       requireMeasurement(item.char === label.char);
+      if (partial) out.wordIndex = wordIndex;
       Object.assign(out, label);
       const reason = item.pitchMissing;
       if (reason != null) { requireMeasurement(missingPitch.has(reason)); out.pitchMissing = reason; }

@@ -28,6 +28,7 @@
     "preview": "dotenv -e .env.local -e .env.contract -- vite preview --host 127.0.0.1",
     "playwright:open": "dotenv -e .env.contract -e .env.local -- concurrently --kill-others --success first \"npm run dev:playwright\" \"npx playwright open http://127.0.0.1:3000 --browser=chromium\"",
     "assistant:preview": "vite --config tests/browser/voice-assistant-preview/vite.config.mjs --host 127.0.0.1 --port 4175 --strictPort --open /tests/browser/voice-assistant-preview/index.html",
+    "assistant:boundary-trial": "node tests/browser/voice-assistant-preview/build-boundary-trial.mjs",
     "test:assistant:preview": "playwright test --config tests/browser/voice-assistant-preview/playwright.config.mjs"
   },
   "dependencies": {
@@ -52,6 +53,7 @@
     "framer-motion": "^12.23.12",
     "joi": "^18.0.1",
     "lucide-react": "^0.539.0",
+    "onnxruntime-web": "1.31.1",
     "pitchy": "^4.1.0",
     "prop-types": "^15.8.1",
     "react": "^19.1.1",

@@ -34,7 +34,7 @@ const copyPostsPlugin = () => {
 export default defineConfig(({ command }) => ({
   worker: { format: 'es' }, // 音频 Worker 按需加载 RubberBand WASM 适配器。
   // 首次在 Worker 使用 RubberBand 时不能触发依赖优化重载，否则会丢失录音。
-  optimizeDeps: { include: ['rubberband-wasm'] },
+  optimizeDeps: { include: ['rubberband-wasm', 'onnxruntime-web/wasm'] },
   base: '/', // Set base to root ('/') for custom domain deployment
   esbuild: getBuildLoggingOptions(command),
   // 显式版本号：页脚展示、问题反馈时可据此追溯到具体提交。
@@ -82,6 +82,8 @@ export default defineConfig(({ command }) => ({
           'assets/APITestPage-*.js', 'assets/VoiceAssistant-*.js', 'assets/VoiceAssistant-*.css', 'assets/voice-assistant-analysis-worker-*.js',
           'assets/ProfilePracticeSettings-*.js', 'assets/VoiceAssistantPlans-*.js',
           'assets/VoiceAssistantSkills-*.js', 'assets/voiceAssistantClient-*.js',
+          // 混合对齐由用户启用后在独立 Worker 中加载。
+          'assets/ort-wasm-*.wasm', 'assets/voiceAlignmentInference-*.js',
           'practice-lab/listening-demo.js'
         ],
         // 首次打开练声室时缓存合成示例，供下次离线回听。

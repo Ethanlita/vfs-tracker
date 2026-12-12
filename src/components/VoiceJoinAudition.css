@@ -1,0 +1,22 @@
+.vc-join { padding: .85rem 1rem; border: 1px solid #e4d4dd; border-radius: .85rem; color: #45353f; background: #fff; }
+.vc-join header, .vc-join-tools, .vc-join-times { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+.vc-join header h4 { margin: 0; font-size: 1.1rem; font-weight: 700; }
+.vc-join header > span, .vc-join-hint, .vc-join-times { color: #705d6b; font-size: .78rem; }
+.vc-join-tools { margin: .55rem 0 .35rem; font-size: .88rem; }
+.vc-join output, .vc-join-times { font-variant-numeric: tabular-nums; }
+.vc-join output { font-weight: 650; }
+.vc-join button { border: 1px solid #d9cbd3; border-radius: .45rem; background: #fff; cursor: pointer; color: #503645; padding: .32rem .65rem; }
+.vc-join button:focus-visible, .vc-join-wave:focus-within { outline: 2px solid #963765; outline-offset: 2px; }
+.vc-join-tools button { font-size: .8rem; margin-left: .18rem; }
+.vc-join button[aria-pressed="true"] { color: #8a2353; background: #fae8f0; border-color: #b67493; }
+.vc-join-wave { position: relative; overflow: hidden; height: 5rem; border: 1px solid #d3c5cd; border-radius: .5rem; background: linear-gradient(to right,#f6e6ef var(--join-point),#e2f2ef var(--join-point)); }
+.vc-join-wave svg, .vc-join-wave input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; }
+.vc-join-wave input { opacity: 0; cursor: ew-resize; touch-action: none; appearance: none; }
+.vc-join-wave input::-webkit-slider-thumb { appearance: none; width: 1px; height: 5rem; }
+.vc-join-wave input::-moz-range-thumb { width: 1px; height: 5rem; border: 0; }
+.vc-join-wave i { position: absolute; left: var(--join-point); inset-block: 0; border-left: 2px solid #86214f; }
+.vc-join-wave i::before { content: ''; position: absolute; left: -5px; border: 4px solid transparent; border-top-color: #86214f; }
+.vc-join-hint { margin: .25rem 0; }
+.vc-join-actions { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .6rem; font-size: .87rem; }
+.vc-join .vc-join-apply { color: #fff; background: #8b2859; border-color: #8b2859; }
+.vc-join button:disabled { opacity: .55; cursor: default; }

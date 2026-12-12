@@ -61,6 +61,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build offline word-boundary preview
+        run: npm run assistant:boundary-trial
+
+      - name: Upload offline preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-boundary-preview
+          path: output/voice-boundaries.html
+          retention-days: 14
+
       - name: Lint source and tests
         run: npm run lint
 

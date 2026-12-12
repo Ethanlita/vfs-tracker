@@ -1,15 +1,16 @@
-import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BreathingPractice, OnsetObservation, PitchSteps } from './VoiceGuidedSteps.jsx';
 import { GUIDED_VERSION, intervals, modeOf, onsetRiseMs, pitchError, pitchTarget, selfReportText, stepPitch, VIBRATION_LOCATIONS } from '../utils/guidedVoicePractice.js';
 import { Link } from 'react-router-dom';
 import Recorder from './Recorder.jsx';
-import { RecordingMeasurements, SyllableMeasurements } from './VoiceSampleMeasurements.jsx';
-import PracticeWaveform, { wordTint } from './PracticeWaveform.jsx';
+import SampleReport from './VoiceSampleReport.jsx';
 import { PracticeFeedbackAction } from './VoiceReplyContent.jsx';
-import VoiceWaveformEditor from './VoiceWaveformEditor.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { analyzeVoiceSampleInWorker } from '../utils/voiceAssistantAcousticsClient.js';
-import { decodeMono, useVoiceSegmentPlayer } from '../hooks/useVoiceSegmentPlayer.js';
+import { canRefineAlignment } from '../utils/voiceHybridAlignment.js';
+import { alignmentCacheState } from '../audio/voiceAlignmentModels.js';
+import VoiceAlignmentControl from './VoiceAlignmentControl.jsx';
+import { decodeMono } from '../hooks/useVoiceSegmentPlayer.js';
 import { EXERCISES, numberText, measuredEvidence, reviewableTake, voiceSupportedTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
 import { PRACTICE_FOCUS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
@@ -20,123 +21,6 @@ const timbreCards = new Set(['lightness','self-review','anchor-ab','transfer-rea
 
 const field = 'rounded border border-gray-300 px-2 py-1';
 const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50';
-
-function sec(value) { return numberText(value,2); }
-
-function SampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef}) {
-  const analysis = row.analysis;
-  const audio = useRef(null);
-  const [url,setUrl] = useState('');
-  const [selected,setSelected] = useState(0);
-  const [editing,setEditing] = useState(false);
-  const [decoded,setDecoded] = useState(null);
-  const [failure,setFailure] = useState('');
-  const editorFeedback = useRef(null);
-  // 只在点击反馈时读取，避免把频繁变化的波形选区存入会话记录。
-  useImperativeHandle(feedbackRef, () => () => ({
-    stage: editing ? 'boundary-editor' : 'review',
-    ...(analysis?.syllables?.[selected] ? {selectedWord:selected+1} : {}),
-    ...(failure ? {message:'录音回放或波形读取失败。'} : {}),
-    ...editorFeedback.current
-  }), [analysis, editing, selected, failure]);
-  const clip = useVoiceSegmentPlayer(row.blob, audio, setFailure);
-  const prepareClip = clip.prepare;
-  useEffect(() => {
-    if (!row.blob) return;
-    const objectUrl = URL.createObjectURL(row.blob);
-    setUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [row.blob]);
-  const syllable = analysis?.syllables?.[selected];
-  const earlier = comparison?.analysis?.materialId === analysis?.materialId ? comparison?.analysis?.syllables?.[selected] : null;
-  function wordSummary(s) {
-    const fields=[];
-    if(Number.isFinite(s.medianF0Hz))fields.push('基频中位数 '+numberText(s.medianF0Hz)+' Hz');
-    if(Number.isFinite(s.rmsDbfs))fields.push('相对电平 '+numberText(s.rmsDbfs,1)+' dBFS');
-    for (const [key,label] of [['f1Hz','F1'],['f2Hz','F2'],['f3Hz','F3']]) {
-      if (Number.isFinite(s[key])) fields.push(label+' '+numberText(s[key])+' Hz');
-    }
-    if (Number.isFinite(s.highLowBandDb)) fields.push('高低频带能量比 '+numberText(s.highLowBandDb,1)+' dB');
-    if (Number.isFinite(s.periodicity)) fields.push('周期性 '+numberText(s.periodicity,2));
-    const contour=s.f0ContourHz || [];
-    if(contour.some(Number.isFinite))fields.push('字首至字尾五段基频（Hz） '+contour.map(value=>Number.isFinite(value) ? numberText(value) : '未测得').join('、'));
-    return fields.join('，') || '本字可用测量不足';
-  }
-  const hasAnalysis = Boolean(analysis);
-  useEffect(() => {
-    if (!row.blob || !hasAnalysis) return;
-    let cancelled = false;
-    prepareClip().then(data => {
-      if (!cancelled) setDecoded(data);
-    }).catch(e => {
-      if (!cancelled) { setFailure(e.message || '无法读取录音波形。'); setEditing(false); }
-    });
-    return () => { cancelled = true; };
-  }, [row.blob, hasAnalysis, prepareClip]);
-  function closeEditor() {
-    clip.stop();
-    setEditing(false);
-  }
-  function playWord(i) {
-    const word = analysis.syllables[i];
-    setSelected(i);
-    clip.play(word.startSec, word.endSec);
-  }
-  function openEditor() {
-    clip.stop();
-    setFailure('');
-    setEditing(true);
-  }
-  return <div className="space-y-3">
-    {url && <audio controls ref={audio} src={url} className="w-full" aria-label="回放本次录音"
-      onPlay={clip.stop} />}
-    {analysis && <>
-      <RecordingMeasurements analysis={analysis}/>
-      {decoded && !editing && <PracticeWaveform decoded={decoded} analysis={analysis} selected={selected} onSelect={playWord}/>}
-      {analysis.quality.flags.length > 0 && <p className="text-sm text-amber-800">{analysis.quality.flags.join(' · ')}</p>}
-      {analysis.syllables.length > 0 && <div>
-        <p className="text-sm text-gray-600">{analysis.alignment.status === 'manual' ? '已手动标记每个字。' : '以下是估算字界，点字回听核对。'}</p>
-        {analysis.alignment.reviewBoundaryIndices?.length > 0 && <p className="text-sm text-gray-600">
-          连读处可优先核对{analysis.alignment.reviewBoundaryIndices.map(i => '「'+analysis.syllables[i-1].char+'｜'+analysis.syllables[i].char+'」').join('、')}。
-        </p>}
-        <div className="vc-word-buttons my-2 flex flex-wrap gap-1">{analysis.syllables.map((s,i) => <button type="button" key={i}
-          className={button} style={wordTint(i)} aria-pressed={i === selected} aria-label={'试听第 '+(i+1)+' 字 '+s.char}
-          onClick={() => playWord(i)}>{s.char}</button>)}</div>
-        {syllable && <SyllableMeasurements syllable={syllable}/>}
-        {syllable && <div className="space-y-2">
-          {earlier && <p className="text-sm">上一遍同一个「{syllable.char}」：{wordSummary(earlier)}。</p>}
-          {onWordFeedback && analysis.alignment.status==='manual' && reviewableTake(analysis) && <button className={button} disabled={!canAsk} onClick={()=>{
-              const first=earlier && comparison?.analysis?.alignment?.status==='manual' ? '；上一遍同字：'+wordSummary(earlier) : '';
-              onWordFeedback('我核对了「'+material.text+'」第 '+(selected+1)+' 个字「'+syllable.char+
-                '」（'+sec(syllable.startSec)+'–'+sec(syllable.endSec)+' 秒），这遍：'+wordSummary(syllable)+first+
-                '。请点评我说这个字时的嗓音，用实测说明一个可改善的地方，给一个小练习和回听时可以核对的变化。');
-            }}>发送已核对的「{syllable.char}」实测，请模型点评</button>}
-          {row.blob && !editing && (analysis.quality.signalUsable ?? analysis.quality.usable) && material.syllables?.length > 1 &&
-              <details className="text-sm"><summary>核对这个字的范围</summary>
-                <p>如果回听片段切到了相邻的字，可以调整起止位置。</p>
-                <button type="button" className={button} disabled={disabled} onClick={openEditor}>核对或调整字界</button>
-              </details>}
-        </div>}
-      </div>}
-      {!analysis.syllables.length && analysis.replaySegments?.length > 0 && <div className="vc-word-buttons my-2 flex flex-wrap gap-1" role="group" aria-label="按时间回听活动区段">
-        <p className="w-full text-sm text-gray-600">这些时间段按声音活动划分，一段里可能连着几个字。点时间可以回听。</p>
-        {analysis.replaySegments.map((seg,i) => <button type="button" className={button} key={seg.startSec}
-          aria-label={'回听区段 '+(i+1)+'，'+sec(seg.startSec)+' 至 '+sec(seg.endSec)+' 秒'} onClick={()=>clip.play(seg.startSec, seg.endSec)}>
-          {sec(seg.startSec)}–{sec(seg.endSec)} 秒</button>)}
-      </div>}
-      {!analysis.syllables.length && <p className="text-sm text-gray-600">{analysis.alignment.reason}</p>}
-      {analysis.alignment.status === 'unavailable' && (analysis.quality.signalUsable ?? analysis.quality.usable) && material.syllables?.length > 1 && row.blob && !editing &&
-        <button type="button" className={button} disabled={disabled} onClick={openEditor}>手动校准字界</button>}
-      {editing && (decoded ? <VoiceWaveformEditor decoded={decoded} syllables={material.syllables} feedbackRef={editorFeedback}
-        initialSelected={selected} initialBounds={analysis.syllables} guides={analysis.alignment.candidateBoundarySec} clip={clip} disabled={disabled}
-        onSave={async (bounds, data, index) => { await onEdit(row, bounds, data); setSelected(index); closeEditor(); }}
-        onCancel={closeEditor} /> : <p role="status">正在读取本机录音波形…
-          <button type="button" className={button} onClick={closeEditor}>取消</button></p>)}
-    </>}
-    {row.error && <p role="alert">{row.error}</p>}
-    {failure && <p role="alert">{failure}</p>}
-  </div>;
-}
 
 export default function VoiceAssistantCapture(props) {
   if (props.flow.skill === 'interactive_practice' && modeOf(props.flow.exercise) === 'breathing') {
@@ -169,6 +53,8 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     return missing < 0 ? TEST.length-1 : missing;
   });
   const [working,setWorking] = useState(false);
+  const [refining,setRefining] = useState('');
+  const [refineError,setRefineError] = useState('');
   const [recorderBusy,setRecorderBusy] = useState(false);
   const [effort,setEffort] = useState(chosenRatings(flow.effort).effort || '');
   const [preferences,setPreferences] = useState({});
@@ -209,6 +95,20 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
   const reviewComplete = complete && (!practice || matching.filter(r=>acceptsTake(r.analysis)).length >= minimumTakes);
   const stop = ['high','pain'].includes(effort);
   const disabled = busy || working || recorderBusy || tonePlaying;
+  /** 先展示已有测量。只有同一张卡的后台对齐成功后才替换它，取消与下载失败均保留原结果。 */
+  async function refine(row, {pcm,rate}, request, controller) {
+    setRefining('准备混合字界…');
+    setRefineError('');
+    try {
+      const analysis = await analyzeVoiceSampleInWorker(pcm, rate, row.materialId, {refine:request},
+        controller.signal, setRefining);
+      if (alive.current && !controller.signal.aborted) onAttempt({...row,analysis});
+    } catch (error) {
+      if (alive.current && !controller.signal.aborted) setRefineError(error.message || '未能运行字界模型。');
+    } finally {
+      if (alive.current) setRefining('');
+    }
+  }
   /** 解码本轮麦克风录音，并保留原始时间轴供回听。 */
   async function analyzeRecording(blob) {
     if (!blob || locked.current) return;
@@ -216,6 +116,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       createdAt:new Date().toISOString(),source:'microphone',blob,status:'analyzing',
       ...((scale || onset) ? { guided: { mode, version:GUIDED_VERSION, step, ...(scale && step>0 ? {anchor:scaleBaseRow.id, targetHz:targets[step]} : {}) } } : {})};
     locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);
+    setRefineError('');
     onAttempt(row);
     try {
       const {pcm,rate} = await decodeMono(blob);
@@ -223,7 +124,12 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       const reference = references.current.get(materialId);
       const analysis = await analyzeVoiceSampleInWorker(pcm,rate,materialId,reference ? {reference} : {},controller.signal);
       const guided = onset ? {...row.guided, riseMs:analysis.quality.usable ? onsetRiseMs(pcm,rate) : null} : row.guided;
-      if (alive.current) onAttempt({...row,...(guided?{guided}:{}),analysis,status:acceptsTake(analysis) ? 'analyzed' : 'low_quality'});
+      if (!alive.current) return;
+      const measured = {...row,...(guided?{guided}:{}),analysis,status:acceptsTake(analysis) ? 'analyzed' : 'low_quality'};
+      onAttempt(measured);
+      if (canRefineAlignment(analysis) && (await alignmentCacheState()).ready && alive.current) {
+        await refine(measured, {pcm,rate}, {mode:'cached'}, controller);
+      }
     } catch(e) {
       if (alive.current) {
         const message = e.message || '无法读取这份音频。';
@@ -231,15 +137,23 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       }
     } finally {locked.current=false;if(alive.current)setWorking(false);}
   }
-  async function edit(row,bounds,{pcm,rate}) {
+  /** 整句人工标注可以作为同句参考，单组确认只用于当前这遍。 */
+  async function edit(row,options,{pcm,rate}) {
     if (locked.current || disabled) throw Error('请先完成当前录音或处理任务。');
     locked.current=true;setWorking(true);
     const controller=new AbortController();pending.current=controller;
     try{
-      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,{manualBounds:bounds},controller.signal);
+      if (options.refine) {
+        await refine(row, {pcm,rate}, options.refine, controller);
+        return;
+      }
+      const modelTimes = row.analysis.alignment.hybrid?.modelTimes;
+      const inputs = options.reviewedSplits && modelTimes ? {...options, modelTimes} : options;
+      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,inputs,controller.signal);
       if(!alive.current)return;
-      references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
-      onAttempt({...row,analysis,manualBounds:bounds,status:acceptsTake(analysis)?'analyzed':'low_quality'});
+      const bounds = options.manualBounds;
+      if (bounds) references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
+      onAttempt({...row,analysis,...(bounds ? {manualBounds:bounds} : {}),status:acceptsTake(analysis)?'analyzed':'low_quality'});
     }finally{locked.current=false;if(alive.current)setWorking(false);}
   }
   function askCoach() {
@@ -342,8 +256,10 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     {!stop && <fieldset disabled={busy || working || tonePlaying} className="space-y-2">
       <Recorder key={materialId+':'+step} onRecordingComplete={analyzeRecording} onBusyChange={setRecorderBusy} maxDurationSec={30}/>
     </fieldset>}
-    {working && <p role="status">正在本机分析…</p>}
+    {working && !refining && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} disabled={disabled} comparison={previous} feedbackRef={reportFeedback}
+      renderAlignmentControl={decoded => material.kind === 'sentence' && <VoiceAlignmentControl row={current} decoded={decoded} disabled={disabled}
+        progress={refining} error={refineError} onCancel={()=>pending.current?.abort()} onEdit={edit}/>}
       onWordFeedback={onAskWord && (message=>onAskWord(reported ? message+' '+reported : message))} canAsk={!disabled && !stop}/>}
     {onset && usable && <OnsetObservation row={current} baseline={step===1?onsetRows[0]:null}/>}
     {onset && step===1 && onsetRows[0] && <details><summary>回听第一遍起音</summary><SampleReport row={onsetRows[0]} material={material} onEdit={edit} disabled={disabled}/></details>}

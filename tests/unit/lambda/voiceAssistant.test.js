@@ -507,6 +507,21 @@ describe('首遍声学数据的服务端边界', () => {
     expect(message).not.toMatch(/forged|INVALID FIELD|"raw"/);
     expect(system).toContain('replaySegments');
   });
+  it('点评只收到可定位的字和原文索引，连读组及其读数不进入上下文', async () => {
+    const singles = [0,3,6].map(i => ({...words[i],wordIndex:i}));
+    const current = {durationSec:2,alignmentStatus:'partial',syllables:singles,wordGroups:[{text:'任意文字',medianF0Hz:123}]};
+    const d = services([done]);
+    const response = await dispatchVoiceAssistant({...request,observations:{...observations,current}},'ownerA',null,d);
+    expect(response.status).toBe(200);
+    const known = response.body.trace.context.observations.current;
+    expect(known.syllables).toEqual(singles);
+    expect(known.wordGroups).toBeUndefined();
+    expect(d.model.mock.calls[0][0].message).toContain(JSON.stringify(known));
+  });
+  it.each([[0,0],[3,2],[0,7],[0,1.5],[1,3]])('拒绝重复、越界、倒序或与原文不符的稀疏索引 %j %j', (i,j) => {
+    const current = {durationSec:2,alignmentStatus:'partial',syllables:[{...words[0],wordIndex:i},{...words[3],wordIndex:j}]};
+    expect(() => validateTurn({...request,observations:{...observations,current}})).toThrow('invalid_observations');
+  });
   it('从局部测量判定回听用途，客户端不能将一个噪声段标为声音依据',async()=>{
     const current={...timed,replaySegments:[{...timed.replaySegments[0],playbackOnly:false},
       {...timed.replaySegments[1],periodicity:.97,medianF0Hz:208,playbackOnly:true}]};

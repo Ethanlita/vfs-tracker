@@ -38,73 +38,152 @@ function consonantOnsets(frames, rows, first, end, activeDb) {
   return runs.filter(run => run.count >= 6 && hasVowel(frames, run.end, Math.min(end, run.end + 15), activeDb));
 }
 
-/** 只在两个分别可测的发声部分之间比较归一化频谱。忽略单帧尖峰及纯响度变化。 */
-function spectralJoin(frames, rows, lo, hi, activeDb) {
-  let best = null;
-  const changes = [];
-  const width = 6;
-  for (let i = lo + width; i <= hi - width; i++) {
-    if (!hasVowel(frames, i-width, i, activeDb) || !hasVowel(frames, i, i+width, activeDb)) continue;
-    let squared = 0;
-    for (let b = 0; b < 8; b++) {
-      let diff = 0;
-      for (let j = 0; j < width; j++) diff += rows[i+j][b] - rows[i-1-j][b];
-      squared += (20 * diff / width) ** 2;
-    }
-    const contrast = Math.sqrt(squared / 8);
-    if (contrast < 3) continue;
-    const change = {i, contrast};
-    changes.push(change);
-    if (!best || contrast > best.contrast) best = change;
+/** 比较两个等宽窗口的归一化八频带谱形，返回差值的均方根（dB）。 */
+function spectralDistance(rows, left, right, width) {
+  let squared = 0;
+  for (let b = 0; b < 8; b++) {
+    let diff = 0;
+    for (let j = 0; j < width; j++) diff += rows[right+j][b] - rows[left+j][b];
+    squared += (20 * diff / width) ** 2;
   }
-  // 同一元音内也会变色。相隔至少两个比较窗且同样突出的解释不能区分时，不补入字界。
-  if (!best || changes.some(c => Math.abs(c.i-best.i) >= 2*width && c.contrast >= .9*best.contrast)) return undefined;
-  return best.i;
+  return Math.sqrt(squared / 8);
 }
 
 /**
- * 缺少能量谷时，以实际声母约束可选的连读解释。每个谷均要被解释，每个补入的字界须有频谱和元音依据。
- * 仅接受唯一一条与固定拼音序列相符的分配；缺读、多读、纯长音或证据互相矛盾时留给听者标记。
- * @returns {{splits:number[], review:number[]}|null} 按帧排序的字界，以及需要优先回听的字间位置（从 1 开始）。
+ * 在两个可定位的外界内查找持续变色的起点。宽窗找局部峰，近窗排除渐变。
+ * 两侧均稳定且没有可比的另一处谱变时才能估算逐字范围；单侧稳定仅用于回听。
  */
-export function connectedBoundaries(frames, rows, first, last, valleys, labels, activeDb) {
+function spectralJoin(frames, rows, lo, hi, activeDb) {
+  const width = 6;
+  const changes = [];
+  for (let i = lo + width; i <= hi - width; i++) {
+    changes.push(spectralDistance(rows, i-width, i, width));
+  }
+  const peaks = [];
+  for (let j = width; j < changes.length-width; j++) {
+    const contrast = changes[j], i = lo + width + j;
+    if (contrast < 3 || contrast < changes[j-1] || contrast <= changes[j+1]) continue;
+    if (![-2*width,-width,0,width].every(d => hasVowel(frames,i+d,i+d+width,activeDb))) continue;
+    if (spectralDistance(rows,i-2,i,2) < .8*contrast ||
+        spectralDistance(rows,i,i+width,width) > .65*contrast) continue;
+    peaks.push({i, contrast, leftStable:spectralDistance(rows,i-2*width,i-width,width) <= .65*contrast});
+  }
+  if (!peaks.length) return;
+  const peak = peaks.reduce((a,b) => a.contrast >= b.contrast ? a : b);
+  // 分开的两处瞬变有不同的听感解释，任取其一都会误导回听。
+  if (peaks.some(p => Math.abs(p.i-peak.i) >= width)) return;
+  const competing = changes.some((d,j) => Math.abs(lo+width+j-peak.i) >= 2*width && d >= .9*peak.contrast &&
+    hasVowel(frames,lo+j,lo+width+j,activeDb) && hasVowel(frames,lo+width+j,lo+2*width+j,activeDb));
+  return {i:peak.i, automatic:peak.leftStable && !competing};
+}
+
+/** 返回候选帧所在的连续帧数；候选不符合条件时返回零。 */
+function runAt(frames, i, first, end, matches) {
+  if (!matches(frames[i])) return 0;
+  let lo = i, hi = i;
+  while (lo > first && matches(frames[lo-1])) lo--;
+  while (hi + 1 < end && matches(frames[hi+1])) hi++;
+  return hi-lo+1;
+}
+
+/** 能量谷内应有静音或持续的非周期声；周期元音内的振幅摆动不提供字序锚点。 */
+function valleyPause(frames, {i, depth}, first, end, activeDb) {
+  const quiet = runAt(frames, i, first, end, f => f.db < activeDb);
+  const aperiodic = runAt(frames, i, first, end, f => !f.nucleusCandidate);
+  const plateau = runAt(frames, i, first, end, f => f.db <= frames[i].db + 7);
+  if (quiet >= 2 || (aperiodic >= 3 && depth >= 10) || (aperiodic >= 2 && depth >= 18 && plateau >= 5)) {
+    return {i, quiet};
+  }
+  // 平滑包络的谷底和清浊变化可能差一两帧。检查同一深谷的低电平区，而非只看中点。
+  if (depth >= 18) {
+    const floor = Math.min(...frames.slice(Math.max(first,i-1), Math.min(end,i+2)).map(f => f.db));
+    let lo=i, hi=i;
+    while (lo>first && frames[lo-1].db <= floor+9) lo--;
+    while (hi+1<end && frames[hi+1].db <= floor+9) hi++;
+    const trough = frames.slice(lo,hi+1);
+    if (trough.length >= 5 && trough.some(f => !f.nucleusCandidate) &&
+        trough.some((f,j) => j > 0 && f.hz === null && trough[j-1].hz === null)) return {i,quiet};
+  }
+  return null;
+}
+
+/** 语料中的标点只为已观测到的长停顿提供字序线索。 */
+function clauseEnds(text) {
+  const ends = new Set();
+  let index = 0;
+  for (const char of text) {
+    if (/\p{Script=Han}/u.test(char)) index++;
+    else if (/[，、。！？；,;!?]/u.test(char)) ends.add(index);
+  }
+  return ends;
+}
+
+/**
+ * 将可靠的停顿、清声母及可复核的元音转折与语料对齐。相近的可行路径必须同意相同的字序和声学位置。
+ * @returns {{guides:number[],cuts:object[],hints?:object[],phonetic:boolean}} cuts 为可测分界，hints 仅供试听；二者均携带帧索引及分界前的原文字数。
+ */
+export function connectedBoundaries(frames, rows, first, last, valleys, material, activeDb) {
+  const {syllables:labels, text} = material;
   const end = last + 1;
   const consonants = consonantOnsets(frames, rows, first, end, activeDb);
-  if (consonants.length < 2) return null;
-  // 将声母内部或紧邻起点的谷归到同一次起音，防止一个“锡”被拆成擦音和元音。
+  const pauses = valleys.map(v => valleyPause(frames,v,first,end,activeDb)).filter(Boolean);
+  if (consonants.length < 2) {
+    // 孤立的噪声也可能像清声母；没有第二处声母可核对时，只使用有独立静音或非周期依据的谷。
+    const guides = pauses.map(p => p.i);
+    const cuts = pauses.length === labels.length-1 ? pauses.map((p,index) => ({i:p.i, after:index+1})) : [];
+    return {guides, cuts, phonetic:false};
+  }
   const anchors = consonants.filter(c => hasVowel(frames, first, c.i, activeDb));
-  for (const i of valleys) {
-    const belongsToOnset = consonants.some(c => (i >= c.i && i <= c.end + 2) ||
+  for (const pause of pauses) {
+    const {i} = pause;
+    const inOnset = consonants.some(c => (i >= c.i && i <= c.end + 2) ||
       (i < c.i && !hasVowel(frames, i, c.i, activeDb)));
-    if (!belongsToOnset) anchors.push({i});
+    if (!inOnset) anchors.push(pause);
   }
   anchors.sort((a,b) => a.i-b.i);
-  const groups = [{i:first}, ...anchors];
-  if (groups.length > labels.length || 2 * groups.length < labels.length) return null;
+  const guides = anchors.map(a => a.i);
   const types = labels.map(label => initialType(label.pinyin));
+  const uncertain = {guides, cuts:[], phonetic:false};
+  const groups = [{i:first}, ...anchors];
+  if (groups.length > labels.length || groups.length*2 < labels.length) return uncertain;
   const firstSound = consonants.find(c => c.i < (anchors[0]?.i ?? end));
   if (firstSound && !hasVowel(frames, first, firstSound.i, activeDb)) Object.assign(groups[0], {noisy:true,end:firstSound.end});
   for (const [g, group] of groups.entries()) {
     const lo = group.end ?? group.i, hi = groups[g+1]?.i ?? end;
-    if (!hasVowel(frames, lo, hi, activeDb)) return null;
+    if (!hasVowel(frames, lo, hi, activeDb)) return uncertain;
+    let a = lo, b = hi-1;
+    while (a < b && frames[a].db < activeDb) a++;
+    while (b > a && frames[b].db < activeDb) b--;
+    group.duration = b-a+1;
     group.join = spectralJoin(frames, rows, lo, hi, activeDb);
   }
+  const mean = groups.reduce((sum, g) => sum + g.duration, 0) / labels.length;
+  const rankedPauses = anchors.filter(a => a.quiet).sort((a,b) => b.quiet-a.quiet);
+  const clausePause = rankedPauses[0]?.quiet >= 15 && rankedPauses[0].quiet >= 1.6*(rankedPauses[1]?.quiet || 0) ? rankedPauses[0] : null;
+  const punctuation = clauseEnds(text);
   const paths = [];
-  /** 每一组最多解释两个音节。两个及以上可行的字序即为歧义。 */
-  function visit(g, word, splits, review) {
-    if (paths.length > 1) return;
+  /** 穷举固定短句中的一字或两字分组。时长只在已经观测到的边界间比较，不产生分界点。 */
+  function visit(g, word, cuts, cost) {
     if (g === groups.length) {
-      if (word === labels.length) paths.push({splits,review});
+      if (word === labels.length) paths.push({cuts, cost});
       return;
     }
     const group = groups[g];
     if (word >= labels.length || (group.noisy && types[word] !== 'noisy')) return;
-    const next = g ? [...splits, group.i] : splits;
-    visit(g+1, word+1, next, review);
-    if (group.join !== undefined && types[word+1] === 'sonorant') {
-      visit(g+1, word+2, [...next,group.join], [...review,word+1]);
+    const next = g ? [...cuts, {i:group.i, after:word}] : cuts;
+    const penalty = group === clausePause && punctuation.size && !punctuation.has(word) ? 1 : 0;
+    const score = count => cost + penalty + Math.log(group.duration/(mean*count)) ** 2;
+    visit(g+1, word+1, next, score(1));
+    if (types[word+1] === 'sonorant' && (group.join?.automatic || group.duration >= 1.4*mean)) {
+      const two = group.join ? [...next,{i:group.join.i, after:word+1, spectral:group.join.automatic, audition:!group.join.automatic}] : next;
+      visit(g+1, word+2, two, score(2));
     }
   }
-  visit(0, 0, [], []);
-  return paths.length === 1 ? paths[0] : null;
+  visit(0, 0, [], 0);
+  if (!paths.length) return uncertain;
+  paths.sort((a,b) => a.cost-b.cost);
+  const plausible = paths.filter(p => p.cost <= paths[0].cost+.55);
+  const agreed = paths[0].cuts.filter(c => plausible.every(p => p.cuts.some(other =>
+    other.i === c.i && other.after === c.after && Boolean(other.audition) === Boolean(c.audition))));
+  return {guides, cuts:agreed.filter(c => !c.audition), hints:agreed.filter(c => c.audition), phonetic:true};
 }
