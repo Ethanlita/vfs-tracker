@@ -24,6 +24,7 @@ export default function VoiceJoinAudition({group, chars, decoded, clip, confirme
   const hasPoint = point !== null;
   const moved = hasPoint && (!Number.isFinite(initial) || point !== ms(initial));
   const stateLabel = moved ? '手动微调 · 待确认' : confirmed !== undefined ? '已确认字界' :
+    group.source === 'spectral' ? '频谱转折 · 模型复核' : group.source === 'models' ? '双模型估计' :
     suggestedSplitSec !== undefined ? '建议切点 · 待回听' : '整组连读';
   const pct = hasPoint ? 100*(point-left)/(right-left) : 0;
   const locked = disabled || saving;

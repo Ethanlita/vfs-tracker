@@ -823,6 +823,14 @@ test('一次漏切仍能定位后面的字，连读校准从正确字序开始',
   await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(6);
   await expect(work.getByRole('button',{name:'连读回听 黑龙'})).toBeVisible();
   await expect(work.locator('.vc-wave-word[data-joined="true"]')).toHaveCount(2);
+  const enhance = work.getByRole('region',{name:'混合字界'});
+  await expect(enhance.getByRole('button',{name:/下载并启用.*1.1 GB/})).toBeEnabled();
+  await enhance.getByText('使用已下载的模型').click();
+  await enhance.locator('input[type=file]').setInputFiles({
+    name:'model_q4.onnx', mimeType:'application/octet-stream', buffer:Buffer.from('invalid'),
+  });
+  await expect(enhance.getByRole('status')).toContainText('请同时选择');
+  await expect(work.getByRole('button',{name:/^试听第/})).toHaveCount(6);
   await work.getByRole('button',{name:'试听第 7 字 到'}).click();
   await expect(work.getByRole('region',{name:'「到」的测量'})).toBeVisible();
   await work.getByRole('button',{name:'连读回听 去无'}).click();

@@ -53,6 +53,7 @@
     "framer-motion": "^12.23.12",
     "joi": "^18.0.1",
     "lucide-react": "^0.539.0",
+    "onnxruntime-web": "1.31.1",
     "pitchy": "^4.1.0",
     "prop-types": "^15.8.1",
     "react": "^19.1.1",

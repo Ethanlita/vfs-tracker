@@ -11,7 +11,7 @@ const button = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm hov
 function sec(value) { return numberText(value,2); }
 
 /** 在同一录音时钟上回听可定位的字或连读组，校准和同字比较均沿用原文字序。 */
-export default function VoiceSampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef,initialSelected=0}) {
+export default function VoiceSampleReport({row,material,onEdit,comparison,onWordFeedback,canAsk,disabled=false,feedbackRef,initialSelected=0,renderAlignmentControl}) {
   const analysis = row.analysis;
   const audio = useRef(null);
   const [url,setUrl] = useState('');
@@ -27,9 +27,10 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
   const reviewed = analysis?.alignment?.reviewedSplits ?? [];
   const accepted = reviewed.find(r => selected === r.wordIndex || selected === r.wordIndex+1);
   const pair = accepted && [accepted.wordIndex,accepted.wordIndex+1].map(i => words.find(w => w.wordIndex===i));
-  const join = currentUnit?.wordCount === 2 ? currentUnit : pair?.every(Boolean) ? {
+  const modelPair = analysis?.alignment.hybrid?.pairs.find(r => selected === r.wordIndex || selected === r.wordIndex+1);
+  const join = currentUnit?.wordCount === 2 ? currentUnit : modelPair ?? (pair?.every(Boolean) ? {
     wordIndex:accepted.wordIndex,startSec:pair[0].startSec,endSec:pair[1].endSec
-  } : null;
+  } : null);
   const hasSelectedWord = Boolean(syllable);
   // 只在点击反馈时读取，避免把频繁变化的波形选区存入会话记录。
   useImperativeHandle(feedbackRef, () => () => ({
@@ -98,6 +99,7 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
     {analysis && <>
       <RecordingMeasurements analysis={analysis}/>
       {decoded && !editing && <PracticeWaveform decoded={decoded} analysis={analysis} units={units} selected={selected} onSelect={playWord}/>}
+      {!editing && renderAlignmentControl?.(decoded)}
       {analysis.quality.flags.length > 0 && <p className="text-sm text-amber-800">{analysis.quality.flags.join(' · ')}</p>}
       {units.length > 0 && <div>
         <p className="text-sm text-gray-600">{analysis.alignment.status === 'manual' ? '已手动标记每个字。' : analysis.alignment.status === 'partial' ? '带斜纹的几个字连在一起，点选可听整组。其余的字可以单独回听。' : '以下是估算字界，点字回听核对。'}</p>
@@ -108,10 +110,14 @@ export default function VoiceSampleReport({row,material,onEdit,comparison,onWord
           className={button} style={wordTint(unit.wordIndex)} data-joined={Boolean(unit.wordCount)} aria-pressed={unit.wordIndex === selected}
           aria-label={unit.wordCount ? '连读回听 '+unit.text : '试听第 '+(unit.wordIndex+1)+' 字 '+unit.char}
           onClick={() => playWord(unit)}>{unit.text ?? unit.char}</button>)}</div>
+        {units.length > 1 && row.blob && !editing && <button className={button} type="button"
+          onClick={() => clip.playing ? clip.stop() : clip.playSequence(units, setSelected)}>
+          {clip.playing ? '停止回听' : analysis.alignment.status === 'partial' ? '按顺序回听' : '逐字回听'}
+        </button>}
         {currentUnit?.wordCount && <div className="space-y-2 text-sm">
           <p>「{currentUnit.text}」的连读范围为 {sec(currentUnit.startSec)}–{sec(currentUnit.endSec)} 秒。组内字界待核对。</p>
         </div>}
-        {decoded && join && !editing && <VoiceJoinAudition key={[row.id,join.wordIndex,accepted?.timeSec].join(':')}
+        {decoded && join && !editing && <VoiceJoinAudition key={[row.id,join.wordIndex,join.suggestedSplitSec,accepted?.timeSec].join(':')}
           group={join} chars={material.syllables.slice(join.wordIndex,join.wordIndex+2).map(s=>s.char)}
           decoded={decoded} clip={clip} confirmed={accepted?.timeSec} disabled={disabled} onChange={changeJoin}/>}
         {currentUnit?.wordCount && row.blob && !editing && <details className="text-sm">

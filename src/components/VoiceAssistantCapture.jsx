@@ -7,6 +7,9 @@ import SampleReport from './VoiceSampleReport.jsx';
 import { PracticeFeedbackAction } from './VoiceReplyContent.jsx';
 import { VOICE_MATERIALS } from '../utils/voiceAssistantAcoustics.js';
 import { analyzeVoiceSampleInWorker } from '../utils/voiceAssistantAcousticsClient.js';
+import { canRefineAlignment } from '../utils/voiceHybridAlignment.js';
+import { alignmentCacheState } from '../audio/voiceAlignmentModels.js';
+import VoiceAlignmentControl from './VoiceAlignmentControl.jsx';
 import { decodeMono } from '../hooks/useVoiceSegmentPlayer.js';
 import { EXERCISES, numberText, measuredEvidence, reviewableTake, voiceSupportedTake, chosenRatings, ratingsText } from './VoiceAssistantSkills.js';
 
@@ -50,6 +53,8 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     return missing < 0 ? TEST.length-1 : missing;
   });
   const [working,setWorking] = useState(false);
+  const [refining,setRefining] = useState('');
+  const [refineError,setRefineError] = useState('');
   const [recorderBusy,setRecorderBusy] = useState(false);
   const [effort,setEffort] = useState(chosenRatings(flow.effort).effort || '');
   const [preferences,setPreferences] = useState({});
@@ -90,6 +95,20 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
   const reviewComplete = complete && (!practice || matching.filter(r=>acceptsTake(r.analysis)).length >= minimumTakes);
   const stop = ['high','pain'].includes(effort);
   const disabled = busy || working || recorderBusy || tonePlaying;
+  /** 先展示已有测量。只有同一张卡的后台对齐成功后才替换它，取消与下载失败均保留原结果。 */
+  async function refine(row, {pcm,rate}, request, controller) {
+    setRefining('准备混合字界…');
+    setRefineError('');
+    try {
+      const analysis = await analyzeVoiceSampleInWorker(pcm, rate, row.materialId, {refine:request},
+        controller.signal, setRefining);
+      if (alive.current && !controller.signal.aborted) onAttempt({...row,analysis});
+    } catch (error) {
+      if (alive.current && !controller.signal.aborted) setRefineError(error.message || '未能运行字界模型。');
+    } finally {
+      if (alive.current) setRefining('');
+    }
+  }
   /** 解码本轮麦克风录音，并保留原始时间轴供回听。 */
   async function analyzeRecording(blob) {
     if (!blob || locked.current) return;
@@ -97,6 +116,7 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       createdAt:new Date().toISOString(),source:'microphone',blob,status:'analyzing',
       ...((scale || onset) ? { guided: { mode, version:GUIDED_VERSION, step, ...(scale && step>0 ? {anchor:scaleBaseRow.id, targetHz:targets[step]} : {}) } } : {})};
     locked.current = true;const controller = new AbortController();pending.current = controller;setWorking(true);
+    setRefineError('');
     onAttempt(row);
     try {
       const {pcm,rate} = await decodeMono(blob);
@@ -104,7 +124,12 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
       const reference = references.current.get(materialId);
       const analysis = await analyzeVoiceSampleInWorker(pcm,rate,materialId,reference ? {reference} : {},controller.signal);
       const guided = onset ? {...row.guided, riseMs:analysis.quality.usable ? onsetRiseMs(pcm,rate) : null} : row.guided;
-      if (alive.current) onAttempt({...row,...(guided?{guided}:{}),analysis,status:acceptsTake(analysis) ? 'analyzed' : 'low_quality'});
+      if (!alive.current) return;
+      const measured = {...row,...(guided?{guided}:{}),analysis,status:acceptsTake(analysis) ? 'analyzed' : 'low_quality'};
+      onAttempt(measured);
+      if (canRefineAlignment(analysis) && (await alignmentCacheState()).ready && alive.current) {
+        await refine(measured, {pcm,rate}, {mode:'cached'}, controller);
+      }
     } catch(e) {
       if (alive.current) {
         const message = e.message || '无法读取这份音频。';
@@ -118,7 +143,13 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     locked.current=true;setWorking(true);
     const controller=new AbortController();pending.current=controller;
     try{
-      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,options,controller.signal);
+      if (options.refine) {
+        await refine(row, {pcm,rate}, options.refine, controller);
+        return;
+      }
+      const modelTimes = row.analysis.alignment.hybrid?.modelTimes;
+      const inputs = options.reviewedSplits && modelTimes ? {...options, modelTimes} : options;
+      const analysis=await analyzeVoiceSampleInWorker(pcm,rate,row.materialId,inputs,controller.signal);
       if(!alive.current)return;
       const bounds = options.manualBounds;
       if (bounds) references.current.set(row.materialId,{samples:pcm,sampleRate:rate,materialId:row.materialId,bounds});
@@ -225,8 +256,10 @@ function RecordedPractice({flow,attempts,onAttempt,onAsk,onAskWord,onRecommend,o
     {!stop && <fieldset disabled={busy || working || tonePlaying} className="space-y-2">
       <Recorder key={materialId+':'+step} onRecordingComplete={analyzeRecording} onBusyChange={setRecorderBusy} maxDurationSec={30}/>
     </fieldset>}
-    {working && <p role="status">正在本机分析…</p>}
+    {working && !refining && <p role="status">正在本机分析…</p>}
     {current && <SampleReport key={current.id} row={current} material={material} onEdit={edit} disabled={disabled} comparison={previous} feedbackRef={reportFeedback}
+      renderAlignmentControl={decoded => material.kind === 'sentence' && <VoiceAlignmentControl row={current} decoded={decoded} disabled={disabled}
+        progress={refining} error={refineError} onCancel={()=>pending.current?.abort()} onEdit={edit}/>}
       onWordFeedback={onAskWord && (message=>onAskWord(reported ? message+' '+reported : message))} canAsk={!disabled && !stop}/>}
     {onset && usable && <OnsetObservation row={current} baseline={step===1?onsetRows[0]:null}/>}
     {onset && step===1 && onsetRows[0] && <details><summary>回听第一遍起音</summary><SampleReport row={onsetRows[0]} material={material} onEdit={edit} disabled={disabled}/></details>}

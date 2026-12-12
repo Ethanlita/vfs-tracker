@@ -4,10 +4,11 @@ import { PitchDetector } from 'pitchy';
 import { VOICE_MATERIALS } from '../../lambda-functions/gemini-proxy/assistantMaterials.mjs';
 import { MAX_REPLAY_SEGMENTS } from '../../lambda-functions/gemini-proxy/assistantListening.mjs';
 
+import { hybridAlignment } from './voiceHybridAlignment.js';
 import { connectedBoundaries } from './voiceConnectedBoundaries.js';
 
 export { VOICE_MATERIALS };
-export const ACOUSTIC_VERSION = 'mandarin-local-1.7.0';
+export const ACOUSTIC_VERSION = 'mandarin-local-1.8.0';
 
 const HOP = 0.01;
 const round = (value, places = 1) => Number.isFinite(value) ? Number(value.toFixed(places)) : null;
@@ -325,6 +326,45 @@ function inferBounds(frames, material, whole, narrow) {
       reason:bounds.length < n ? '部分字界可定位，未分开的字可以整组回听。' : '依据声母和元音的频谱变化估算，请回听核对。'} : {}) };
 }
 
+/**
+ * 在计算逐字指标之前融合模型时间。仍有歧义的范围不标注单字，不把混合估计当成人工参考。
+ * 仅在本次测量里保存对齐时间，以便微调和撤销时复用同一份模型结果。
+ */
+function refineBounds(inferred, local, modelTimes) {
+  const syllables = [], wordGroups = [];
+  for (const [i, [startSec,endSec]] of (inferred.bounds || []).entries()) {
+    const wordIndex = inferred.wordStarts?.[i] ?? i;
+    const wordCount = (inferred.wordStarts?.[i+1] ?? i+1) - wordIndex;
+    const span = {wordIndex, startSec:round(startSec,5), endSec:round(endSec,5)};
+    if (wordCount === 1) syllables.push(span);
+    else {
+      const hint = inferred.hints?.find(item => item.wordIndex === wordIndex);
+      wordGroups.push({...span, wordCount, suggestedSplitSec:wordCount === 2 ? hint?.timeSec : undefined});
+    }
+  }
+  const {words, decisions} = hybridAlignment({...local, syllables, wordGroups}, modelTimes);
+  const hybrid = {decisions, pairs:[], modelTimes};
+  if (words.length <= (inferred.bounds?.length ?? 1)) return {...inferred, hybrid};
+  const bounds = [], wordStarts = [0];
+  const review = new Set(inferred.reviewBoundaryIndices);
+  for (const [start,end,text] of words) {
+    bounds.push([start,end]);
+    wordStarts.push(wordStarts.at(-1) + [...text].length);
+  }
+  for (const [i, source] of decisions.entries()) {
+    if (source !== 'models' && source !== 'spectral') continue;
+    review.add(i + 1);
+    const group = wordGroups.find(g => g.wordIndex === i && g.wordCount === 2);
+    const k = wordStarts.indexOf(i);
+    if (group && bounds[k][1] === bounds[k+1][0]) {
+      hybrid.pairs.push({...group, suggestedSplitSec:bounds[k][1], source});
+    }
+  }
+  return {...inferred, bounds, wordStarts, hybrid, method:'local-hybrid-v1',
+    reviewBoundaryIndices:[...review].sort((a,b) => a-b),
+    reason:'已结合本机模型与声学证据估算字界，请回听核对。'};
+}
+
 /** 仅接受当前录音内一个已定位双字组的内部切点；两侧外界沿用原估计。 */
 function acceptReviewedSplits(proposed, splits) {
   if (!Array.isArray(splits)) throw new RangeError('请提供已确认的连读切点');
@@ -335,14 +375,18 @@ function acceptReviewedSplits(proposed, splits) {
   const bounds = [], wordStarts = [], reviewedSplits = [];
   for (const [i, span] of (proposed.bounds ?? []).entries()) {
     const index = proposed.wordStarts?.[i];
+    if (reviewedSplits.at(-1)?.wordIndex === index - 1) continue;
     const split = splits.find(s => s.wordIndex === index);
     wordStarts.push(index);
     if (!split) { bounds.push(span); continue; }
     const t = round(split.timeSec,5);
-    if (proposed.wordStarts[i+1]-index !== 2 || t <= round(span[0],5) || t >= round(span[1],5)) {
+    // 模型已拆开的双字组允许单独确认或更正。撤销时重新采用这一遍的自动估计。
+    const pair = proposed.hybrid?.pairs.find(item => item.wordIndex === index);
+    const end = pair?.endSec ?? span[1];
+    if ((!pair && proposed.wordStarts[i+1]-index !== 2) || t <= round(span[0],5) || t >= round(end,5)) {
       throw new RangeError('切点须位于这两个连读字之间');
     }
-    bounds.push([span[0],t],[t,span[1]]);
+    bounds.push([span[0],t],[t,end]);
     wordStarts.push(index+1);
     reviewedSplits.push({wordIndex:index,timeSec:t});
   }
@@ -708,7 +752,7 @@ function describeSyllable(label, span, status, ctx) {
  * @param {Float32Array} samples 归一化单声道 PCM
  * @param {number} sampleRate 原始采样率（Hz）
  * @param {string} materialId VOICE_MATERIALS 中的语料标识
- * @param {object} options 可选人工区间 manualBounds、同句参考 reference 或已回听确认的组内切点 reviewedSplits
+ * @param {object} options 可选人工区间 manualBounds、同句参考 reference、模型时间 modelTimes 或已回听确认的组内切点 reviewedSplits
  * @returns {object} 电平单位为 dBFS。voicedCoverage 分母为有效活动区，recordingCoverage 分母为整条录音。
  */
 export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}) {
@@ -728,7 +772,16 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
   const ctx = { pcm: samples, rate: sampleRate, narrow, frames };
   const ref = !manual && options.reference ? matchReference(options.reference, ctx, material, whole) : null;
   const inferred = manual ? { bounds: options.manualBounds } : (ref || inferBounds(frames, material, whole, narrow));
-  const proposed = options.reviewedSplits === undefined ? inferred : acceptReviewedSplits(inferred, options.reviewedSplits);
+  const regions = voicedRegions(whole.reliable);
+  const segments = !inferred.bounds && whole.quality.signalUsable ? replaySegments(frames, whole.activeDb, narrow) : [];
+  let proposed = inferred;
+  if (options.modelTimes && !manual && !ref && whole.quality.usable && material.kind === 'sentence') {
+    const local = {materialId, durationSec:round(duration,5), quality:whole.quality,
+      voicedRegions:regions, replaySegments:segments,
+      alignment:{status:inferred.bounds ? 'partial' : 'unavailable', candidateBoundarySec:inferred.candidateBoundarySec}};
+    proposed = refineBounds(inferred, local, options.modelTimes);
+  }
+  if (options.reviewedSplits !== undefined) proposed = acceptReviewedSplits(proposed, options.reviewedSplits);
   const partial = Boolean(proposed.wordStarts && proposed.bounds.length < material.syllables.length);
   const status = !proposed.bounds ? 'unavailable' : manual ? 'manual' : partial ? 'partial' : 'candidate';
   const syllables = [], wordGroups = [];
@@ -745,14 +798,15 @@ export function analyzeVoiceSample(samples, sampleRate, materialId, options = {}
     }
   }
   return { algorithmVersion: ACOUSTIC_VERSION, materialId, text: material.text, durationSec: round(duration, 5),
-    quality: whole.quality, summary: whole.summary, voicedRegions: voicedRegions(whole.reliable),
+    quality: whole.quality, summary: whole.summary, voicedRegions: regions,
     alignment: { referenceStatus: manual || !options.reference ? 'unused' : (ref ? 'matched' : 'unmatched'),
       method: manual ? 'listener-marked' : (proposed.method || 'envelope-nuclei-v5'), status,
       reason: proposed.reason ?? (manual ? '用户已回听标记' : '按能量谷和周期性估计字序，请回听核对'),
       ...(proposed.candidateBoundarySec ? { candidateBoundarySec: proposed.candidateBoundarySec } : {}),
       ...(proposed.reviewBoundaryIndices?.length ? {reviewBoundaryIndices:proposed.reviewBoundaryIndices} : {}),
+      ...(proposed.hybrid ? {hybrid:proposed.hybrid} : {}),
       ...(proposed.reviewedSplits?.length ? {reviewedSplits:proposed.reviewedSplits} : {}),
       referenceDistance: ref?.distance ?? null, recognizedText: false },
-    replaySegments: !proposed.bounds && whole.quality.signalUsable ? replaySegments(frames, whole.activeDb, narrow) : [],
+    replaySegments: proposed.bounds ? [] : segments,
     syllables, ...(partial ? {wordGroups} : {}) };
 }
