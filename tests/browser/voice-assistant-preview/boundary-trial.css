@@ -1,0 +1,18 @@
+@import "tailwindcss" source(none);
+@source "../../../src/components/VoiceWaveformEditor.jsx";
+@source "../../../src/components/VoiceSampleReport.jsx";
+
+:root { font-family: system-ui, sans-serif; color: #332833; background: #faf5f8; }
+main { max-width: 54rem; margin: 2rem auto; padding: clamp(1rem, 3vw, 2.2rem); background: white; border: 1px solid #eadfe6; border-radius: 1.2rem; }
+h1 { font-size: clamp(1.4rem, 3vw, 1.9rem); font-weight: 700; }
+.phrase { margin: .35rem 0 1.2rem; color: #655060; }
+.trial-controls, .trial-tabs { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .85rem 0; }
+.trial-controls span { color: #695f66; font-size: .88rem; overflow-wrap: anywhere; }
+.trial-controls input { display: block; margin-top: .25rem; }
+.trial-tabs button, .range-import button, input::file-selector-button { padding: .38rem .75rem; border: 1px solid #cbbfc7; border-radius: .5rem; cursor: pointer; }
+.trial-tabs [aria-pressed="true"] { color: #841747; border-color: #a83365; background: #fae9f2; }
+.trial-tabs button:disabled, .range-import button:disabled { opacity: .5; }
+.trial-tabs { padding-bottom: .85rem; border-bottom: 1px solid #eee5eb; }
+.range-import { margin-top: 1rem; padding-top: .7rem; border-top: 1px solid #eee5eb; }
+.range-import textarea { display: block; width: 100%; margin: .5rem 0; padding: .4rem; border: 1px solid #ccbfc8; border-radius: .4rem; }
+audio { width: 100%; } [role="alert"] { color: #a02b31; } summary { cursor: pointer; }

@@ -84,7 +84,7 @@ export function previewObservation(observations) {
       Number.isFinite(take.detectedMedianF0Hz ?? take.medianF0Hz)) return wholeTake(take);
   const focus = supported.includes(requested) ? requested : supported[0];
   const limit = requested && !supported.includes(requested) ? '本遍缺少可定位的'+PRACTICE_FOCUS[requested]+'读数。' : '';
-  const where = p => (p.char ? (take.alignmentStatus === 'candidate' ? '估算的' : '')+'「'+p.char+'」' : '区段')+
+  const where = p => (p.char ? (['candidate','partial'].includes(take.alignmentStatus) ? '估算的' : '')+'「'+p.char+'」' : '区段')+
     '（'+p.startSec.toFixed(2)+'–'+p.endSec.toFixed(2)+' 秒）';
   if (!focus) return limit+(parts.length && parts.every(p=>p.playbackOnly) ? rhythm(parts,where) : wholeTake(take));
   return limit+({ timbre, rhythm, pitch, voiceQuality })[focus](parts,where);

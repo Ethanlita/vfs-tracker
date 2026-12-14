@@ -11,15 +11,17 @@ function abortError() {
  * @param {Float32Array} samples 单声道 PCM
  * @param {number} sampleRate 采样率（Hz）
  * @param {string} materialId 练习材料标识
- * @param {object} options 手动标记或同句参考
+ * @param {object} options 手动标记、同句参考或本机模型增强请求
  * @param {AbortSignal} [signal] 本次读取／计算的取消信号
+ * @param {Function} [onProgress] 模型加载和对齐状态
  * @returns {Promise<object>} 包含声学指标及分字区间的版本化结果
  */
-export function analyzeVoiceSampleInWorker(samples, sampleRate, materialId, options = {}, signal) {
+export function analyzeVoiceSampleInWorker(samples, sampleRate, materialId, options = {}, signal, onProgress) {
   if (signal?.aborted) return Promise.reject(abortError());
   if (typeof Worker === 'undefined') {
     return Promise.resolve().then(() => {
       if (signal?.aborted) throw abortError();
+      if (options.refine) throw Error('此浏览器无法在后台运行字界模型。');
       return analyzeVoiceSample(samples, sampleRate, materialId, options);
     });
   }
@@ -35,6 +37,7 @@ export function analyzeVoiceSampleInWorker(samples, sampleRate, materialId, opti
     }
     signal?.addEventListener('abort', abort, { once: true });
     worker.onmessage = ({ data }) => {
+      if (typeof data?.progress === 'string') { onProgress?.(data.progress); return; }
       cleanup();
       if (data?.ok) resolve(data.result);
       else {

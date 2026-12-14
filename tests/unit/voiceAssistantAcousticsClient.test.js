@@ -22,6 +22,24 @@ describe('local voice analysis worker ownership', () => {
     expect(samples.byteLength).toBe(8);
   });
 
+  it('后台模型报告进度时继续等待最终结果', async () => {
+    let worker;
+    vi.stubGlobal('Worker', class {
+      constructor() { worker = this; }
+      terminate = vi.fn();
+      postMessage = vi.fn();
+    });
+    const progress = vi.fn();
+    const pending = analyzeVoiceSampleInWorker(new Float32Array(1600), 16000, 'map',
+      {refine:{mode:'cached'}}, undefined, progress);
+    worker.onmessage({data:{progress:'正在本机对齐'}});
+    expect(progress).toHaveBeenCalledWith('正在本机对齐');
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.onmessage({data:{ok:true, result:{materialId:'map'}}});
+    await expect(pending).resolves.toEqual({materialId:'map'});
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   it('returns the same versioned result when browser workers are unavailable', async () => {
     vi.stubGlobal('Worker', undefined);
     const data = await analyzeVoiceSampleInWorker(new Float32Array(1600), 16000, 'free');

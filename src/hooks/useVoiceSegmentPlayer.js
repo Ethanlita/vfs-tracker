@@ -51,9 +51,10 @@ export function useVoiceSegmentPlayer(blob, playerRef, onError) {
     buffer.current = null;
   }, [blob, stop]);
 
-  async function play(start, end) {
+  /** 逐项调度独立片段，连读组只播一次。取消、切换录音或重新选字时清除后续调度。 */
+  async function playSequence(units, onSelect) {
     stop();
-    if (!blob || end <= start) return;
+    if (!blob || !units.length || units.some(unit => !(unit.endSec > unit.startSec))) return;
     const current = generation.current;
     try {
       onError('');
@@ -66,15 +67,24 @@ export function useVoiceSegmentPlayer(blob, playerRef, onError) {
         buffer.current = context.createBuffer(1, pcm.length, rate);
         buffer.current.copyToChannel(pcm, 0);
       }
-      const node = context.createBufferSource();
-      node.buffer = buffer.current;
-      node.connect(context.destination);
-      node.onended = () => {
-        node.disconnect();
-        if (source.current === node) { source.current = null; setPlaying(false); }
-      };
-      node.start(0, start, end - start);
-      source.current = node;
+      function playUnit(index) {
+        if (current !== generation.current) return;
+        const {startSec, endSec, wordIndex} = units[index];
+        const node = context.createBufferSource();
+        node.buffer = buffer.current;
+        node.connect(context.destination);
+        node.onended = () => {
+          node.disconnect();
+          if (source.current !== node) return;
+          source.current = null;
+          if (index + 1 < units.length) playUnit(index + 1);
+          else setPlaying(false);
+        };
+        node.start(index ? context.currentTime + 0.35 : 0, startSec, endSec - startSec);
+        source.current = node;
+        onSelect?.(wordIndex);
+      }
+      playUnit(0);
       setPlaying(true);
     } catch {
       if (current === generation.current) {
@@ -83,5 +93,8 @@ export function useVoiceSegmentPlayer(blob, playerRef, onError) {
       }
     }
   }
-  return { prepare, play, stop, playing };
+  function play(startSec, endSec) {
+    return playSequence([{startSec, endSec}]);
+  }
+  return { prepare, play, playSequence, stop, playing };
 }

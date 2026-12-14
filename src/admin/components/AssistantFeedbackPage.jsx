@@ -73,7 +73,7 @@ function FeedbackInbox({ client }) {
 
 const practiceStatuses = { idle: '待开始', recording: '录制中', analyzing: '分析中', analyzed: '已分析',
   low_quality: '测量质量不足', failed: '处理失败', practicing: '练习中' };
-const alignmentStatuses = { candidate: '自动候选', manual: '手动标记', unavailable: '需手动校准' };
+const alignmentStatuses = { candidate: '自动候选', partial: '部分字界可定位', manual: '手动标记', unavailable: '需手动校准' };
 const practiceStages = { capture: '采集声音', review: '回听测量', 'boundary-editor': '校准字界', breathing: '呼吸练习' };
 
 /** 显示提交者选中的练习卡及反馈时的状态。普通对话反馈沿用原有布局。 */
