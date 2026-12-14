@@ -1,19 +1,14 @@
 /** @file 本机混合字界的时钟、证据与保留字组测试。声学信号取自合成语料。 */
 import { describe, expect, it } from 'vitest';
 import { analyzeVoiceSample, VOICE_MATERIALS } from '../../src/utils/voiceAssistantAcoustics.js';
-import { connectedReading } from '../fixtures/connected-reading.mjs';
+import { hybridReading } from '../fixtures/hybrid-reading.mjs';
 import { measuredEvidence } from '../../src/components/VoiceAssistantSkills.js';
 import { canRefineAlignment, hybridAlignment } from '../../src/utils/voiceHybridAlignment.js';
 
 /** 合成标记模拟两个输出时钟，测试判断规则；不用于估算真人对齐误差。 */
 function sample(id = 'wuxi') {
-  const {pcm, rate, spans} = connectedReading(id, {indistinct:true, changingFlank:true});
-  const labels = VOICE_MATERIALS.find(m => m.id === id).syllables;
+  const {pcm, rate, models} = hybridReading(id);
   const local = analyzeVoiceSample(pcm, rate, id);
-  const models = {
-    charsiuWords:spans.map(([a,b],i) => [a,b,labels[i].char]),
-    qwenMs:spans.flat().map(t => Math.round(t / .08) * 80),
-  };
   return {local, models, pcm, rate};
 }
 

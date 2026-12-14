@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getPracticeModelCatalog } from '../../../lambda-functions/gemini-proxy/practiceModels.mjs';
 import { connectedReading } from '../../fixtures/connected-reading.mjs';
+import { hybridReading } from '../../fixtures/hybrid-reading.mjs';
 import { pcmWave } from './rehearsal-wave.mjs';
 import { recordTones, recordWave } from '../../e2e/helpers/voice-assistant-audio.js';
 
@@ -840,6 +841,59 @@ test('一次漏切仍能定位后面的字，连读校准从正确字序开始',
   await work.getByRole('button',{name:'编辑整句字界'}).click();
   await expect(work.getByText(/第 2 字「去」/)).toBeVisible();
   await expect(work.getByText(/已标记 6 \/ 10/)).toBeVisible();
+});
+
+test('混合字界回听后，反馈预览和提交只带测量结果，不带模型原始时钟', async ({page},testInfo) => {
+  const {pcm,rate,models}=hybridReading();
+  // 只替换耗时的模型推理，真实 Worker 继续负责切分、复算与消息传递。
+  await page.route('https://huggingface.co/**',route=>route.abort());
+  await page.route('**/src/audio/voiceAlignmentInference.js*',route=>route.fulfill({
+    contentType:'text/javascript',
+    body:'export async function alignRecording(){return '+JSON.stringify(models)+'}',
+  }));
+  await page.goto(preview);
+  await openSkill(page,'分析一句话');
+  const work=page.getByRole('region',{name:'本轮声音任务'});
+  // 让 MediaRecorder 的末帧截断发生在静音内，保留最后一个模型时标。
+  const recording=new Float32Array(pcm.length+Math.round(rate*.3));
+  recording.set(pcm);
+  await recordWave(page,work,pcmWave(recording,rate));
+  await work.getByRole('button',{name:/下载并启用/}).click();
+  await expect(work.getByText('已用混合字界')).toBeVisible();
+  await work.getByRole('button',{name:'试听第 2 字 去'}).click();
+  const panel=work.getByRole('region',{name:'去｜无的字界试听'});
+  await expect(panel.getByText('双模型估计')).toBeVisible();
+  // 让整块波形和确认按钮都进入可视区，避开停靠在对话底部的浮动按钮。
+  await panel.evaluate(el=>el.scrollIntoView({block:'center'}));
+  await panel.screenshot({path:testInfo.outputPath('voice-chat-hybrid-review.png'),animations:'disabled'});
+  await panel.getByRole('button',{name:'确认这处字界'}).click();
+  await expect(panel.getByText('已确认字界')).toBeVisible();
+  const response=page.waitForResponse(res=>res.url().endsWith('/__voice_assistant_preview/call') &&
+    res.request().method()==='POST' && res.request().postDataJSON().op==='chat');
+  await work.getByRole('button',{name:'点评我的嗓音'}).click();
+  const {reply}=await (await response).json();
+  const answer=page.getByRole('article',{name:'助手回复'}).filter({hasText:reply});
+  await answer.getByRole('button',{name:'反馈这条回复'}).click();
+  const dialog=page.getByRole('dialog',{name:'反馈这条回复'});
+  await dialog.getByText('还可以',{exact:true}).click();
+  await dialog.getByRole('button',{name:'预览提交内容'}).click();
+  await dialog.getByText('查看本次完整上下文').click();
+  const previewData=JSON.parse(await dialog.locator('pre').innerText());
+  expect(previewData.recordings[0].analysis.alignment.method).toBe('local-hybrid-v1');
+  expect(previewData.toolCalls.some(entry=>entry.data?.analysis?.alignment?.hybrid)).toBe(true);
+  expect(JSON.stringify(previewData)).not.toMatch(/modelTimes|charsiuWords|qwenMs/);
+  await dialog.screenshot({path:testInfo.outputPath('voice-chat-hybrid-feedback.png'),animations:'disabled'});
+  await dialog.getByLabel(/我同意提交上面列出的完整内容/).check();
+  await dialog.getByRole('button',{name:'确认提交反馈'}).click();
+  await expect(dialog.getByText(/反馈已提交。回执/)).toBeVisible();
+  const [item]=(await fixtureCall(page,'a','feedback.list')).data.items;
+  const {data}=await fixtureCall(page,'a','feedback.get',{feedbackId:item.feedbackId});
+  expect(data.context).toEqual(previewData);
+  expect(data.recordings).toEqual([]);
+  // 生成反馈副本后，同一遍仍能复原原始自动估计。
+  await dialog.getByRole('button',{name:'关闭反馈窗口'}).click();
+  await panel.getByRole('button',{name:'撤销确认'}).click();
+  await expect(panel.getByText('双模型估计')).toBeVisible();
 });
 
 test('试听连读候选可以放大、微调、独立确认和撤销', async ({page},testInfo) => {

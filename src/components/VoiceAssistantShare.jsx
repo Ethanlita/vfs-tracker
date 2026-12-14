@@ -4,9 +4,16 @@ import { submitAssistantFeedback } from '../utils/assistantFeedbackClient.js';
 const buttonStyle = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 hover:bg-gray-50 disabled:opacity-50';
 const fieldStyle = 'block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-900';
 
+/**
+ * 生成预览和提交共用的反馈副本，保留当前练习的本机编辑数据。
+ * @param {object} snapshot 截至所选回复的上下文或单张练习卡摘要
+ * @returns {object} 已去除模型原始时间戳的反馈内容
+ */
 function snapshotContext(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') throw new Error('当前会话没有可提交的练习上下文。');
-  const json = JSON.stringify(snapshot, (_, value) => {
+  const json = JSON.stringify(snapshot, (key, value) => {
+    // 录音摘要和历次分析日志都可能含有两套原始时钟，附上录音也不改变它们的本机用途。
+    if (key === 'modelTimes') return undefined;
     if (value instanceof Blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
       throw new Error('练习摘要中意外包含了原始文件，请重新打开反馈。');
     }
